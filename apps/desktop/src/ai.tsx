@@ -14,7 +14,7 @@ import type {
 import { api, errorMessage } from "./api";
 import { decimalSize, splitFileName } from "./file-labels";
 import { actions, appLanguage, t } from "./locale";
-import { windows } from "./window-chrome";
+import { fullClient } from "./platform";
 import { RichMessage } from "./rich-message";
 import type { Attachment, Conversation, Message, User } from "./api";
 import { bytes, chatName, Choice, dateTimeLabel, Dialog, People, PersonAvatar, displayName } from "./common";
@@ -50,7 +50,7 @@ export function AssistantSettings({ assistants, failure, changed }: {
   return <section className="settings-group ai-settings">
     <div className="ai-settings-head">
       <h2>{t("AI assistants", "AI 助理")}</h2>
-      {windows && <button type="button" className="text-button ai-terms-link" onClick={terms.review}>{aiTermsLabel()}</button>}
+      {fullClient && <button type="button" className="text-button ai-terms-link" onClick={terms.review}>{aiTermsLabel()}</button>}
     </div>
     <p className="muted ai-settings-summary">{t("Configure providers for @mentions in chats and Zibblu Assistant.", "配置提供商后，可在普通聊天中 @ 提问或使用 Zibblu 助手。")}</p>
     {failure && <p className="inline-error" role="alert">{failure}</p>}
@@ -152,7 +152,7 @@ function AssistantEditor({ provider, assistant, saved, requireTerms }: {
     {connection && <p className="muted" role="status">{connection}</p>}
     {failure && <p className="inline-error" role="alert">{failure}</p>}
     <div className="ai-settings-actions">
-      <span className="muted"><LockKeyhole size={14} /> {t("Protected by Windows", "由 Windows 加密保护")}</span>
+      <span className="muted"><LockKeyhole size={14} /> {t("Protected by this device", "由系统安全存储保护")}</span>
       <button className="button subtle" type="button" disabled={!!busy} onClick={() => void test()}>
         {busy === "test" ? t("Testing…", "测试中…") : t("Test connection", "测试连接")}
       </button>

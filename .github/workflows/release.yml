@@ -1,0 +1,212 @@
+name: 客户端 Release 安装包
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 已存在的 main 版本标签（例如 v0.1.11）
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: client-release-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.tag.outputs.sha }}
+      version: ${{ steps.tag.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: tag
+        env:
+          PACKAGE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          [[ "$PACKAGE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
+          sha=$(git rev-parse --verify "refs/tags/$PACKAGE_TAG^{commit}")
+          git merge-base --is-ancestor "$sha" HEAD
+          git cat-file -e "$sha:apps/desktop/src-tauri/android/prepare.sh"
+          printf 'sha=%s\nversion=%s\n' "$sha" "${PACKAGE_TAG#v}" >> "$GITHUB_OUTPUT"
+
+  packages:
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows
+            runner: windows-latest
+            filename: Zibblu_${{ needs.version.outputs.version }}_windows-x64_Setup.exe
+          - platform: linux
+            runner: ubuntu-24.04
+            filename: Zibblu_${{ needs.version.outputs.version }}_linux-amd64.deb
+          - platform: android
+            runner: ubuntu-24.04
+            filename: Zibblu_${{ needs.version.outputs.version }}_android-arm64-v8a.apk
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    env:
+      PACKAGE_VERSION: ${{ needs.version.outputs.version }}
+      PACKAGE_FILE: ${{ matrix.filename }}
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '22'
+          package-manager-cache: false
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm ci
+
+      - name: Windows 安装程序
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $versionConfig = Join-Path $env:RUNNER_TEMP "zibblu-version.json"
+          @{ version = $env:PACKAGE_VERSION } | ConvertTo-Json -Compress | Set-Content -Path $versionConfig -Encoding utf8
+          npm run stage:ffmpeg:windows
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm run tauri -- build --bundles nsis --config $versionConfig -- --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $installer = @(Get-ChildItem ../../target/release/bundle/nsis -Filter "*.exe" -File)
+          if ($installer.Count -ne 1) { throw "Expected one NSIS installer" }
+          Copy-Item $installer[0].FullName (Join-Path $env:RUNNER_TEMP $env:PACKAGE_FILE)
+
+      - name: Linux Debian 包
+        if: matrix.platform == 'linux'
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
+          config=$(jq -nc --arg version "$PACKAGE_VERSION" '{version: $version}')
+          npm run tauri -- build --bundles deb --config "$config" -- --locked
+          shopt -s nullglob
+          packages=(../../target/release/bundle/deb/*.deb)
+          [[ ${#packages[@]} == 1 ]]
+          [[ "$(dpkg-deb -f "${packages[0]}" Architecture)" == amd64 ]]
+          cp "${packages[0]}" "$RUNNER_TEMP/$PACKAGE_FILE"
+
+      - uses: actions/setup-java@v5
+        if: matrix.platform == 'android'
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Android APK
+        if: matrix.platform == 'android'
+        run: |
+          set -euo pipefail
+          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'
+          export NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
+          rustup target add aarch64-linux-android
+          bash src-tauri/android/prepare.sh
+          config=$(jq -nc --arg version "$PACKAGE_VERSION" '{version: $version}')
+          npm run tauri -- android build --apk --ci --target aarch64 --config "$config" -- --locked
+      - name: 签名并检查 Android APK
+        if: matrix.platform == 'android'
+        env:
+          ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
+          ANDROID_RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_RELEASE_KEY_ALIAS }}
+          ANDROID_RELEASE_STORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_STORE_PASSWORD }}
+          ANDROID_RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${ANDROID_RELEASE_KEYSTORE_BASE64:?Configure the Android release keystore}"
+          : "${ANDROID_RELEASE_KEY_ALIAS:?Configure the Android release key alias}"
+          : "${ANDROID_RELEASE_STORE_PASSWORD:?Configure the Android release store password}"
+          : "${ANDROID_RELEASE_KEY_PASSWORD:?Configure the Android release key password}"
+          shopt -s nullglob
+          packages=(src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk)
+          [[ ${#packages[@]} == 1 ]]
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          umask 077
+          key=$(mktemp)
+          aligned=$(mktemp)
+          trap 'rm -f -- "$key" "$aligned"' EXIT
+          printf '%s' "$ANDROID_RELEASE_KEYSTORE_BASE64" | base64 --decode > "$key"
+          unset ANDROID_RELEASE_KEYSTORE_BASE64
+          "$tools/zipalign" -f -P 16 4 "${packages[0]}" "$aligned"
+          "$tools/apksigner" sign --ks "$key" --ks-key-alias "$ANDROID_RELEASE_KEY_ALIAS" \
+            --ks-pass env:ANDROID_RELEASE_STORE_PASSWORD --key-pass env:ANDROID_RELEASE_KEY_PASSWORD \
+            --out "$RUNNER_TEMP/$PACKAGE_FILE" "$aligned"
+          "$tools/apksigner" verify "$RUNNER_TEMP/$PACKAGE_FILE"
+          "$tools/zipalign" -c -P 16 4 "$RUNNER_TEMP/$PACKAGE_FILE"
+          "$tools/aapt" dump badging "$RUNNER_TEMP/$PACKAGE_FILE" | grep -Fx "native-code: 'arm64-v8a'"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.platform }}
+          path: ${{ runner.temp }}/${{ matrix.filename }}
+          if-no-files-found: error
+          compression-level: 0
+
+  draft:
+    needs: [version, packages]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+      PACKAGE_TAG: ${{ inputs.tag }}
+      PACKAGE_VERSION: ${{ needs.version.outputs.version }}
+      PACKAGE_SHA: ${{ needs.version.outputs.sha }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: packages
+          pattern: package-*
+          merge-multiple: true
+      - name: 汇总安装包并检查 SHA-256
+        run: |
+          set -euo pipefail
+          [[ "$(gh api "repos/$GH_REPO/commits/$PACKAGE_TAG" --jq .sha)" == "$PACKAGE_SHA" ]]
+          prefix="Zibblu_$PACKAGE_VERSION"
+          files=("${prefix}_windows-x64_Setup.exe" "${prefix}_linux-amd64.deb" "${prefix}_android-arm64-v8a.apk")
+          for file in "${files[@]}"; do test -s "packages/$file"; done
+
+          if ! gh release view "$PACKAGE_TAG" --json isDraft > /dev/null; then
+            notes="$RUNNER_TEMP/client-packages.md"
+            cat > "$notes" <<EOF
+          | 系统 | 架构 | 安装包 |
+          | --- | --- | --- |
+          | Windows | x64 | ${files[0]} |
+          | Linux | amd64（Debian 包） | ${files[1]} |
+          | Android | arm64-v8a（已签名） | ${files[2]} |
+          EOF
+            gh release create "$PACKAGE_TAG" --draft --verify-tag --title "Zibblu $PACKAGE_TAG" --notes-file "$notes" --generate-notes
+          fi
+          [[ "$(gh release view "$PACKAGE_TAG" --json isDraft --jq .isDraft)" == true ]]
+          assets=$(gh release view "$PACKAGE_TAG" --json assets --jq '.assets[].name')
+          staged=$(mktemp -d)
+          for file in "${files[@]}"; do
+            if grep -Fxq "$file" <<< "$assets"; then
+              gh release download "$PACKAGE_TAG" --pattern "$file" --dir "$staged"
+            else
+              gh release upload "$PACKAGE_TAG" "packages/$file"
+              cp "packages/$file" "$staged/$file"
+            fi
+            test -s "$staged/$file"
+          done
+          (cd "$staged"; sha256sum "${files[@]}") > "$RUNNER_TEMP/SHA256SUMS"
+          if grep -Fxq SHA256SUMS <<< "$assets"; then
+            gh release download "$PACKAGE_TAG" --pattern SHA256SUMS --dir "$staged"
+            cmp "$RUNNER_TEMP/SHA256SUMS" "$staged/SHA256SUMS"
+          else
+            gh release upload "$PACKAGE_TAG" "$RUNNER_TEMP/SHA256SUMS"
+          fi

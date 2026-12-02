@@ -25,7 +25,7 @@ pub(crate) async fn upload_video_cover(
     id: Uuid,
 ) -> CommandResult<tauri::ipc::Response> {
     let bytes = async {
-        #[cfg(windows)]
+        #[cfg(desktop)]
         {
             let client = state.client().await.map_err(|_| anyhow::anyhow!("Sign in to preview uploads"))?;
             let (conversation, path, _input) = client.staged_video(id).await?;
@@ -38,7 +38,7 @@ pub(crate) async fn upload_video_cover(
             ensure!(state.is_current(&client).await, "The session has ended");
             Ok::<_, anyhow::Error>(bytes)
         }
-        #[cfg(not(windows))]
+        #[cfg(not(desktop))]
         {
             let _ = (window, state, id);
             Ok::<Vec<u8>, anyhow::Error>(Vec::new())
@@ -87,7 +87,7 @@ async fn video_cover(
     seq: i64,
     file: &Attachment,
 ) -> Result<Option<(String, Vec<u8>)>> {
-    #[cfg(windows)]
+    #[cfg(desktop)]
     {
         let _request = PREVIEW_LOCKS[file.id.as_bytes()[0] as usize % PREVIEW_LOCKS.len()].lock().await;
         if let Some(cover) = client.cached_local_video_cover(conversation, seq, file).await? {
@@ -105,7 +105,7 @@ async fn video_cover(
         }
         client.video_cover(conversation, seq, file).await
     }
-    #[cfg(not(windows))]
+    #[cfg(not(desktop))]
     {
         let _ = state;
         client.video_cover(conversation, seq, file).await
@@ -260,12 +260,17 @@ pub(crate) async fn pick_image(
         #[cfg(desktop)]
         let picker = picker.set_parent(&window);
         let Some(path) = picker.blocking_pick_file() else { return Ok(None) };
-        let file = std::fs::File::open(path.into_path()?).context("Could not open the selected image")?;
-        let metadata = file.metadata()?;
-        ensure!(metadata.is_file() && metadata.len() <= MAX_PASTED_IMAGE_BYTES as u64,
-            "Choose an image up to 16 MiB");
+        #[cfg(target_os = "android")]
+        let (_, file) = crate::android::open_picked(window.app_handle(), path)?;
+        #[cfg(not(target_os = "android"))]
+        let file = {
+            let file = std::fs::File::open(path.into_path()?).context("Could not open the selected image")?;
+            ensure!(file.metadata()?.is_file(), "Choose a regular image file");
+            file
+        };
         let mut bytes = Vec::new();
         file.take(MAX_PASTED_IMAGE_BYTES as u64 + 1).read_to_end(&mut bytes)?;
+        ensure!(bytes.len() <= MAX_PASTED_IMAGE_BYTES, "Choose an image up to 16 MiB");
         Ok(Some(bytes))
     }).await.context("Image picker was interrupted")??;
     let Some(bytes) = selected else { return Ok(tauri::ipc::Response::new(Vec::<u8>::new())) };
@@ -294,7 +299,7 @@ pub(crate) async fn set_profile_image(
     let client = state.client().await?;
     let (png, thumbnail) = process_upload(request.body(), move |bytes| {
         let png = images::profile_png(&bytes)?;
-        let thumbnail = if cfg!(any(windows, target_os = "ios")) && matches!(kind, ProfileImage::Avatar) {
+        let thumbnail = if cfg!(any(full_client, target_os = "ios")) && matches!(kind, ProfileImage::Avatar) {
             images::saved_avatar(&png).ok()
         } else {
             None

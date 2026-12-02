@@ -265,7 +265,7 @@ async fn extract_single_thumbnail(
     Ok(bytes)
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub async fn extract_video_cover(path: &Path, bundled_dir: Option<&Path>) -> Result<Vec<u8>> {
     const SCALE: &str = "scale=w='min(iw,640)':h='min(ih,640)':force_original_aspect_ratio=decrease:force_divisible_by=2";
     let filtered = format!("blackframe=amount=0:threshold=24,metadata=mode=select:key=lavfi.blackframe.pblack:function=less:value=98,{SCALE}");
@@ -277,7 +277,7 @@ pub async fn extract_video_cover(path: &Path, bundled_dir: Option<&Path>) -> Res
     render_video_cover(path, bundled_dir, SCALE).await
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 async fn render_video_cover(path: &Path, bundled_dir: Option<&Path>, filter: &str) -> Result<Vec<u8>> {
     let mut cmd = new_media_command("ffmpeg", bundled_dir);
     cmd.args([
@@ -426,6 +426,7 @@ pub struct VideoExportRegistry {
 }
 
 impl VideoExportRegistry {
+    #[cfg(any(windows, test))]
     pub fn set_bundled_ffmpeg_dir(&self, dir: PathBuf) {
         *self.bundled_dir.lock().expect("bundled ffmpeg dir") = Some(dir);
     }

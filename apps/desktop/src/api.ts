@@ -10,7 +10,7 @@ export type Session = { user: User; server: string; notice?: string };
 export type Device = { id: string; last_seen_at: number; current: boolean };
 export type SavedAccount = { user: User; server: string; avatar: number[] | null };
 export type CloseAction = "exit" | "tray";
-export type Preferences = { server: string; official_server: string; private_quiet: boolean; close_action?: CloseAction; saved_account?: SavedAccount; app_language?: AppLanguage };
+export type Preferences = { server: string; official_server: string; private_quiet: boolean; close_action?: CloseAction; saved_account?: SavedAccount; active_session?: Session; app_language?: AppLanguage };
 export type Conversation = {
   id: string; title: string | null; members: User[]; activity_at: number; preview: string | null;
   preview_attachment_kind?: Attachment["kind"];
@@ -185,6 +185,11 @@ export const api = {
   copyText: (text: string) => invoke<void>("copy_text", { text }),
   pasteText: () => invoke<string | null>("paste_text"),
   scanIosQr: () => invoke<string | null>("ios_scan_qr"),
+  startQrSignIn: (server: string) => invoke<{ id: string; value: string; server: string; expires_in: number }>("qr_sign_in_start", { server }),
+  qrSignInStatus: (id: string) => invoke<User | null>("qr_sign_in_status", { id }),
+  finishQrSignIn: (id: string, account: string) => invoke<Session>("qr_sign_in_finish", { id, account }),
+  cancelQrSignIn: (id: string) => invoke<void>("qr_sign_in_cancel", { id }),
+  approveQrSignIn: (server: string, id: string, key: string) => invoke<void>("qr_sign_in_approve", { server, id, key }),
   profileImageUrl: (id: string, version: string) => convertFileSrc(`profile_${id}_${version}`, "zibblu-media"),
   previewImageBytes: (id: string, profileVersion?: string) => invoke<ArrayBuffer>("preview_image_bytes", { id, profileVersion }),
   previewVideoCoverBytes: (id: string) => invoke<ArrayBuffer>("preview_video_cover_bytes", { id }),
@@ -310,6 +315,7 @@ export const api = {
   viewerSaveEditedImage: (id: string, bytes: Uint8Array) =>
     invoke<boolean>("viewer_save_edited_image", bytes, { headers: { "zibblu-source-id": id } }),
   save: (id: string) => invoke<Transfer | null>("save_attachment", { id }),
+  exportSavedAttachment: (id: string) => invoke<void>("export_saved_attachment", { id }),
   openSaved: (id: string) => invoke<boolean>("open_saved_attachment", { id }),
   transfers: () => invoke<Transfer[]>("transfers"),
   transferAction: (action: "pause" | "resume" | "discard", transfer: Transfer) =>

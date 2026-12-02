@@ -6,9 +6,8 @@ import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, u
 import type { FormEvent } from "react";
 import { api, errorMessage } from "./api";
 import { copyText, useRowMenu } from "./context-menu";
-import { ios } from "./ios";
+import { fullClient, ios, mobile, windows } from "./platform";
 import { t } from "./locale";
-import { windows } from "./window-chrome";
 import type { Conversation, Directory, Discovery, NearbyDevice, PrivateList, PrivateMessage, PrivateSummary, User } from "./api";
 import { Avatar, Blank, Choice, Dialog, People, PersonAvatar, displayName, messageTimeLabel, startsTimeGroup } from "./common";
 
@@ -61,7 +60,7 @@ export function privateSessionActive(room: PrivateSummary) {
 }
 
 export function exclusivePrivateRoom(rooms: PrivateSummary[], chat: Conversation | undefined) {
-  if (!windows || !chat || chat.title != null) return undefined;
+  if (!fullClient || !chat || chat.title != null) return undefined;
   return rooms.find(room => room.conversation === chat.id && privateSessionActive(room));
 }
 
@@ -209,7 +208,7 @@ export function NearbyDevices({ own, close, invited }: {
       </Choice>)}
     </fieldset> : <p className="muted" role="status">
       {status === "starting" ? t("Starting LAN discovery…", "正在启动局域网发现…")
-        : status === "network_unavailable" ? (ios ? t("Nearby requires an allowed Wi-Fi network.", "附近设备功能需要接入允许的 Wi-Fi 网络。")
+        : status === "network_unavailable" ? (mobile ? t("Nearby requires an allowed Wi-Fi network.", "附近设备功能需要接入允许的 Wi-Fi 网络。")
           : t("Nearby requires an approved IPv4 LAN. Connect to an allowed Wi-Fi or Ethernet network.", "附近设备功能需要接入允许的 IPv4 局域网。请连接允许的 Wi-Fi 或以太网。"))
         : status === "permission_denied" ? t("Allow Zibblu to use the Local Network in iOS Settings, then return here.", "请在 iOS 设置中允许 Zibblu 访问本地网络，然后返回这里。")
         : status === "discovery_failed" ? t("LAN discovery could not start or the configured discovery service failed.", "无法启动局域网发现，或配置的发现服务出现故障。")
@@ -222,7 +221,8 @@ export function NearbyDevices({ own, close, invited }: {
     {((status === "ready" && devices.length === 0) || status === "discovery_failed" || failure) && <details className="nearby-help">
       <summary className="muted">{t("Troubleshooting tips", "排查连接问题")}</summary>
       <p className="muted">{ios ? t("Check Local Network access in iOS Settings and make sure Wi-Fi allows devices to communicate.", "请确认 iOS 设置已授权访问本地网络，且 Wi-Fi 允许设备互相通信。")
-        : t("Check that Windows Defender Firewall allows Zibblu on the Private profile. For managed networks, ensure mDNS and direct UDP are permitted.", "请确认 Windows Defender 防火墙允许 Zibblu 使用专用网络。在受管理的网络上，还需允许 mDNS 和 UDP 直连。")}</p>
+        : windows ? t("Check that Windows Defender Firewall allows Zibblu on the Private profile. For managed networks, ensure mDNS and direct UDP are permitted.", "请确认 Windows Defender 防火墙允许 Zibblu 使用专用网络。在受管理的网络上，还需允许 mDNS 和 UDP 直连。")
+          : t("Check the local network and allow mDNS and direct UDP in the firewall.", "请检查局域网连接，并允许 mDNS 和 UDP 直连。")}</p>
     </details>}
     <div className="dialog-actions">
       <button className="button subtle" disabled={busy} onClick={close}>{t("Close", "关闭")}</button>
@@ -290,7 +290,7 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
           setConnectionId(connection);
           after = 0;
           setMessages([]);
-          if (!windows && latestAtOpen.current !== undefined) clearDraft.current(() => "");
+          if (!fullClient && latestAtOpen.current !== undefined) clearDraft.current(() => "");
           latestAtOpen.current = undefined;
         }
         const { messages: incoming, ...summary } = result;
@@ -299,7 +299,7 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
           return;
         }
         setRoom(summary);
-        if (summary.phase !== "connected" && !(windows && privateSessionActive(summary))) {
+        if (summary.phase !== "connected" && !(fullClient && privateSessionActive(summary))) {
           setMessages([]);
           clearDraft.current(() => "");
         } else if (incoming.length) {
@@ -442,7 +442,7 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
           <FloatingField multiline id={inputId} label={t("Private message", "私密消息")} rows={2} autoComplete="off"
             spellCheck={false} value={draft} onChange={event => { const value = event.target.value; setDraft(() => value); }}
             onKeyDown={event => {
-              if (!ios && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
+              if (!mobile && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
                 event.preventDefault();
                 event.currentTarget.form?.requestSubmit();
               }

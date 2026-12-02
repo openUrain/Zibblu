@@ -124,9 +124,12 @@ pub(crate) fn ai_open_builtin_settings(window: WebviewWindow) -> CommandResult<(
     ensure_normal_chat_window(&window, ZIBBLU_ASSISTANT)?;
     let main = window.app_handle().get_webview_window("main").context("Open the main chat window")?;
     main.emit("zibblu-open-builtin-settings", ()).map_err(anyhow::Error::from)?;
+    #[cfg(desktop)]
+    {
     main.show().map_err(anyhow::Error::from)?;
     main.unminimize().map_err(anyhow::Error::from)?;
     main.set_focus().map_err(anyhow::Error::from)?;
+    }
     Ok(())
 }
 
@@ -363,6 +366,7 @@ pub(crate) async fn ai_shared_source(
     open_source(&window, &state, &client, conversation, source.conversation_id, &source.source).await
 }
 
+#[cfg(any(desktop, test))]
 fn source_media_parent(label: &str, conversation: Uuid) -> &str {
     if crate::chat_window::window_allows_conversation(label, conversation) { label } else { "main" }
 }
@@ -376,6 +380,7 @@ async fn open_source(
     if message.recalled || message.expired.is_some() {
         return Err(anyhow::anyhow!("Source unavailable.").into());
     }
+    #[cfg(desktop)]
     if message.attachment.as_ref().is_some_and(|file|
         Some(file.id) == source.attachment_id && crate::image_viewer::ImageScope::allows_media_file(file))
     {
@@ -387,9 +392,12 @@ async fn open_source(
     if conversation != origin {
         let main = window.app_handle().get_webview_window("main").context("Open the main chat window")?;
         main.emit("zibblu-source-open", (conversation, source.seq)).map_err(anyhow::Error::from)?;
+        #[cfg(desktop)]
+        {
         main.show().map_err(anyhow::Error::from)?;
         main.unminimize().map_err(anyhow::Error::from)?;
         main.set_focus().map_err(anyhow::Error::from)?;
+        }
         return Ok(None);
     }
     Ok(Some(message))
@@ -681,6 +689,7 @@ fn search_bounds<T: TimeZone>(
     Ok((since, until))
 }
 
+#[cfg(windows)]
 fn device_time_zone() -> String {
     use windows_sys::Win32::System::Time::{DYNAMIC_TIME_ZONE_INFORMATION, GetDynamicTimeZoneInformation};
     let mut info = DYNAMIC_TIME_ZONE_INFORMATION::default();
@@ -689,6 +698,11 @@ fn device_time_zone() -> String {
     }
     let name = if info.TimeZoneKeyName[0] == 0 { &info.StandardName[..] } else { &info.TimeZoneKeyName[..] };
     String::from_utf16_lossy(name.split(|unit| *unit == 0).next().unwrap_or_default())
+}
+
+#[cfg(not(windows))]
+fn device_time_zone() -> String {
+    format!("UTC{}", Local::now().format("%:z"))
 }
 
 fn display_time<T: TimeZone>(zone: &T, millis: i64) -> Result<String> {

@@ -632,7 +632,7 @@ svg { vertical-align: middle; }
 }
 .file-sort[aria-pressed="true"] i:first-child { border-block-end-color: var(--accent); }
 .file-sort[aria-pressed="true"] i + i { border-block-start-color: var(--muted); }
-.ios .file-filters { --file-filter-height: 44px; }
+.mobile .file-filters { --file-filter-height: 44px; }
 .shared-list, .transfer-list { min-width: 0; }
 .shared-list > .library-file + .library-file, .transfer-list > .shared-file + .shared-file { border-top: 1px solid var(--line); }
 .library-file {
@@ -958,8 +958,8 @@ legend { padding: 0 5px; color: var(--muted); }
 .settings-save-status { color: var(--muted); font-size: 12px; }
 .settings-save-status:empty { margin: 0; }
 .settings-detail > .ai-settings { padding: 0; border: 0; }
-.ios :is(.settings-back, .settings-chevron), .ios .settings-detail-open .settings-section-title { display: inline-flex; }
-.ios .settings-detail-open .settings-root-title, .ios .settings-screen:not(.settings-detail-open) .settings-detail { display: none; }
+.mobile :is(.settings-back, .settings-chevron), .mobile .settings-detail-open .settings-section-title { display: inline-flex; }
+.mobile .settings-detail-open .settings-root-title, .mobile .settings-screen:not(.settings-detail-open) .settings-detail { display: none; }
 .profile-page { display: flex; flex: 1; flex-direction: column; min-width: 0; min-height: 0; background: var(--bg); }
 .profile-header {
   display: grid; align-items: center; grid-template-columns: 44px minmax(0, 1fr) 44px;
@@ -1131,6 +1131,7 @@ button.profile-row:hover { background: var(--hover); }
 
 /* The native acrylic is visible only through the shared navigation surface. */
 html:has(body.windows .shell) { background: transparent; }
+html:has(body.linux .shell) { background: var(--bg); }
 .windows {
   --shell-inset: 4px;
   --shell-content-shadow: 0 1px 3px rgb(0 0 0 / 0.10);
@@ -1276,7 +1277,7 @@ body.windows :is(button, a[href], summary, .choice, .zibblu-selector, .close-act
   field-sizing: content; resize: none; line-height: 20px; padding-block: 8px;
   min-height: 56px; max-height: 112px; overflow-y: auto;
 }
-.windows .chat-view .composer-input {
+:is(.windows, .android) .chat-view .composer-input {
   --composer-inset: 4px;
   --composer-text-inset: 8px;
   grid-template-areas: ". editor ." "attach editor send";
@@ -1285,40 +1286,40 @@ body.windows :is(button, a[href], summary, .choice, .zibblu-selector, .close-act
   border: 1px solid var(--line); border-radius: 24px;
   background: var(--panel); box-shadow: var(--shadow);
 }
-.windows .chat-view .composer-input:has(.composer-text:focus) {
+:is(.windows, .android) .chat-view .composer-input:has(.composer-text:focus) {
   border-color: var(--muted);
 }
-.windows .chat-view .composer-input > :is(.composer-plus, .send-button) {
+:is(.windows, .android) .chat-view .composer-input > :is(.composer-plus, .send-button) {
   margin: 0; border-radius: 9999px;
 }
-.windows .chat-view .composer-plus { grid-area: attach; width: 36px; min-width: 36px; height: 36px; }
-.windows .chat-view .composer-input > .send-button { grid-area: send; }
-.windows .chat-view .composer-input > .floating-field {
+:is(.windows, .android) .chat-view .composer-plus { grid-area: attach; width: 36px; min-width: 36px; height: 36px; }
+:is(.windows, .android) .chat-view .composer-input > .send-button { grid-area: send; }
+:is(.windows, .android) .chat-view .composer-input > .floating-field {
   --label-start: calc(var(--composer-text-inset) - 3px);
   grid-area: editor; align-self: stretch; margin: 0; padding: 0;
   border: 0; border-radius: 0; outline: none; box-shadow: none; background: none;
 }
-.windows .chat-view .composer-input .composer-text {
+:is(.windows, .android) .chat-view .composer-input .composer-text {
   min-height: calc(1lh + 2 * var(--composer-text-inset));
   max-height: calc(6lh + 2 * var(--composer-text-inset));
   padding: var(--composer-text-inset);
 }
-.windows .chat-view .composer-input .field-label { top: 50%; }
-.windows .chat-view .composer-input .floating-field:has(.composer-text:is(:focus, :not(:placeholder-shown))) .field-label {
+:is(.windows, .android) .chat-view .composer-input .field-label { top: 50%; }
+:is(.windows, .android) .chat-view .composer-input .floating-field:has(.composer-text:is(:focus, :not(:placeholder-shown))) .field-label {
   top: calc(-1px - var(--composer-inset));
 }
-.windows .chat-view .composer-input > .floating-field:has(.composer-text[data-clipped-top])::before,
-.windows .chat-view .composer-input > .floating-field:has(.composer-text[data-clipped-bottom])::after {
+:is(.windows, .android) .chat-view .composer-input > .floating-field:has(.composer-text[data-clipped-top])::before,
+:is(.windows, .android) .chat-view .composer-input > .floating-field:has(.composer-text[data-clipped-bottom])::after {
   content: ""; position: absolute; inset-inline: 0; height: var(--edge-fade); pointer-events: none;
 }
-.windows .chat-view .composer-input > .floating-field::before {
+:is(.windows, .android) .chat-view .composer-input > .floating-field::before {
   inset-block-start: 0; background: linear-gradient(var(--field-surface), transparent);
 }
-.windows .chat-view .composer-input > .floating-field::after {
+:is(.windows, .android) .chat-view .composer-input > .floating-field::after {
   inset-block-end: 0; background: linear-gradient(transparent, var(--field-surface));
 }
 @media (forced-colors: active) {
-  .windows .chat-view .composer-input:has(.composer-text:focus) { outline: 2px solid Highlight; }
+  :is(.windows, .android) .chat-view .composer-input:has(.composer-text:focus) { outline: 2px solid Highlight; }
 }
 .media-viewer-stage { margin-inline: auto; }
 .media-viewer-stage:has(.media-viewer-image) { background: var(--panel); }

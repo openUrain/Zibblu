@@ -1,9 +1,11 @@
 use crate::commands::Result;
 use anyhow::anyhow;
 use tauri::WebviewWindow;
+#[cfg(target_os = "android")]
+use tauri::Manager;
 
 #[tauri::command]
-pub(crate) fn copy_text(window: WebviewWindow, text: String) -> Result<()> {
+pub(crate) async fn copy_text(window: WebviewWindow, text: String) -> Result<()> {
     if !crate::chat_window::is_chat_or_main_window(window.label()) {
         return Err(anyhow!("Copy from a chat window").into());
     }
@@ -20,7 +22,12 @@ pub(crate) fn copy_text(window: WebviewWindow, text: String) -> Result<()> {
         crate::ios::copy_text(&text)?;
         return Ok(());
     }
-    #[cfg(not(any(windows, target_os = "ios")))]
+    #[cfg(target_os = "android")]
+    {
+        crate::android::copy_text(window.app_handle(), &text)?;
+        return Ok(());
+    }
+    #[cfg(not(any(windows, target_os = "ios", target_os = "android")))]
     {
         let _ = text;
         Err(anyhow!("System clipboard is unavailable").into())

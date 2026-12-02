@@ -5,7 +5,7 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use tauri::{AppHandle, Manager};
-#[cfg(not(target_os = "ios"))]
+#[cfg(windows)]
 use tauri::{LogicalSize, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindowBuilder};
 #[cfg(target_os = "ios")]
 use tauri::Emitter;
@@ -14,7 +14,7 @@ use zibblu_core::{
     Client, Directory, LanCredential, User,
     private_chat::{DeviceKey, DiscoveryStatus, PrivateLobby},
 };
-#[cfg(not(target_os = "ios"))]
+#[cfg(windows)]
 use zibblu_core::private_chat::Phase;
 
 pub(crate) const INVITATION: &str = "private-invitation";
@@ -44,7 +44,10 @@ pub(crate) fn prompt_window(app: &AppHandle, desktop: &Desktop) -> Option<&'stat
 
 #[cfg(not(target_os = "ios"))]
 pub(crate) async fn run(app: AppHandle, client: Arc<Client>) {
+    #[cfg(windows)]
     tokio::join!(maintain_lobby(&app, &client), run_prompts(&app));
+    #[cfg(not(windows))]
+    maintain_lobby(&app, &client).await;
 }
 
 #[cfg(target_os = "ios")]
@@ -83,6 +86,8 @@ async fn maintain_lobby(app: &AppHandle, client: &Client) {
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
+        #[cfg(target_os = "android")]
+        let _ = crate::android::lan_available(app);
         let now = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
@@ -91,11 +96,11 @@ async fn maintain_lobby(app: &AppHandle, client: &Client) {
             let mut current = desktop.private.lock().await;
             let expired = credential.as_ref().is_some_and(|cert| cert.expires_at <= now);
             let moved = current.as_ref().is_some_and(|lobby| !lobby.network_matches());
-            #[cfg(windows)]
+            #[cfg(full_client)]
             if moved && !expired && let Some(lobby) = current.as_ref() {
                 lobby.suspend_transport();
             }
-            if (expired || !cfg!(windows) && moved)
+            if (expired || !cfg!(full_client) && moved)
                 && let Some(lobby) = current.take()
             {
                 lobby.shutdown();
@@ -126,7 +131,7 @@ async fn maintain_lobby(app: &AppHandle, client: &Client) {
             None
         };
         let mut current = desktop.private.lock().await;
-        #[cfg(windows)]
+        #[cfg(full_client)]
         if let Some(lobby) = current.as_ref() && !lobby.network_matches() {
             *desktop.discovery.lock().expect("discovery status") =
                 if lobby.restore_transport(client.server().to_owned()).is_ok() {
@@ -156,7 +161,7 @@ async fn maintain_lobby(app: &AppHandle, client: &Client) {
             } else {
                 DiscoveryStatus::DiscoveryFailed
             };
-            #[cfg(windows)]
+            #[cfg(full_client)]
             if let Some(lobby) = &lobby {
                 let app = app.clone();
                 lobby.on_exclusive(move |conversation| crate::ai::suspend_conversation(&app, conversation));
@@ -166,7 +171,7 @@ async fn maintain_lobby(app: &AppHandle, client: &Client) {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(windows)]
 async fn run_prompts(app: &AppHandle) {
     let desktop = app.state::<Desktop>();
     let mut shown = None;
@@ -226,7 +231,7 @@ async fn close_exclusive_chat_windows(app: &AppHandle, desktop: &Desktop) {
     }
 }
 
-#[cfg(not(target_os = "ios"))]
+#[cfg(windows)]
 fn show_desktop_prompt(
     app: &AppHandle,
     desktop: &Desktop,
@@ -290,11 +295,6 @@ fn show_without_activation(window: &tauri::WebviewWindow) -> tauri::Result<()> {
         return Err(std::io::Error::last_os_error().into());
     }
     Ok(())
-}
-
-#[cfg(not(any(windows, target_os = "ios")))]
-fn show_without_activation(window: &tauri::WebviewWindow) -> tauri::Result<()> {
-    window.show()
 }
 
 #[cfg(windows)]

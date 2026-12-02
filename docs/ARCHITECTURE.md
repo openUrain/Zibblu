@@ -17,7 +17,7 @@ The three modules share UI primitives and contact identity but **do not share im
 
 ## Initial implementation decisions
 
-- Desktop: Tauri 2, React, TypeScript. Start on Windows; cross-platform only when core flows are working.
+- Clients: Tauri 2, React, TypeScript. Linux reuses the Windows desktop surfaces. Android reuses the mobile navigation and adapts the layout to the available window width.
 - Core: Rust + Tokio for transport, file streams and privacy-critical checks.
 - Normal chat: SQLite locally; minimum online Rust service and PostgreSQL where remote messaging actually needs them.
 - Private LAN: mDNS/DNS-SD discovery and Quinn peer-to-peer transport, with per-session verification by both participants.
@@ -35,11 +35,12 @@ Use fewer packages if implementation proves simpler.
 
 ## M1 delivery and storage
 
-Windows 普通聊天使用 [M1 Local-First 协议](#m1-local-first-rfc)。客户端在 SQLite 维护长期记录和出站队列，在线服务使用 PostgreSQL 维护账号、权限和有期限的投递载荷。
+普通聊天使用 [M1 Local-First 协议](#m1-local-first-rfc)。客户端在 SQLite 维护长期记录和出站队列，在线服务使用 PostgreSQL 维护账号、权限和有期限的投递载荷。
 
 - Axum 默认只监听环回。Docker 内监听 `0.0.0.0:7841`，宿主机仅发布环回端口。远程连接经 HTTPS 代理。[在线部署](ONLINE_DEPLOYMENT.md)
 - 联系人须双方批准。普通单聊发送要求有效的联系人关系。删除联系人终止后续发送，原普通会话的本地记录仍可查看。群聊退出终止该成员的在线访问，重新加入产生新的历史截止点。
-- Windows 按规范化服务地址和账号隔离资料。登录令牌和安装设备凭据分别通过用户范围 DPAPI 保护。恢复时先向原服务校验账号和绑定设备，再打开对应的 SQLite。退出清除本次登录记录；同一设备重新验证账号后可以继续待发任务。
+- 客户端按规范化服务地址和账号隔离资料。Windows 使用 DPAPI，Linux 使用桌面 Secret Service，Android 使用 Android Keystore，iOS 使用 Keychain。恢复时先向原服务校验账号和设备，再打开对应的 SQLite。同一设备重新验证账号后可以继续待发任务。
+- `sessions` 按账号和平台维持唯一登录。确定设备可用后，服务端在同一事务中替换相同平台的令牌。手机在重启应用后自动恢复登录，活动会话滚动续期。电脑可通过密码登录，或生成两分钟内有效的二维码，由已登录手机授权后在电脑上确认账号。
 - 文件采用固定 UUID、块偏移和 SHA-256。上传前把文件复制到应用管理的暂存目录。接收端核验后才发布保存文件并记录内容 ACK。已核验的本地副本支持离线预览和再次保存。
 - 聊天列表切换先用当前登录内最近八个会话的最新历史页，随后从原有 SQLite 读取。客户端媒体按服务器、账号、设备和会话隔离存储在 `profiles-v2/<hash>/media/<device-id>/conversations/<conversation-id>/{images,video_covers,video_previews,videos,attachments}`，不同会话禁止物理去重或硬链接；同一会话内相同 SHA-256 与资源变体共享一份物理文件并由 SQLite `media_files` / `media_refs` 维护精确引用，最后一个有效引用解除后才物理回收。图片、视频封面、压缩预览、原视频与普通附件按变体区分，压缩预览不冒充原始文件。下载、预览落盘与外部另存为均经临时文件、长度和可信 SHA-256 校验后原子提交；进程重启和会话切换直接复用已核验磁盘缓存，服务器附件 TTL 到期不删除已核验的本地缓存，但读取仍遵守撤回、隐藏和群成员截止点边界。启动后台执行非阻塞一致性检查：缺失或损坏文件仅标记不可用并在访问时按需重取，不明归属文件移入 `quarantine/` 保护。
 - Windows 在登录会话内共享已解码的缩略图、目录头像和已授权封面。按会话、消息序号、附件 ID 和摘要区分缩略图，按账号对象及资源版本区分资料图片。离开视口的图片按最近访问次序保留在 128 项、24 MiB 的内存预算内，持久来源始终以磁盘会话目录和公共缓存为准。撤回、隐藏、会话可见范围变化、未缓存附件到期和退出登录会让对应内存缓存失效。

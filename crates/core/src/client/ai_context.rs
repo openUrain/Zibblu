@@ -448,7 +448,7 @@ async fn scoped_context_messages(
                 query.push(" AND json_extract(payload, '$.created_at') <= ").push_bind(until);
             }
             for word in search.query.split_whitespace().take(8) {
-                if cfg!(windows) && word.chars().count() >= 3 {
+                if cfg!(full_client) && word.chars().count() >= 3 {
                     let field = if search.files_only { "filename" } else { "message" };
                     query.push(" AND seq IN (SELECT rowid FROM ai_search_fts WHERE ai_search_fts MATCH ")
                         .push_bind(format!("{field}:\"{}\"", word.replace('"', "\"\""))).push(")");

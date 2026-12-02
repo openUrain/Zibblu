@@ -119,7 +119,7 @@ pub struct Page {
 #[derive(Serialize)]
 pub struct SyncUpdate {
     pub directory: Directory,
-    #[cfg(windows)]
+    #[cfg(full_client)]
     pub assistant_chat: crate::Conversation,
     pub recalled: Vec<i64>,
     pub deleted: Vec<i64>,
@@ -150,7 +150,54 @@ impl Client {
         credentials: Credentials,
         register: bool,
     ) -> Result<Arc<Self>> {
-        Self::sign_in(data_dir, Api::new(address)?, credentials, register).await
+        Self::login_on(data_dir, address, credentials, register, ClientPlatform::Windows).await
+    }
+
+    pub async fn login_on(
+        data_dir: &Path,
+        address: &str,
+        credentials: Credentials,
+        register: bool,
+        platform: ClientPlatform,
+    ) -> Result<Arc<Self>> {
+        let password = zeroize::Zeroizing::new(credentials.password);
+        let route = if register { "/v2/register" } else { "/v2/login" };
+        Self::sign_in(data_dir, Api::new(address)?, &credentials.handle, !register, None, |api, device_key| {
+            #[derive(Serialize)]
+            struct Login<'a> {
+                handle: &'a str,
+                password: &'a str,
+                device_key: &'a str,
+                platform: ClientPlatform,
+            }
+            api.request(Method::POST, route).json(&Login { handle: &credentials.handle, password: &password, device_key, platform })
+        }).await
+    }
+
+    pub async fn start_qr_sign_in(address: &str, platform: ClientPlatform) -> Result<(String, QrLoginChallenge)> {
+        let api = Api::new(address)?;
+        let challenge = api.json(api.request(Method::POST, "/v2/qr-login").json(&platform)).await?;
+        Ok((api.base.to_string(), challenge))
+    }
+
+    pub async fn qr_sign_in_user(address: &str, id: Uuid, key: &str) -> Result<Option<User>> {
+        let api = Api::new(address)?;
+        Ok(api.json(api.request(Method::POST, &format!("/v2/qr-login/{id}/status")).json(&serde_json::json!({"key": key}))).await?)
+    }
+
+    pub async fn login_with_qr(data_dir: &Path, address: &str, user: &User, id: Uuid, key: &str) -> Result<Arc<Self>> {
+        let route = format!("/v2/qr-login/{id}/redeem");
+        Self::sign_in(data_dir, Api::new(address)?, &user.handle, true, Some(user.id), |api, device_key| {
+            api.request(Method::POST, &route).json(&serde_json::json!({"key": key, "device_key": device_key}))
+        }).await
+    }
+
+    pub async fn approve_qr_sign_in(&self, address: &str, id: Uuid, key: &str) -> Result<()> {
+        self.ensure_open()?;
+        ensure!(Api::new(address)?.base == self.api.base, "Show a sign-in code for the server used on this phone");
+        self.api.send(self.api.request(Method::POST, &format!("/v2/qr-login/{id}/approve"))
+            .json(&serde_json::json!({"key": key}))).await?;
+        Ok(())
     }
 
     pub async fn restore(

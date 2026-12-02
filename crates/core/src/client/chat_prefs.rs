@@ -36,7 +36,7 @@ impl Client {
     }
 
     pub async fn set_conversation_pinned(&self, conversation: Uuid, pinned: bool) -> Result<()> {
-        if cfg!(windows) && conversation == super::ZIBBLU_ASSISTANT {
+        if cfg!(full_client) && conversation == super::ZIBBLU_ASSISTANT {
             self.ensure_open()?;
         } else {
             self.ensure_normal_member(conversation).await?;
@@ -471,7 +471,7 @@ mod tests {
         Ok(())
     }
 
-    #[cfg(windows)]
+    #[cfg(full_client)]
     #[tokio::test]
     async fn private_ai_preview_falls_back_and_assistant_history_stays_local() -> Result<()> {
         use crate::{AiLocalPrompt, AiLocalReply, AiProvider, ZIBBLU_ASSISTANT};

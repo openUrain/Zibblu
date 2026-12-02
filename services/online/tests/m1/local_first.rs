@@ -502,7 +502,7 @@ async fn outbox_replay_ack_recovery_and_device_handoff() -> Result<()> {
     );
 
     send(&alice, chat, "Waiting on a different installation").await?;
-    let second = sign_in(b2.path(), &server, &bob_handle, password, false).await?;
+    let second = sign_in_on_linux(b2.path(), &server, &bob_handle, password).await?;
     let third = tempfile::tempdir()?;
     assert!(
         sign_in(third.path(), &server, &bob_handle, password, false)
@@ -632,7 +632,7 @@ async fn expiry_reclaims_payloads_and_keeps_verified_local_files() -> Result<()>
     )
     .await?;
     let bob = sign_in(second.path(), &server, &bob_handle, password, true).await?;
-    let offline = sign_in(third.path(), &server, &bob_handle, password, false).await?;
+    let offline = sign_in_on_linux(third.path(), &server, &bob_handle, password).await?;
     let chat = direct(&alice, &bob).await?;
     alice.sync().await?;
     send(&alice, chat, "Saved plaintext stays on this device").await?;

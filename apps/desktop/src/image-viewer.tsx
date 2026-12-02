@@ -168,7 +168,7 @@ function ViewerToolbar({ fullscreen, children }: { fullscreen: boolean; children
     {fullscreen ? <div /> : <WindowDrag />}
     <div className="image-tools" role="group" aria-label={t("Media controls", "媒体控件")}>{children}</div>
     <div className="image-window-end">
-      {!fullscreen && <><WindowDrag /><WindowControls /></>}
+      {!fullscreen && windows && <><WindowDrag /><WindowControls /></>}
     </div>
   </header>;
 }
@@ -453,7 +453,7 @@ function ImageCanvas({
     if (annotating || forwardOpen) return;
     if (event.ctrlKey && event.key.toLowerCase() === "c") {
       event.preventDefault();
-      void copy();
+      if (windows) void copy();
     } else if (event.target === stage.current && event.shiftKey && pannable && event.key.startsWith("Arrow")) {
       const x = event.key === "ArrowLeft" ? 32 : event.key === "ArrowRight" ? -32 : 0;
       const y = event.key === "ArrowUp" ? 32 : event.key === "ArrowDown" ? -32 : 0;
@@ -510,7 +510,7 @@ function ImageCanvas({
           if (annotating) exitAnnotator();
           else enterAnnotator();
         }, !loaded || failed || busy || sendingMedia, annotating || hasUnsentEdits)}
-        {tool("Copy image", <Copy size={18} />, () => void copy(), !loaded || busy)}
+        {windows && tool("Copy image", <Copy size={18} />, () => void copy(), !loaded || busy)}
         {!draft && tool("Save image", <Download size={18} />, () => void save(), busy || saving)}
         {tool(fullscreen ? "Exit full screen" : "Full screen", fullscreen ? <Minimize size={18} /> : <Maximize size={18} />, () => void full())}
       </div>

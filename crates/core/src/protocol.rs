@@ -32,6 +32,51 @@ pub struct DeviceLogin {
     #[serde(flatten)]
     pub credentials: Credentials,
     pub device_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<ClientPlatform>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientPlatform {
+    Windows,
+    Linux,
+    Android,
+    Ios,
+}
+
+impl ClientPlatform {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+            Self::Android => "android",
+            Self::Ios => "ios",
+        }
+    }
+
+    pub const fn is_mobile(self) -> bool {
+        matches!(self, Self::Android | Self::Ios)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct QrLoginChallenge {
+    pub id: Uuid,
+    pub approve_key: String,
+    pub poll_key: String,
+    pub expires_in: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct QrLoginProof {
+    pub key: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct QrLoginRedeem {
+    pub key: String,
+    pub device_key: String,
 }
 
 #[derive(Serialize, Deserialize)]

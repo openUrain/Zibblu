@@ -22,6 +22,7 @@ pub(crate) async fn enroll(
     app: &App,
     account: Uuid,
     key: &[u8],
+    platform: &str,
 ) -> Result<Uuid> {
     lock_message_feed(db).await?;
     let (epoch, through): (Uuid, i64) =
@@ -35,19 +36,26 @@ pub(crate) async fn enroll(
     if !enabled {
         return Err(Error::unauthorized());
     }
-    let existing: Option<(Uuid, bool)> = sqlx::query_as(
-        "SELECT id, retired_at IS NULL AND coalesce(active_until > clock_timestamp(), true) AND epoch = $3
+    let existing: Option<(Uuid, bool, Option<String>)> = sqlx::query_as(
+        "SELECT id, retired_at IS NULL AND coalesce(active_until > clock_timestamp(), true) AND epoch = $3, platform
          FROM m1_devices WHERE account_id = $1 AND credential_hash = $2",
     ).bind(account).bind(key).bind(epoch).fetch_optional(&mut *db).await?;
-    if let Some((device, active)) = existing {
-        return if active {
-            Ok(device)
-        } else {
-            Err(Error(
+    if let Some((device, active, installed_platform)) = existing {
+        if !active {
+            return Err(Error(
                 StatusCode::GONE,
                 "This device was retired. Register this installation again.",
-            ))
-        };
+            ));
+        }
+        if let Some(installed_platform) = installed_platform {
+            if installed_platform != platform {
+                return Err(Error::conflict("This installation is registered for another platform."));
+            }
+        } else {
+            sqlx::query("UPDATE m1_devices SET platform = $2 WHERE id = $1")
+                .bind(device).bind(platform).execute(&mut *db).await?;
+        }
+        return Ok(device);
     }
     if let Some(limit) = app.retention.device_limit {
         let active: i64 = sqlx::query_scalar(
@@ -66,10 +74,10 @@ pub(crate) async fn enroll(
     }
     let id = Uuid::new_v4();
     sqlx::query(
-        "INSERT INTO m1_devices (id, account_id, credential_hash, active_until, epoch, acked_after, cursor)
-         VALUES ($1, $2, $3, clock_timestamp() + make_interval(secs => $4::int), $5, $6, $7)",
+        "INSERT INTO m1_devices (id, account_id, credential_hash, active_until, epoch, acked_after, cursor, platform)
+         VALUES ($1, $2, $3, clock_timestamp() + make_interval(secs => $4::int), $5, $6, $7, $8)",
     ).bind(id).bind(account).bind(key).bind(app.retention.device_idle_secs)
-        .bind(epoch).bind(through).bind(Uuid::new_v4()).execute(&mut *db).await?;
+        .bind(epoch).bind(through).bind(Uuid::new_v4()).bind(platform).execute(&mut *db).await?;
     let earliest: Option<i64> = sqlx::query_scalar(
         "WITH backlog AS (
             INSERT INTO m1_device_events (device_id, event_seq, message_seq, content_state)
@@ -96,9 +104,11 @@ pub(crate) async fn enroll(
 }
 
 pub(crate) async fn identity(State(app): State<App>, auth: Auth) -> Result<Json<DeviceSession>> {
+    let mut connection = app.db.acquire().await?;
+    renew_mobile_session(&mut connection, &auth).await?;
     let (handle, cursor) = sqlx::query_as(
         "SELECT a.handle, d.cursor FROM accounts a JOIN m1_devices d ON d.account_id = a.id WHERE d.id = $1",
-    ).bind(auth.device_id).fetch_one(&app.db).await?;
+    ).bind(auth.device_id).fetch_one(&mut *connection).await?;
     Ok(Json(DeviceSession {
         user: zibblu_core::User {
             id: auth.user_id,
@@ -107,6 +117,15 @@ pub(crate) async fn identity(State(app): State<App>, auth: Auth) -> Result<Json<
         device_id: auth.device_id,
         cursor,
     }))
+}
+
+pub(crate) async fn renew_mobile_session(db: &mut PgConnection, auth: &Auth) -> Result<()> {
+    if matches!(auth.platform.as_str(), "android" | "ios") {
+        sqlx::query("UPDATE sessions SET expires_at = clock_timestamp() + interval '90 days'
+            WHERE token_hash = $1 AND expires_at > clock_timestamp() AND expires_at < clock_timestamp() + interval '89 days'")
+            .bind(&auth.token_hash).execute(db).await?;
+    }
+    Ok(())
 }
 
 pub(crate) async fn list(State(app): State<App>, auth: Auth) -> Result<Json<Vec<Device>>> {

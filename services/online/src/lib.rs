@@ -7,6 +7,7 @@ mod group_invites;
 mod lan_credentials;
 pub mod media;
 mod profiles;
+mod qr_sign_in;
 pub mod retention;
 mod sync;
 
@@ -50,6 +51,10 @@ pub async fn router_with_retention(
         .route("/v1/sync", get(upgrade_required))
         .route("/v2/register", post(accounts::register))
         .route("/v2/login", post(accounts::login))
+        .route("/v2/qr-login", post(qr_sign_in::start))
+        .route("/v2/qr-login/{id}/approve", post(qr_sign_in::approve))
+        .route("/v2/qr-login/{id}/status", post(qr_sign_in::status))
+        .route("/v2/qr-login/{id}/redeem", post(qr_sign_in::redeem))
         .route(
             "/v2/session",
             get(devices::identity).delete(accounts::logout),
@@ -154,10 +159,11 @@ struct Auth {
     token_hash: Vec<u8>,
     expires_at: i64,
     device_id: Uuid,
+    platform: String,
 }
 
 const ACTIVE_SESSION: &str =
-    "SELECT s.account_id, floor(extract(epoch FROM s.expires_at))::BIGINT, s.device_id
+    "SELECT s.account_id, floor(extract(epoch FROM s.expires_at))::BIGINT, s.device_id, s.platform
      FROM sessions s JOIN accounts a ON a.id = s.account_id
      JOIN m1_devices d ON d.id = s.device_id JOIN m1_feed f ON f.epoch = d.epoch
      WHERE s.token_hash = $1 AND s.expires_at > clock_timestamp()
@@ -165,7 +171,7 @@ const ACTIVE_SESSION: &str =
 
 impl Auth {
     async fn require(&self, db: &mut PgConnection) -> Result<()> {
-        sqlx::query_as::<_, (Uuid, i64, Uuid)>(ACTIVE_SESSION)
+        sqlx::query_as::<_, (Uuid, i64, Uuid, String)>(ACTIVE_SESSION)
             .bind(&self.token_hash)
             .fetch_optional(db)
             .await?
@@ -186,7 +192,7 @@ impl FromRequestParts<App> for Auth {
             .filter(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(Error::unauthorized)?;
         let token_hash = Sha256::digest(token.as_bytes()).to_vec();
-        let (user_id, expires_at, device_id) = sqlx::query_as(ACTIVE_SESSION)
+        let (user_id, expires_at, device_id, platform) = sqlx::query_as(ACTIVE_SESSION)
             .bind(&token_hash)
             .fetch_optional(&app.db)
             .await?
@@ -196,6 +202,7 @@ impl FromRequestParts<App> for Auth {
             token_hash,
             expires_at,
             device_id,
+            platform,
         })
     }
 }

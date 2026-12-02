@@ -8,6 +8,19 @@ const ENGLISH_TERMS: &str = include_str!("../windows-ai-terms.en.txt");
 const CHINESE_TERMS: &str = include_str!("../windows-ai-terms.zh-CN.txt");
 const ACCEPTED_FILE: &str = "accepted-ai-terms.txt";
 
+fn terms() -> (&'static str, &'static str) {
+    #[cfg(windows)]
+    return (ENGLISH_TERMS, CHINESE_TERMS);
+    #[cfg(not(windows))]
+    {
+        static TERMS: std::sync::LazyLock<(String, String)> = std::sync::LazyLock::new(|| (
+            ENGLISH_TERMS.replace("Windows ", "").replace("this user profile", "this device"),
+            CHINESE_TERMS.replace("Windows 用户资料", "设备").replace("Windows ", ""),
+        ));
+        (&TERMS.0, &TERMS.1)
+    }
+}
+
 #[derive(Serialize)]
 pub(crate) struct AiTerms {
     text: &'static str,
@@ -25,8 +38,9 @@ fn matches_terms(accepted: &str, english: &str, chinese: &str) -> bool {
 }
 
 fn is_accepted(data: &Path) -> Result<bool> {
+    let (english, chinese) = terms();
     match fs::read_to_string(data.join(ACCEPTED_FILE)) {
-        Ok(accepted) => Ok(matches_terms(&accepted, ENGLISH_TERMS, CHINESE_TERMS)),
+        Ok(accepted) => Ok(matches_terms(&accepted, english, chinese)),
         Err(error) if matches!(error.kind(), std::io::ErrorKind::NotFound | std::io::ErrorKind::InvalidData) => Ok(false),
         Err(error) => Err(error).context("Could not read AI terms acceptance"),
     }
@@ -39,8 +53,9 @@ pub(crate) fn require_accepted(data: &Path) -> Result<()> {
 
 #[tauri::command]
 pub(crate) fn ai_terms(state: State<'_, Desktop>) -> CommandResult<AiTerms> {
+    let (english, chinese) = terms();
     Ok(AiTerms {
-        text: state.app_language().unwrap_or_default().text(ENGLISH_TERMS, CHINESE_TERMS).trim_start_matches('\u{feff}'),
+        text: state.app_language().unwrap_or_default().text(english, chinese).trim_start_matches('\u{feff}'),
         accepted: is_accepted(state.data_dir())?,
     })
 }
@@ -48,7 +63,8 @@ pub(crate) fn ai_terms(state: State<'_, Desktop>) -> CommandResult<AiTerms> {
 #[tauri::command]
 pub(crate) fn ai_accept_terms(state: State<'_, Desktop>, text: String) -> CommandResult<()> {
     let result = (|| -> Result<()> {
-        let terms = [ENGLISH_TERMS, CHINESE_TERMS].into_iter()
+        let (english, chinese) = terms();
+        let terms = [english, chinese].into_iter()
             .find(|terms| text == terms.trim_start_matches('\u{feff}'))
             .context("The AI terms changed. Review the current version.")?;
         let mut file = tempfile::NamedTempFile::new_in(state.data_dir())?;
@@ -76,10 +92,12 @@ mod tests {
         let accepted = profile.path().join(ACCEPTED_FILE);
         fs::write(&accepted, "Zibblu Windows AI Terms and Privacy Notice · Version 1\n")?;
         assert!(require_accepted(profile.path()).is_err());
-        for terms in [ENGLISH_TERMS, CHINESE_TERMS, LEGACY_TERMS] {
+        let (english, chinese) = terms();
+        for terms in [english, chinese] {
             fs::write(&accepted, terms)?;
             require_accepted(profile.path())?;
         }
+        assert_eq!(matches_terms(LEGACY_TERMS, english, chinese), cfg!(windows));
         let changed_terms = ENGLISH_TERMS.replace("Version 2", "Version 3");
         assert!(!matches_terms(LEGACY_TERMS, &changed_terms, CHINESE_TERMS));
         Ok(())

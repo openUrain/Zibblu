@@ -26,7 +26,7 @@ use zibblu_core::{
     },
 };
 
-#[cfg(windows)]
+#[cfg(full_client)]
 #[path = "ai_agent.rs"]
 pub(crate) mod agent;
 
@@ -40,18 +40,49 @@ use windows::{protect_key, read_text_file};
 #[cfg(target_os = "ios")]
 use crate::ios::{delete_key, protect_key, read_text_file};
 
-#[cfg(not(any(windows, target_os = "ios")))]
+#[cfg(any(target_os = "android", target_os = "linux"))]
+use platform_keys::{delete_key, protect_key};
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+mod platform_keys {
+    use super::*;
+    use zibblu_core::platform_secrets;
+
+    fn account(provider: AiProvider, reference: &[u8]) -> Result<String> {
+        let id = Uuid::from_slice(reference).context("Replace the stored API key in Settings")?;
+        Ok(format!("assistant/{}/{id}", provider.as_str()))
+    }
+
+    pub(super) fn protect_key(provider: AiProvider, bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
+        if seal {
+            let reference = Uuid::new_v4().into_bytes();
+            platform_secrets::store_secret(&account(provider, &reference)?, bytes)?;
+            return Ok(reference.to_vec());
+        }
+        let mut value = platform_secrets::read_secret(&account(provider, bytes)?, 512)?
+            .context("Replace the stored API key in Settings")?;
+        Ok(std::mem::take(&mut *value))
+    }
+
+    pub(super) fn delete_key(provider: AiProvider, reference: &[u8]) {
+        if let Ok(account) = account(provider, reference) {
+            let _ = platform_secrets::delete_secret(&account);
+        }
+    }
+}
+
+#[cfg(not(any(full_client, target_os = "ios")))]
 fn protect_key(_: AiProvider, _: &[u8], _: bool) -> Result<Vec<u8>> {
     anyhow::bail!("AI assistants require secure OS credential storage")
 }
 
-#[cfg(not(any(windows, target_os = "ios")))]
+#[cfg(not(any(full_client, target_os = "ios")))]
 fn read_text_file(_: &Path) -> Result<AiFile> {
     anyhow::bail!("AI file selection is unavailable on this platform")
 }
 
 const MAX_FILES: usize = 3;
-#[cfg(any(windows, target_os = "ios"))]
+#[cfg(any(full_client, target_os = "ios"))]
 pub(crate) const MAX_FILE_BYTES: u64 = 32 * 1024;
 const AI_CHANGED_EVENT: &str = "zibblu-ai-changed";
 
@@ -142,7 +173,7 @@ pub(crate) async fn ai_save_assistant(
                 .protected_key
                 .clone()
         };
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android", target_os = "linux"))]
         let rotated = assistants
             .iter()
             .find(|entry| entry.info.provider == provider)
@@ -159,7 +190,7 @@ pub(crate) async fn ai_save_assistant(
             protected_key,
         });
         let stored = store_assistants(client.profile_dir(), &assistants);
-        #[cfg(target_os = "ios")]
+        #[cfg(any(target_os = "ios", target_os = "android", target_os = "linux"))]
         if key.is_some() {
             if stored.is_err() {
                 delete_key(
@@ -210,7 +241,7 @@ pub(crate) async fn ai_test_connection(
     key: Option<String>,
 ) -> CommandResult<ModelDiscovery> {
     let key = key.map(Zeroizing::new);
-    #[cfg(windows)]
+    #[cfg(full_client)]
     crate::ai_terms::require_accepted(state.data_dir())?;
     let client = state.client().await?;
     let base = provider.base_url(base_url.as_deref())?;
@@ -236,14 +267,14 @@ pub(crate) async fn ai_remove_assistant(
     let client = state.client().await?;
     let _settings = state.ai.lock().expect("AI state");
     let mut assistants = load_assistants(client.profile_dir())?;
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android", target_os = "linux"))]
     let removed = assistants
         .iter()
         .find(|entry| entry.info.provider == provider)
         .map(|entry| entry.protected_key.clone());
     assistants.retain(|entry| entry.info.provider != provider);
     let stored = store_assistants(client.profile_dir(), &assistants)?;
-    #[cfg(target_os = "ios")]
+    #[cfg(any(target_os = "ios", target_os = "android", target_os = "linux"))]
     if let Some(reference) = removed {
         delete_key(provider, &reference);
     }
@@ -286,9 +317,9 @@ struct Approval {
     files: Vec<AiFile>,
     attachments: Vec<ApprovedAttachment>,
     autonomous: bool,
-    #[cfg(windows)]
+    #[cfg(full_client)]
     effort: Option<String>,
-    #[cfg(windows)]
+    #[cfg(full_client)]
     authorized_chats: Vec<agent::AuthorizedChat>,
 }
 
@@ -305,9 +336,9 @@ struct ActiveAiJob {
     cancelled: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
     cancel_tx: watch::Sender<bool>,
-    #[cfg(windows)]
+    #[cfg(full_client)]
     access: Option<agent::PendingAccess>,
-    #[cfg(windows)]
+    #[cfg(full_client)]
     targets: std::collections::HashSet<Uuid>,
 }
 
@@ -329,7 +360,7 @@ impl ActiveAiJob {
             progress: self.progress,
             error: self.error.clone(),
             created_at: self.created_at,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             access: self.access.as_ref().map(|pending| pending.view.clone()),
         }
     }
@@ -346,12 +377,12 @@ pub(crate) struct AiJobView {
     progress: Option<(u64, u64)>,
     error: Option<String>,
     created_at: i64,
-    #[cfg(windows)]
+    #[cfg(full_client)]
     access: Option<agent::AccessView>,
 }
 
 impl AiState {
-    #[cfg(windows)]
+    #[cfg(full_client)]
     fn suspend_conversation(&mut self, conversation: Uuid) -> Vec<Uuid> {
         self.views.retain(|_, view| view.conversation != conversation);
         let mut origins = Vec::new();
@@ -431,7 +462,7 @@ impl AiState {
     }
 }
 
-#[cfg(windows)]
+#[cfg(full_client)]
 pub(crate) fn suspend_conversation(app: &AppHandle, conversation: Uuid) {
     let desktop = app.state::<Desktop>();
     let origins = desktop.ai.lock().expect("AI state").suspend_conversation(conversation);
@@ -445,7 +476,7 @@ pub(crate) fn suspend_conversation(app: &AppHandle, conversation: Uuid) {
     }
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(full_client, test))]
 fn ensure_ordinary(origin: Uuid, target: Uuid, is_private: impl Fn(Uuid) -> bool) -> Result<()> {
     if is_private(origin) || (target != origin && is_private(target)) {
         return Err(AiCancelledError.into());
@@ -455,19 +486,19 @@ fn ensure_ordinary(origin: Uuid, target: Uuid, is_private: impl Fn(Uuid) -> bool
 
 pub(crate) async fn ensure_available(state: &Desktop, client: &Arc<Client>, origin: Uuid, target: Uuid) -> Result<()> {
     ensure!(state.is_current(client).await, "The session has ended.");
-    #[cfg(windows)]
+    #[cfg(full_client)]
     {
         let lobby = state.private.lock().await;
         ensure_ordinary(origin, target, |id| {
             lobby.as_ref().is_some_and(|lobby| lobby.has_active_conversation(id))
         })?;
     }
-    #[cfg(windows)]
+    #[cfg(full_client)]
     if target == zibblu_core::ZIBBLU_ASSISTANT {
         ensure!(origin == target, "This conversation is unavailable.");
         return Ok(());
     }
-    if origin != target && !(cfg!(windows) && origin == zibblu_core::ZIBBLU_ASSISTANT) {
+    if origin != target && !(cfg!(full_client) && origin == zibblu_core::ZIBBLU_ASSISTANT) {
         client.ensure_ai_authorized(origin, &[], &[]).await?;
     }
     client.ensure_ai_authorized(target, &[], &[]).await
@@ -566,8 +597,23 @@ pub(crate) async fn ai_pick_file(
         else {
             return Ok(None);
         };
-        let path = path.into_path().context("Choose a local file")?;
-        Ok(Some(read_text_file(&path)?))
+        #[cfg(target_os = "android")]
+        let file = {
+            let (name, file) = crate::android::open_picked(window.app_handle(), path)?;
+            read_local_text(name, file)?
+        };
+        #[cfg(target_os = "linux")]
+        let file = {
+            use std::os::unix::fs::OpenOptionsExt;
+            let path = path.into_path().context("Choose a local file")?;
+            let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
+            ensure!(file.metadata()?.is_file(), "Choose a regular file");
+            let name = path.file_name().context("Choose a regular file")?.to_string_lossy().into_owned();
+            read_local_text(name, file)?
+        };
+        #[cfg(not(any(target_os = "android", target_os = "linux")))]
+        let file = read_text_file(&path.into_path().context("Choose a local file")?)?;
+        Ok(Some(file))
     })
     .await
     .context("File selection was interrupted")??;
@@ -587,6 +633,15 @@ pub(crate) async fn ai_pick_file(
     request.preparing = None;
     request.files.push((id, file));
     Ok(Some(picked))
+}
+
+#[cfg(any(target_os = "android", target_os = "linux"))]
+fn read_local_text(name: String, file: std::fs::File) -> Result<AiFile> {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
+    ensure!(bytes.len() as u64 <= MAX_FILE_BYTES && !bytes.contains(&0), "Select a UTF-8 text file of up to 32 KiB");
+    Ok(AiFile { name, text: String::from_utf8(bytes).context("Select a UTF-8 text file")? })
 }
 
 fn check_file_limit(request: &Draft) -> Result<()> {
@@ -788,9 +843,9 @@ pub(crate) async fn ai_prepare(
             files,
             attachments: approved_attachments,
             autonomous: false,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             effort: None,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             authorized_chats: Vec::new(),
         });
         Ok(prepared)
@@ -824,13 +879,13 @@ pub(crate) async fn ai_send(
 async fn start_ai_job(
     app: AppHandle, state: &Desktop, client: Arc<Client>, approved: Approval,
 ) -> CommandResult<SentPrompt> {
-    #[cfg(windows)]
+    #[cfg(full_client)]
     crate::ai_terms::require_accepted(state.data_dir())?;
-    #[cfg(windows)]
+    #[cfg(full_client)]
     let ai_history = state.ai_history.lock().await;
     let conversation_id = approved.conversation_id;
     ensure_available(state, &client, conversation_id, conversation_id).await?;
-    #[cfg(windows)]
+    #[cfg(full_client)]
     for chat in &approved.authorized_chats {
         ensure_available(state, &client, conversation_id, chat.id).await?;
     }
@@ -847,10 +902,10 @@ async fn start_ai_job(
     let prompt_id = Uuid::new_v4();
     let created_at = client.server_now();
     let has_uncached = approved.attachments.iter().any(|item| !item.cached);
-    #[cfg(windows)]
+    #[cfg(full_client)]
     let autonomous_search = approved.autonomous
         && (conversation_id != zibblu_core::ZIBBLU_ASSISTANT || !approved.authorized_chats.is_empty());
-    #[cfg(not(windows))]
+    #[cfg(not(full_client))]
     let autonomous_search = approved.autonomous;
     let initial_phase = if autonomous_search {
         "searching"
@@ -867,7 +922,7 @@ async fn start_ai_job(
 
     {
         let mut ai = state.ai.lock().expect("AI state");
-        #[cfg(windows)]
+        #[cfg(full_client)]
         let targets = approved
             .authorized_chats
             .iter()
@@ -888,9 +943,9 @@ async fn start_ai_job(
                 cancelled: Arc::clone(&cancelled),
                 cancel_notify: Arc::clone(&cancel_notify),
                 cancel_tx,
-                #[cfg(windows)]
+                #[cfg(full_client)]
                 access: None,
-                #[cfg(windows)]
+                #[cfg(full_client)]
                 targets,
             },
         );
@@ -905,7 +960,7 @@ async fn start_ai_job(
         state.ai.lock().expect("AI state").jobs.remove(&prompt_id);
         return Err(error.into());
     }
-    #[cfg(windows)]
+    #[cfg(full_client)]
     drop(ai_history);
     let _ = app.emit(AI_CHANGED_EVENT, conversation_id);
 
@@ -1008,7 +1063,7 @@ pub(crate) async fn ai_dismiss_reply(
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(full_client)]
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum LocalAiMessage {
@@ -1017,7 +1072,7 @@ pub(crate) enum LocalAiMessage {
     Job,
 }
 
-#[cfg(windows)]
+#[cfg(full_client)]
 #[tauri::command]
 pub(crate) async fn ai_delete_local(
     app: AppHandle,
@@ -1210,7 +1265,7 @@ async fn execute_ai_job(
             update_job_status(app, job_id, conversation_id, "generating", status_text, None);
             let mut rx = cancel_rx.clone();
             async move {
-                #[cfg(windows)]
+                #[cfg(full_client)]
                 crate::ai_terms::require_accepted(app.state::<Desktop>().data_dir())?;
                 run_with_cancel(
                     &mut rx,
@@ -1297,11 +1352,11 @@ async fn run_ai_job(
 ) {
     let conversation_id = approved.conversation_id;
     let provider = approved.assistant.info.provider;
-    #[cfg(windows)]
+    #[cfg(full_client)]
     let mut sources = Vec::new();
     let outcome = async {
         ensure_available(&app.state::<Desktop>(), &client, conversation_id, conversation_id).await?;
-        #[cfg(windows)]
+        #[cfg(full_client)]
         if approved.autonomous {
             return match agent::execute(&app, &client, job_id, &approved, &key, &cancelled, &cancel_notify, &mut cancel_rx).await {
                 Ok((text, found)) => { sources = found; Ok(text) }
@@ -1326,9 +1381,9 @@ async fn run_ai_job(
                 provider,
                 text,
                 created_at: client.server_now(),
-                #[cfg(windows)]
+                #[cfg(full_client)]
                 sources,
-                #[cfg(not(windows))]
+                #[cfg(not(full_client))]
                 sources: Vec::new(),
             };
             let saved = client.insert_ai_reply(&reply).await;
@@ -1392,9 +1447,9 @@ mod tests {
             files: vec![],
             attachments: vec![],
             autonomous: false,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             effort: None,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             authorized_chats: vec![],
         }
     }
@@ -1538,7 +1593,7 @@ mod tests {
         let mut ai = AiState::default();
         let c1 = Uuid::new_v4();
         let c2 = Uuid::new_v4();
-        #[cfg(windows)]
+        #[cfg(full_client)]
         let target = Uuid::new_v4();
         let j1 = Uuid::new_v4();
         let j2 = Uuid::new_v4();
@@ -1561,9 +1616,9 @@ mod tests {
                 cancelled: Arc::clone(&cancelled),
                 cancel_notify: Arc::new(Notify::new()),
                 cancel_tx: tx1,
-                #[cfg(windows)]
+                #[cfg(full_client)]
                 access: None,
-                #[cfg(windows)]
+                #[cfg(full_client)]
                 targets: [target].into_iter().collect(),
             },
         );
@@ -1582,16 +1637,16 @@ mod tests {
                 cancelled: Arc::new(AtomicBool::new(false)),
                 cancel_notify: Arc::new(Notify::new()),
                 cancel_tx: tx2,
-                #[cfg(windows)]
+                #[cfg(full_client)]
                 access: None,
-                #[cfg(windows)]
+                #[cfg(full_client)]
                 targets: Default::default(),
             },
         );
 
-        #[cfg(windows)]
+        #[cfg(full_client)]
         assert_eq!(ai.suspend_conversation(target), vec![c1]);
-        #[cfg(not(windows))]
+        #[cfg(not(full_client))]
         if let Some(job) = ai.jobs.remove(&j1) {
             job.cancel();
         }

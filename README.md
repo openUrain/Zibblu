@@ -133,6 +133,32 @@ npm run tauri dev
 
 Requires Rust, Node.js, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). For builds, local-network setup, and contribution rules, see the [deployment guide](docs/ONLINE_DEPLOYMENT.md), [roadmap](docs/ROADMAP.md), [workflows](.github/workflows), and [AGENTS.md](AGENTS.md).
 
+**Debian 13 desktop client**
+
+Install the Tauri prerequisites for Debian, a desktop Secret Service such as GNOME Keyring, `libsecret-tools`, `ffmpeg`, `gstreamer1.0-libav`, and `gstreamer1.0-plugins-good`. Build the `.deb` from the repository root.
+
+```bash
+cd apps/desktop
+npm ci
+npm run tauri -- build --bundles deb -- --locked
+```
+
+**Android debug APK**
+
+Install JDK 21, Android SDK 36 and NDK r29. Set `JAVA_HOME`, `ANDROID_HOME` and `NDK_HOME`, then run these commands from the repository root.
+
+```bash
+rustup target add aarch64-linux-android
+cd apps/desktop
+npm ci
+bash src-tauri/android/prepare.sh
+npm run tauri -- android build --debug --apk --target aarch64 -- --locked
+```
+
+Use the phone's QR scanner to approve desktop sign-in. Both clients must use the same Zibblu server, upgraded through migration `0012_platform_sign_in.sql`.
+
+The [client release workflow](.github/workflows/release.yml) builds a draft GitHub Release from a version tag on `main`. It groups the Windows x64 installer, Linux amd64 Debian package, and signed Android arm64-v8a APK by filename and adds `SHA256SUMS`. See the [release setup](README.zh-CN.md#github-release-安装包) for the Android signing secrets.
+
 ---
 
 <div align="center">

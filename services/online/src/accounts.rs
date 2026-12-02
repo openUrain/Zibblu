@@ -14,13 +14,14 @@ use axum::{
 };
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
-use zibblu_core::{ContactDecision, ContactRequest, DeviceLogin, Session, User, valid_handle};
+use zibblu_core::{ClientPlatform, ContactDecision, ContactRequest, DeviceLogin, Session, User, valid_handle};
 
 pub(crate) async fn register(
     State(app): State<App>,
     Json(input): Json<DeviceLogin>,
 ) -> Result<Json<Session>> {
     let key = devices::credential_hash(&input.device_key)?;
+    let platform = input.platform.unwrap_or(ClientPlatform::Windows);
     let input = input.credentials;
     let handle = input.handle.trim().to_owned();
     if !valid_handle(&handle) || input.password.chars().count() < 12 || input.password.len() > 256 {
@@ -52,7 +53,7 @@ pub(crate) async fn register(
     if result.rows_affected() == 0 {
         return Err(Error::conflict("That username is already in use."));
     }
-    let session = issue_session(&mut tx, &app, user, &key).await?;
+    let session = issue_session(&mut tx, &app, user, &key, platform.as_str()).await?;
     tx.commit().await?;
     Ok(Json(session))
 }
@@ -62,6 +63,7 @@ pub(crate) async fn login(
     Json(input): Json<DeviceLogin>,
 ) -> Result<Json<Session>> {
     let key = devices::credential_hash(&input.device_key)?;
+    let platform = input.platform.unwrap_or(ClientPlatform::Windows);
     let input = input.credentials;
     let handle = input.handle.trim().to_ascii_lowercase();
     let invalid = || {
@@ -88,7 +90,7 @@ pub(crate) async fn login(
     })
     .await?;
     let mut tx = app.db.begin().await?;
-    let session = issue_session(&mut tx, &app, User { id, handle }, &key).await?;
+    let session = issue_session(&mut tx, &app, User { id, handle }, &key, platform.as_str()).await?;
     tx.commit().await?;
     Ok(Json(session))
 }
@@ -111,26 +113,31 @@ async fn password_job<T: Send + 'static>(
     .map_err(|_| Error::internal())?
 }
 
-async fn issue_session(
+pub(crate) async fn issue_session(
     db: &mut sqlx::PgConnection,
     app: &App,
     user: User,
     key: &[u8],
+    platform: &str,
 ) -> Result<Session> {
-    let device_id = devices::enroll(&mut *db, app, user.id, key).await?;
+    let device_id = devices::enroll(&mut *db, app, user.id, key, platform).await?;
     let cursor = sqlx::query_scalar("SELECT cursor FROM m1_devices WHERE id = $1")
         .bind(device_id)
         .fetch_one(&mut *db)
         .await?;
-    sqlx::query("DELETE FROM sessions WHERE device_id = $1")
+    sqlx::query("DELETE FROM sessions WHERE account_id = $1 AND (platform = $2 OR device_id = $3)")
+        .bind(user.id)
+        .bind(platform)
         .bind(device_id)
         .execute(&mut *db)
         .await?;
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    sqlx::query("INSERT INTO sessions (token_hash, account_id, device_id) VALUES ($1,$2,$3)")
+    sqlx::query("INSERT INTO sessions (token_hash, account_id, device_id, platform, expires_at)
+        VALUES ($1,$2,$3,$4,clock_timestamp() + CASE WHEN $4 IN ('android', 'ios') THEN interval '90 days' ELSE interval '7 days' END)")
         .bind(Sha256::digest(token.as_bytes()).as_slice())
         .bind(user.id)
         .bind(device_id)
+        .bind(platform)
         .execute(db)
         .await?;
     Ok(Session {

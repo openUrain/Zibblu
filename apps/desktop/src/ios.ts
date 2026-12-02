@@ -1,34 +1,33 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { android, ipad, mobile } from "./platform";
 
-const ipad = /iPad/.test(navigator.userAgent)
-  || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
-export const ios = ipad || /iPhone|iPod/.test(navigator.userAgent);
-export const phone = ios && !ipad;
+export { ios } from "./platform";
+export const phone = mobile && !ipad;
 const regularWidth = window.matchMedia("(min-width: 700px)");
 const backActions = new Map<() => void, number>();
 
 function subscribeWidth(update: () => void) {
-  if (!ipad) return () => {};
+  if (!ipad && !android) return () => {};
   regularWidth.addEventListener("change", update);
   return () => regularWidth.removeEventListener("change", update);
 }
 
-export function useIpadSplit() {
-  return useSyncExternalStore(subscribeWidth, () => ipad && regularWidth.matches);
+export function useMobileSplit() {
+  return useSyncExternalStore(subscribeWidth, () => (ipad || android) && regularWidth.matches);
 }
 
 function requestLayout(backEnabled?: boolean) {
   void invoke("ios_layout", { backEnabled }).catch(() => {});
 }
 
-export function useIosBack(action: (() => void) | undefined, priority = 0) {
+export function useMobileBack(action: (() => void) | undefined, priority = 0) {
   const current = useRef(action);
   current.current = action;
   const enabled = !!action;
   useLayoutEffect(() => {
-    if (!ios || !enabled) return;
+    if (!mobile || !enabled) return;
     const back = () => current.current?.();
     backActions.set(back, priority);
     if (backActions.size === 1) requestLayout(true);
@@ -39,14 +38,19 @@ export function useIosBack(action: (() => void) | undefined, priority = 0) {
   }, [enabled, priority]);
 }
 
-export function setupIosLayout() {
-  if (!ios) return;
+export function setupMobileLayout() {
+  if (!mobile) return;
   const root = document.documentElement;
-  root.classList.add("ios");
+  root.classList.add("mobile");
+  if (android) {
+    root.classList.add("android");
+    window.addEventListener("zibblu-android-back", dispatchBack);
+    return;
+  }
   void listen<[number, number]>("ios-input-layout", ({ payload: [inset, textScale] }) => {
     root.style.setProperty("--keyboard-inset", inset + "px");
     root.style.setProperty("--ios-text-scale", String(textScale));
-    root.classList.toggle("ios-keyboard", inset > 0);
+    root.classList.toggle("mobile-keyboard", inset > 0);
     if (inset > 0 && document.activeElement instanceof HTMLElement && document.activeElement.matches("input, textarea, select")) {
       const field = document.activeElement;
       const scroll = field.closest(".profile-content, .dialog-page-body, .settings-detail, .signin");
@@ -58,16 +62,18 @@ export function setupIosLayout() {
       });
     }
   }).then(() => requestLayout(backActions.size > 0));
-  void listen("ios-back", () => {
-    let best: (() => void) | undefined;
-    let priority = -Infinity;
-    for (const [handler, rank] of backActions) {
-      if (rank >= priority) {
-        best = handler;
-        priority = rank;
-      }
-    }
-    best?.();
-  });
+  void listen("ios-back", dispatchBack);
   window.addEventListener("resize", () => requestLayout());
+}
+
+function dispatchBack() {
+  let best: (() => void) | undefined;
+  let priority = -Infinity;
+  for (const [handler, rank] of backActions) {
+    if (rank >= priority) {
+      best = handler;
+      priority = rank;
+    }
+  }
+  best?.();
 }

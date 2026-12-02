@@ -1,16 +1,16 @@
 use crate::commands::{Desktop, Result as CommandResult};
 use crate::media;
 use anyhow::{Context, Result, ensure};
-#[cfg(windows)]
+#[cfg(desktop)]
 use image::{ImageDecoder, metadata::Orientation};
 use serde::{Deserialize, Serialize};
-#[cfg(windows)]
+#[cfg(desktop)]
 use std::io::Cursor;
 use std::sync::{Arc, Weak};
-#[cfg(windows)]
+#[cfg(desktop)]
 use tauri::{LogicalSize, Manager, PhysicalPosition, PhysicalSize};
 use tauri::{AppHandle, Emitter, State, WebviewWindow, ipc::InvokeBody};
-#[cfg(windows)]
+#[cfg(desktop)]
 use tauri_plugin_dialog::DialogExt;
 use uuid::Uuid;
 use zibblu_core::{
@@ -21,7 +21,7 @@ use zibblu_core::{
 
 pub(crate) const LABEL: &str = "image-viewer";
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) fn release_closed_viewer(app: &AppHandle) {
     let desktop = app.state::<Desktop>();
     let scope = desktop.image_scope.write().expect("image scope").take();
@@ -38,7 +38,7 @@ pub(crate) fn release_closed_viewer(app: &AppHandle) {
 }
 
 pub(crate) fn close_deleted(app: &tauri::AppHandle, state: &Desktop, conversation: Uuid, seq: Option<i64>, include_drafts: bool) {
-    #[cfg(windows)]
+    #[cfg(desktop)]
     {
         let mut scope = state.image_scope.write().expect("image scope");
         let close_id = scope
@@ -67,12 +67,12 @@ pub(crate) fn close_deleted(app: &tauri::AppHandle, state: &Desktop, conversatio
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(desktop))]
     let _ = (app, state, conversation, seq, include_drafts);
 }
 
 pub(crate) fn close_recalled(app: &tauri::AppHandle, state: &Desktop, recalled: &[i64], deleted: &[i64]) {
-    #[cfg(windows)]
+    #[cfg(desktop)]
     {
         if recalled.is_empty() && deleted.is_empty() {
             return;
@@ -100,10 +100,10 @@ pub(crate) fn close_recalled(app: &tauri::AppHandle, state: &Desktop, recalled: 
             }
         }
     }
-    #[cfg(not(windows))]
+    #[cfg(not(desktop))]
     let _ = (app, state, recalled, deleted);
 }
-#[cfg(any(windows, test))]
+#[cfg(any(desktop, test))]
 // Full-size controls, group and column gaps, split button, and clearance beside each caption area.
 const MIN_VIEWER_WIDTH: f64 = 560.0;
 
@@ -274,7 +274,7 @@ pub(crate) async fn open_draft_image_viewer(
     state: State<'_, Desktop>,
     id: Uuid,
 ) -> CommandResult<()> {
-    #[cfg(windows)]
+    #[cfg(desktop)]
     {
         require(
             crate::chat_window::is_chat_or_main_window(window.label()),
@@ -302,10 +302,10 @@ pub(crate) async fn open_draft_image_viewer(
         };
         open_or_reuse_viewer(&window, &state, &client, scope, dimensions).await
     }
-    #[cfg(not(windows))]
+    #[cfg(not(desktop))]
     {
         let _ = (window, state, id);
-        Err(anyhow::anyhow!("The standalone image viewer is available on Windows").into())
+        Err(anyhow::anyhow!("Open the preview from the current chat").into())
     }
 }
 
@@ -315,7 +315,7 @@ pub(crate) async fn open_image_viewer(
     state: State<'_, Desktop>,
     id: Uuid,
 ) -> CommandResult<()> {
-    #[cfg(windows)]
+    #[cfg(desktop)]
     {
         require(
             crate::chat_window::is_chat_or_main_window(window.label()),
@@ -325,14 +325,14 @@ pub(crate) async fn open_image_viewer(
         let message = client.attachment(id).await?;
         open_chat_media(&window, &state, &client, &message, None).await
     }
-    #[cfg(not(windows))]
+    #[cfg(not(desktop))]
     {
         let _ = (window, state, id);
-        Err(anyhow::anyhow!("The standalone image viewer is available on Windows").into())
+        Err(anyhow::anyhow!("Open the preview from the current chat").into())
     }
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 pub(crate) async fn open_chat_media(
     window: &WebviewWindow, state: &Desktop, client: &Arc<Client>, message: &Message,
     source_origin: Option<Uuid>,
@@ -360,7 +360,7 @@ pub(crate) async fn open_chat_media(
     open_or_reuse_viewer(window, state, client, scope, dimensions).await
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 async fn open_or_reuse_viewer(
     window: &WebviewWindow,
     state: &Desktop,
@@ -395,7 +395,7 @@ async fn open_or_reuse_viewer(
     .on_navigation(crate::local_navigation)
     .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
     .data_directory(state.webview_directory())
-    .decorations(false)
+    .decorations(!cfg!(windows))
     .inner_size(width, height)
     .min_inner_size(MIN_VIEWER_WIDTH.min(width), 176.0_f64.min(height))
     .visible(false)
@@ -440,7 +440,7 @@ async fn open_or_reuse_viewer(
     Ok(())
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 async fn bytes_dimensions(bytes: Vec<u8>) -> Option<(u32, u32)> {
     tauri::async_runtime::spawn_blocking(move || {
         let reader = image::ImageReader::new(Cursor::new(bytes))
@@ -461,7 +461,7 @@ async fn bytes_dimensions(bytes: Vec<u8>) -> Option<(u32, u32)> {
     .flatten()
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 async fn image_dimensions(
     client: &Client,
     conversation_id: Uuid,
@@ -484,7 +484,7 @@ async fn image_dimensions(
     bytes_dimensions(bytes).await
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 fn fit_open_window(viewer: &WebviewWindow, dimensions: Option<(u32, u32)>) -> Result<()> {
     let Some(dimensions) = dimensions else {
         return Ok(());
@@ -531,7 +531,7 @@ fn fit_open_window(viewer: &WebviewWindow, dimensions: Option<(u32, u32)>) -> Re
     Ok(())
 }
 
-#[cfg(any(windows, test))]
+#[cfg(any(desktop, test))]
 fn initial_size(dimensions: Option<(u32, u32)>, width: f64, height: f64) -> (f64, f64) {
     const CHROME_HEIGHT: f64 = 44.0;
     let (w, h) = dimensions.unwrap_or((416, 280));
@@ -1053,7 +1053,7 @@ pub(crate) async fn viewer_send_annotated_image(
     Ok(items)
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 #[tauri::command]
 pub(crate) async fn viewer_save_edited_image(
     window: WebviewWindow,
@@ -1147,7 +1147,7 @@ pub(crate) async fn image_viewer_step(
     forward: bool,
 ) -> CommandResult<()> {
     require(window.label() == LABEL, "Open the image viewer")?;
-    #[cfg(windows)]
+    #[cfg(desktop)]
     let _opening = state.image_window.lock().await;
     let selection = scope(&state)?;
     if selection.draft {
@@ -1160,9 +1160,9 @@ pub(crate) async fn image_viewer_step(
             return Ok(());
         };
         let (_, bytes) = state.drafts.preview_image(&client, next_id, false).await?;
-        #[cfg(windows)]
+        #[cfg(desktop)]
         let dimensions = bytes_dimensions(bytes).await;
-        #[cfg(not(windows))]
+        #[cfg(not(desktop))]
         let _ = bytes;
         let next = ImageScope {
             generation: Uuid::new_v4(),
@@ -1178,7 +1178,7 @@ pub(crate) async fn image_viewer_step(
             }
             *active = Some(next);
         }
-        #[cfg(windows)]
+        #[cfg(desktop)]
         fit_open_window(&window, dimensions)?;
         return Ok(());
     }
@@ -1195,7 +1195,7 @@ pub(crate) async fn image_viewer_step(
         id: file.id,
         ..selection.clone()
     };
-    #[cfg(windows)]
+    #[cfg(desktop)]
     let dimensions = image_dimensions(&client, next.conversation, next.seq, file).await;
     next.image(&client).await?;
     {
@@ -1208,7 +1208,7 @@ pub(crate) async fn image_viewer_step(
         }
         *active = Some(next);
     }
-    #[cfg(windows)]
+    #[cfg(desktop)]
     fit_open_window(&window, dimensions)?;
     Ok(())
 }

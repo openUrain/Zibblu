@@ -12,7 +12,7 @@ export type ChatListConversation = Conversation & {
 export function buildChatContextMenu(
   chat: ChatListConversation,
   options: {
-    windows: boolean;
+    desktop: boolean;
     onPin: (pinned: boolean) => void;
     onRead: (unread: boolean) => void;
     onMute: (muted: boolean) => void;
@@ -41,7 +41,7 @@ export function buildChatContextMenu(
     {
       label: t("Open in a new window", "独立窗口显示"),
       divider: true,
-      disabled: !options.windows,
+      disabled: !options.desktop,
       action: options.onPopout,
     },
     ...(chat.id === builtinAssistantId ? [] : [{ label: t("Hide chat", "隐藏聊天"), action: options.onHide }]),

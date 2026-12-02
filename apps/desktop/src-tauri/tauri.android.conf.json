@@ -1,0 +1,8 @@
+{
+  "identifier": "com.zibblu.android",
+  "bundle": {
+    "targets": "all",
+    "resources": null,
+    "android": { "minSdkVersion": 24 }
+  }
+}

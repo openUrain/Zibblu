@@ -92,7 +92,7 @@
 .rich-formula-block > .katex-display { width: max-content; min-width: 100%; margin: 0; }
 .rich-markdown p:has(> .rich-formula-block:only-child) > .rich-formula-block { margin-block-end: 0; }
 .private-chat .rich-message { user-select: text; }
-.ios .private-chat .rich-message { -webkit-user-select: none; user-select: none; }
+.mobile .private-chat .rich-message { -webkit-user-select: none; user-select: none; }
 .rich-preview {
   position: fixed; z-index: 24; display: flex; flex-direction: column;
   max-inline-size: var(--preview-width); max-block-size: var(--preview-height);

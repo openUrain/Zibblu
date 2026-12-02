@@ -9,7 +9,9 @@ license.workspace = true
 client = [
   "dep:anyhow", "dep:base64", "dep:flate2", "dep:quick-xml", "dep:reqwest", "dep:serde_json", "dep:sha2", "dep:sqlx",
   "dep:rustls", "dep:tempfile", "dep:thiserror", "dep:tokio", "dep:walkdir", "dep:windows-sys", "dep:zeroize", "dep:zip",
+  "dep:jni", "dep:ndk-context",
 ]
+desktop-secrets = ["client"]
 private-chat = [
   "dep:anyhow", "dep:hickory-resolver", "dep:if-addrs", "dep:ipnet", "dep:libc", "dep:mdns-sd",
   "dep:quinn", "dep:rcgen", "dep:ring", "dep:serde_json", "dep:sha2",
@@ -50,3 +52,7 @@ mdns-sd = { version = "0.21", default-features = false, features = ["async"], op
 
 [target.'cfg(target_os = "ios")'.dependencies]
 libc = { version = "0.2", optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", optional = true }
+ndk-context = { version = "0.1", optional = true }

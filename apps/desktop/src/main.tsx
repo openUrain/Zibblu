@@ -1,5 +1,5 @@
 import { FloatingField } from "./floating-field";
-import { ArrowRight, Eye, EyeOff, Globe2 } from "lucide-react";
+import { ArrowRight, Eye, EyeOff, Globe2, QrCode } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
@@ -9,7 +9,9 @@ import { api, errorMessage, isExpired } from "./api";
 import type { CloseAction, Preferences, SavedAccount, Session } from "./api";
 import { Avatar, Brand } from "./common";
 import { DesktopMenus } from "./context-menu";
-import { setupIosLayout } from "./ios";
+import { setupMobileLayout } from "./ios";
+import { desktop, linux, mobile } from "./platform";
+import { QrSignIn } from "./qr-sign-in";
 import { Workspace } from "./workspace";
 import { ChatWindow } from "./chat-window";
 import { PrivateInvitationWindow } from "./private-chat";
@@ -22,7 +24,7 @@ import "./ios.css";
 
 function App({ initialPreferences, settingsError }: { initialPreferences?: Preferences; settingsError: string }) {
   const [preferences, setPreferences] = useState(initialPreferences);
-  const [session, setSession] = useState<Session>();
+  const [session, setSession] = useState<Session | undefined>(initialPreferences?.active_session);
   const [notice, setNotice] = useState("");
 
   async function setCloseAction(action: CloseAction) {
@@ -79,6 +81,8 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
   const [checkConfirmation, setCheckConfirmation] = useState(false);
   const [failure, setFailure] = useState(notice);
   const [busy, setBusy] = useState(false);
+  const [qrOpen, setQrOpen] = useState(false);
+  const autoRestored = useRef(false);
   const account = useSaved ? saved : undefined;
   const official = server.trim().replace(/\/$/, "") === officialServer;
   const mismatch = register && confirmation !== password;
@@ -127,6 +131,13 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
       setFailure(errorMessage(error));
     } finally { setBusy(false); }
   }
+
+  useEffect(() => {
+    if (mobile && account && !autoRestored.current) {
+      autoRestored.current = true;
+      void restore();
+    }
+  }, [account]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -234,6 +245,12 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
           setUseSaved(true);
         }}>{t("Back to saved account", "返回已保存的账号")}</button></div>}
       </div>}
+      {desktop && !register && <div className="signin-switch">
+        <button className="button subtle" type="button" disabled={busy} onClick={() => setQrOpen(true)}>
+          <QrCode size={18} />{t("Sign in with your phone", "扫码登录")}
+        </button>
+      </div>}
+      {qrOpen && <QrSignIn server={server} close={() => setQrOpen(false)} signedIn={signedIn} />}
     </section>
   </main>;
 }
@@ -249,8 +266,9 @@ document.addEventListener("keydown", event => {
 }, true);
 document.addEventListener("pointerdown", () => document.documentElement.removeAttribute(tabFocus), true);
 
-document.body.classList.toggle("windows", windows);
-setupIosLayout();
+document.body.classList.toggle("windows", desktop);
+document.body.classList.toggle("linux", linux);
+setupMobileLayout();
 const label = getCurrentWindow().label;
 const isChatWindow = /^chat-[0-9a-f]{32}$/i.test(label);
 const root = createRoot(document.getElementById("root")!);
