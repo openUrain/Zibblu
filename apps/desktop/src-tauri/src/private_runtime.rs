@@ -44,9 +44,9 @@ pub(crate) fn prompt_window(app: &AppHandle, desktop: &Desktop) -> Option<&'stat
 
 #[cfg(not(target_os = "ios"))]
 pub(crate) async fn run(app: AppHandle, client: Arc<Client>) {
-    #[cfg(windows)]
-    tokio::join!(maintain_lobby(&app, &client), run_prompts(&app));
-    #[cfg(not(windows))]
+    #[cfg(desktop)]
+    tokio::join!(maintain_lobby(&app, &client), maintain_desktop_windows(&app));
+    #[cfg(not(desktop))]
     maintain_lobby(&app, &client).await;
 }
 
@@ -171,9 +171,10 @@ async fn maintain_lobby(app: &AppHandle, client: &Client) {
     }
 }
 
-#[cfg(windows)]
-async fn run_prompts(app: &AppHandle) {
+#[cfg(desktop)]
+async fn maintain_desktop_windows(app: &AppHandle) {
     let desktop = app.state::<Desktop>();
+    #[cfg(windows)]
     let mut shown = None;
     let mut tick = tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
@@ -181,34 +182,36 @@ async fn run_prompts(app: &AppHandle) {
         tick.tick().await;
         #[cfg(windows)]
         desktop.update_tray(app, None).await;
-        #[cfg(desktop)]
         close_exclusive_chat_windows(app, &desktop).await;
-        let invitation = if prompt_window(app, &desktop) == Some(INVITATION) {
-            desktop.private.lock().await.as_ref().and_then(|lobby| {
-                lobby
-                    .list()
-                    .into_iter()
-                    .find(|room| room.phase == Phase::Invited)
-            })
-        } else {
-            None
-        };
-        let window = app.get_webview_window(INVITATION);
-        match invitation {
-            None => {
-                shown = None;
-                if let Some(window) = window {
-                    let _ = window.close();
+        #[cfg(windows)]
+        {
+            let invitation = if prompt_window(app, &desktop) == Some(INVITATION) {
+                desktop.private.lock().await.as_ref().and_then(|lobby| {
+                    lobby
+                        .list()
+                        .into_iter()
+                        .find(|room| room.phase == Phase::Invited)
+                })
+            } else {
+                None
+            };
+            let window = app.get_webview_window(INVITATION);
+            match invitation {
+                None => {
+                    shown = None;
+                    if let Some(window) = window {
+                        let _ = window.close();
+                    }
                 }
+                Some(invitation)
+                    if window.is_none()
+                        && shown != Some(invitation.id)
+                        && show_desktop_prompt(app, &desktop, invitation.invited.len() > 1).is_ok() =>
+                {
+                    shown = Some(invitation.id);
+                }
+                _ => {}
             }
-            Some(invitation)
-                if window.is_none()
-                    && shown != Some(invitation.id)
-                    && show_desktop_prompt(app, &desktop, invitation.invited.len() > 1).is_ok() =>
-            {
-                shown = Some(invitation.id);
-            }
-            _ => {}
         }
     }
 }
