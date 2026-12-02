@@ -180,10 +180,9 @@ async fn run_prompts(app: &AppHandle) {
     loop {
         tick.tick().await;
         #[cfg(windows)]
-        {
-            desktop.update_tray(app, None).await;
-            close_exclusive_chat_windows(app, &desktop).await;
-        }
+        desktop.update_tray(app, None).await;
+        #[cfg(desktop)]
+        close_exclusive_chat_windows(app, &desktop).await;
         let invitation = if prompt_window(app, &desktop) == Some(INVITATION) {
             desktop.private.lock().await.as_ref().and_then(|lobby| {
                 lobby
@@ -214,7 +213,7 @@ async fn run_prompts(app: &AppHandle) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(desktop)]
 async fn close_exclusive_chat_windows(app: &AppHandle, desktop: &Desktop) {
     let open: Vec<_> = app.webview_windows().keys()
         .filter_map(|label| crate::chat_window::conversation_id_for_label(label)).collect();

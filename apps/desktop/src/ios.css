@@ -76,7 +76,8 @@
   padding-bottom: max(var(--tabs-space), var(--keyboard-inset));
 }
 .mobile .mobile-split .workspace-content > :is(.files-view, .settings-screen) { padding-bottom: var(--tabs-space); }
-.mobile .mobile-split .chat-layout:not(.chat-profile-open) > :is(.chat-view, .chat-blank, .private-chat) { display: flex; }
+.mobile .mobile-split .chat-layout:not(.chat-profile-open) > :is(.chat-view, .private-chat) { display: flex; }
+.mobile .mobile-split .chat-layout:not(.chat-profile-open) > .chat-blank { display: grid; }
 .mobile .mobile-split :is(.chat-header, .private-header) .mobile-back { display: none; }
 
 .mobile .settings-heading { display: flex; align-items: center; gap: 6px; }

@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "image-viewer",
   "description": "Standalone image viewer window controls",
-  "platforms": ["windows"],
+  "platforms": ["windows", "linux"],
   "windows": ["image-viewer"],
   "permissions": [
     "core:event:allow-listen",

@@ -564,7 +564,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   }
 
   useEffect(() => {
-    if (!desktop) return;
+    if (!fullClient) return;
     const source = listen<[string, number]>("zibblu-source-open", ({ payload: [conversation, seq] }) => {
       const target = directory.conversations.find(chat => chat.id === conversation);
       if (!target || exclusivePrivateRoom(privateRooms, target)) {
