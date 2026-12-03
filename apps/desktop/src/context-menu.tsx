@@ -3,13 +3,14 @@ import type { MouseEvent, ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { ClipboardPaste, Copy, TextCursorInput } from "lucide-react";
 import { api, errorMessage } from "./api";
-import { ios, useIosBack } from "./ios";
+import { useMobileBack } from "./ios";
+import { mobile } from "./platform";
 import { t } from "./locale";
 
 const windows = navigator.userAgent.includes("Windows");
 
 export function copyText(text: string) {
-  return ios || windows ? api.copyText(text) : navigator.clipboard.writeText(text);
+  return mobile || windows ? api.copyText(text) : navigator.clipboard.writeText(text);
 }
 
 export type MenuItem = { label: string; action: () => void; disabled?: boolean; icon?: ReactNode; divider?: boolean; danger?: boolean };
@@ -98,7 +99,7 @@ export function DesktopMenus({ children }: { children: ReactNode }) {
     setMenu(undefined);
     if (restore) menu?.restoreFocus?.focus({ preventScroll: true });
   }
-  useIosBack(menu ? () => close(true) : undefined, 30);
+  useMobileBack(menu ? () => close(true) : undefined, 30);
 
   useLayoutEffect(() => {
     const element = panel.current;

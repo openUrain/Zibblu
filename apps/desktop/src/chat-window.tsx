@@ -15,6 +15,7 @@ import { Blank, People, chatName } from "./common";
 import { t } from "./locale";
 import { ProfileView } from "./profile";
 import { WindowControls, WindowDrag, windows } from "./window-chrome";
+import { desktop } from "./platform";
 import { ImageCache, ProfileCache } from "./workspace-cache";
 import { WorkspaceImages } from "./workspace-image";
 
@@ -347,7 +348,7 @@ export function ChatWindow() {
   }
 
   const imageScope = useMemo(
-    () => windows ? { cache: images, clockOffset, previewAccess, avatarExpires: Date.now() + 24 * hour } : undefined,
+    () => desktop ? { cache: images, clockOffset, previewAccess, avatarExpires: Date.now() + 24 * hour } : undefined,
     [images, clockOffset, previewAccess],
   );
 
@@ -381,7 +382,7 @@ export function ChatWindow() {
               <X size={17} />
             </button>
           </div>}
-          <div className="workspace-content" style={windows ? { marginLeft: "var(--shell-inset)" } : undefined}>
+          <div className="workspace-content" style={desktop ? { marginLeft: "var(--shell-inset)" } : undefined}>
             {bootError ? (
               <section className="chat-blank">
                 <Blank icon={<MessageCircle size={28} />} title={t("Unable to open chat window", "无法打开独立聊天窗口")}>

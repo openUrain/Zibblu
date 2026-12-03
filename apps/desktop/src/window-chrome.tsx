@@ -7,8 +7,9 @@ import type { CloseAction } from "./api";
 import { Dialog } from "./common";
 
 import { actions, t } from "./locale";
+import { windows } from "./platform";
 
-export const windows = navigator.userAgent.includes("Windows");
+export { windows } from "./platform";
 const appWindow = getCurrentWindow();
 
 export function WindowDrag({ className = "", children }: { className?: string; children?: ReactNode }) {

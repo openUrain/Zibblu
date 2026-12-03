@@ -133,6 +133,42 @@ npm run tauri dev
 
 需要安装 Rust、Node.js 及 [Tauri 开发环境](https://v2.tauri.app/start/prerequisites/)。构建步骤、局域网配置与协作约定请参阅 [部署文档](docs/ONLINE_DEPLOYMENT.md)、[开发路线图](docs/ROADMAP.md)、[工作流](.github/workflows) 与 [AGENTS.md](AGENTS.md)。
 
+**Debian 13 桌面客户端**
+
+安装 Tauri 的 Debian 开发依赖，并准备桌面 Secret Service（例如 GNOME Keyring）、`libsecret-tools`、`ffmpeg`、`gstreamer1.0-libav` 和 `gstreamer1.0-plugins-good`。从仓库根目录构建 `.deb`：
+
+```bash
+cd apps/desktop
+npm ci
+npm run tauri -- build --bundles deb -- --locked
+```
+
+**Android 调试包**
+
+准备 JDK 21、Android SDK 36 和 NDK r29，设置 `JAVA_HOME`、`ANDROID_HOME` 和 `NDK_HOME`。从仓库根目录运行：
+
+```bash
+rustup target add aarch64-linux-android
+cd apps/desktop
+npm ci
+bash src-tauri/android/prepare.sh
+npm run tauri -- android build --debug --apk --target aarch64 -- --locked
+```
+
+手机通过「扫一扫」确认电脑的登录二维码。电脑和手机需连接同一 Zibblu 服务，服务端需应用 `0012_platform_sign_in.sql`。
+
+### GitHub Release 安装包
+
+在 `main` 上为已合并的版本提交创建 `v主版本.次版本.修订号` 标签。在 GitHub Actions 运行「客户端 Release 安装包」并输入该标签。工作流会生成待发布的 Release 草稿及 `SHA256SUMS` 文件。
+
+| 平台 | 文件名 |
+| --- | --- |
+| Windows x64 | `Zibblu_<版本>_windows-x64_Setup.exe` |
+| Linux amd64 | `Zibblu_<版本>_linux-amd64.deb` |
+| Android arm64-v8a | `Zibblu_<版本>_android-arm64-v8a.apk` |
+
+Android 安装包使用仓库的 `ANDROID_RELEASE_KEYSTORE_BASE64`、`ANDROID_RELEASE_KEY_ALIAS`、`ANDROID_RELEASE_STORE_PASSWORD` 和 `ANDROID_RELEASE_KEY_PASSWORD` Actions Secrets 签名。后续版本使用同一签名证书，用户才能覆盖升级。
+
 ---
 
 <div align="center">

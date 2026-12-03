@@ -22,7 +22,8 @@ import { ChatAttachment, MediaHistory, MediaViewer } from "./chat-media";
 import { exclusivePrivateRoom, privatePhaseLabel, privateTitle } from "./private-chat";
 import { RichMessage } from "./rich-message";
 import { conversationSummary, messageSummary } from "./rich-markdown";
-import { phone, ios, useIosBack } from "./ios";
+import { phone, useMobileBack } from "./ios";
+import { desktop, fullClient, mobile } from "./platform";
 import { actions as actionLabels, appLanguage, t } from "./locale";
 import { ShareQr } from "./qr";
 import type { SharedCode } from "./qr";
@@ -34,7 +35,7 @@ type ChatPage = "details" | "search";
 
 function chatPreview(chat: Conversation) {
   if (!chat.preview) return t("New conversation", "新会话");
-  if (windows && chat.preview_attachment_kind) {
+  if (fullClient && chat.preview_attachment_kind) {
     const kind = mediaKind({ kind: chat.preview_attachment_kind, name: chat.preview });
     if (kind === "image") return t("[Image]", "[图片]");
     if (kind === "video") return t("[Video]", "[视频]");
@@ -74,17 +75,17 @@ export function ChatList({ chats, drafts, own, selected, open, newChat, addConta
       ...(phone ? [{ label: t("Scan QR code", "扫一扫"), icon: <ScanLine size={18} />, action: scan }] : []),
       { label: t("Add friend", "添加朋友"), icon: <UserRoundPlus size={18} />, action: addContact },
       { label: t("Private chat QR code", "私聊二维码"), icon: <QrCode size={18} />, action: createQr },
-      ...(windows ? [{ label: t("Nearby", "附近设备"), icon: <Radar size={18} />, action: openNearby }] : []),
+      ...(fullClient ? [{ label: t("Nearby", "附近设备"), icon: <Radar size={18} />, action: openNearby }] : []),
     ])}><Plus size={22} /></button>;
   return <aside className="chat-list">
-    {ios && <header className="chat-list-title"><h1>{t("Chats", "聊天")}</h1>{add}</header>}
+    {mobile && <header className="chat-list-title"><h1>{t("Chats", "聊天")}</h1>{add}</header>}
     <form className="chat-list-head" onSubmit={event => {
       event.preventDefault();
       if (query && filtered.length === 1) open(filtered[0].id);
     }}>
       <WorkspaceSearchField label={t("Search chats", "搜索聊天")} otherIconSize={18}
         value={search} onChange={event => setSearch(event.target.value)} />
-      {!ios && add}
+      {!mobile && add}
     </form>
     <div className="chat-rows">
       {filtered.map(chat => {
@@ -97,7 +98,7 @@ export function ChatList({ chats, drafts, own, selected, open, newChat, addConta
           className={"chat-row conversation-row" + (chat.id === selected ? " selected" : "") + (chat.pinned ? " pinned" : "")
             + (privateRoom ? " conversation-private" : "")}
           {...(!privateRoom && menu(buildChatContextMenu(chat, {
-            windows,
+            desktop,
             onPin: pinned => onPin(chat.id, pinned),
             onRead: unread => onToggleRead(chat.id, unread),
             onMute: muted => onMute(chat.id, muted),
@@ -128,7 +129,7 @@ export function ChatList({ chats, drafts, own, selected, open, newChat, addConta
             </span>
           </span>
         </button>
-          {windows && !chat.title && peer && <button type="button" className="conversation-avatar"
+          {desktop && !chat.title && peer && <button type="button" className="conversation-avatar"
             aria-label={t("View profile", "查看资料") + " " + name} onClick={() => showPerson?.(peer)}>
             <PersonAvatar user={peer} /></button>}
         </div>;
@@ -213,11 +214,11 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
   const filesBack = useRef<HTMLButtonElement>(null);
   const drawerReturn = useRef<HTMLButtonElement>(null);
   const secondaryOpen = profileOpen || searchOpen || showFiles || leave || clearHistoryOpen;
-  const detailsVisible = drawer && (windows || !secondaryOpen);
+  const detailsVisible = drawer && (desktop || !secondaryOpen);
   function openMedia(message: Message) {
     setMediaError("");
     const file = message.attachment;
-    if (windows && file && mediaKind(file) && canPreview(file)) {
+    if (desktop && file && mediaKind(file) && canPreview(file)) {
       setMedia(undefined);
       setSearchOpen(false);
       void api.openImage(file.id).catch(error => setMediaError(errorMessage(error)));
@@ -225,10 +226,10 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
       setMedia(message);
     }
   }
-  useIosBack(showFiles && !profileOpen ? () => setShowFiles(false) : undefined, 5);
+  useMobileBack(showFiles && !profileOpen ? () => setShowFiles(false) : undefined, 5);
 
   useEffect(() => {
-    if (ios || requested || sourceFocus || profileOpen || !visibleOnNarrow || chatView.current?.querySelector(".conversation-drawer[open]")) return;
+    if (mobile || requested || sourceFocus || profileOpen || !visibleOnNarrow || chatView.current?.querySelector(".conversation-drawer[open]")) return;
     const field = chatView.current?.querySelector<HTMLTextAreaElement>(".composer textarea");
     if (field?.getClientRects().length) field.focus({ preventScroll: true });
   }, [requested, sourceFocus, profileOpen, visibleOnNarrow]);
@@ -250,11 +251,11 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
     if (!drawer || secondaryOpen) wantInvite.current = false;
   }, [drawer, detailsVisible, secondaryOpen]);
   useLayoutEffect(() => {
-    if (windows && showFiles) filesBack.current?.focus();
+    if (desktop && showFiles) filesBack.current?.focus();
   }, [showFiles]);
 
   useEffect(() => {
-    if (!windows || !detailsVisible || secondaryOpen) return;
+    if (!desktop || !detailsVisible || secondaryOpen) return;
     function dismissOutside(event: PointerEvent) {
       if (document.querySelector("dialog:modal") || !(event.target instanceof Element)) return;
       if (detailsButton.current?.contains(event.target) || event.target.closest(".conversation-drawer")) return;
@@ -268,7 +269,7 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
   function closeDrawer() {
     drawerReturn.current = null;
     setDrawer(false);
-    if (windows) detailsButton.current?.focus({ preventScroll: true });
+    if (desktop) detailsButton.current?.focus({ preventScroll: true });
   }
 
   function fromDrawer(button: HTMLButtonElement, action: () => void) {
@@ -291,7 +292,7 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
   }
 
   function keepDrawerFocus(event: KeyboardEvent<HTMLDialogElement>) {
-    if (windows && event.key === "Escape") {
+    if (desktop && event.key === "Escape") {
       event.preventDefault();
       closeDrawer();
       return;
@@ -307,7 +308,7 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
   }
 
   return <section className="chat-view" ref={chatView} aria-label={heading} onKeyDown={event => {
-    if (windows && showFiles && event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog:modal")) {
+    if (desktop && showFiles && event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog:modal")) {
       event.preventDefault();
       setShowFiles(false);
     }
@@ -340,8 +341,8 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
           {...{ hidden, hide, readReceipts, draft, setDraft, sending, beginSending, endSending, historyCache }} />
       </div>
       {showFiles && <FilesView conversation={chat.id} transfers={transfers} revision={revision} recalled={recalled} hidden={hidden} onChanged={changed} />}
-      {(windows || detailsVisible) && <Dialog mobilePage title={details} className="conversation-drawer"
-        modal={!windows} visible={detailsVisible} inactive={showFiles} close={closeDrawer} onKeyDown={keepDrawerFocus}>
+      {(desktop || detailsVisible) && <Dialog mobilePage title={details} className="conversation-drawer"
+        modal={!desktop} visible={detailsVisible} inactive={showFiles} close={closeDrawer} onKeyDown={keepDrawerFocus}>
         {chat.title ? <div className="drawer-identity"><Avatar name={name} group large /><strong>{name}</strong></div>
           : peer && open && <DrawerAction className="drawer-identity" icon={<PersonAvatar user={peer} large />}
             onClick={button => fromDrawer(button, () => open(peer))}>
@@ -532,7 +533,7 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
   const sharedAiReplies = new Set(page?.items.filter(message => message.ai_provider && !message.recalled
     && !message.expired && message.sender.id === own.id).map(message => message.nonce));
   useEffect(() => {
-    if (!windows) return;
+    if (!fullClient) return;
     setShownUploads(previous => {
       const seen = new Set(transfers.filter(job => job.direction === "upload" && job.conversation_id === chat.id
         && !page?.items.some(message => message.attachment?.id === job.attachment.id)
@@ -540,7 +541,7 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
       return seen.size === previous.size && [...seen].every(id => previous.has(id)) ? previous : seen;
     });
   }, [chat.id, page?.items, transfers]);
-  const uploads = windows ? chatUploads.filter(job => !published.has(job.attachment.id)
+  const uploads = fullClient ? chatUploads.filter(job => !published.has(job.attachment.id)
     && (job.status !== "complete" || shownUploads.has(job.attachment.id))).map(job => {
     const time = job.created_at ?? chat.activity_at;
     const message: Message = { seq: 0, conversation_id: chat.id, sender: own, created_at: time,
@@ -560,8 +561,8 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
     ...messages.map(message => ({
       message, reply: undefined, transfer: undefined, aiPrompt: undefined, aiJob: undefined,
       time: message.created_at, rank: 0, promptId: "",
-      key: windows && message.attachment ? "file/" + message.attachment.id
-        : windows && message.nonce ? "send/" + message.sender.id + "/" + message.nonce : String(message.seq),
+      key: fullClient && message.attachment ? "file/" + message.attachment.id
+        : fullClient && message.nonce ? "send/" + message.sender.id + "/" + message.nonce : String(message.seq),
     })),
     ...uploads,
     ...aiChat.prompts.map(aiPrompt => ({
@@ -573,9 +574,9 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
       time: promptTimeById.get(aiJob.prompt_id) ?? aiJob.created_at, rank: 2, promptId: aiJob.prompt_id,
       key: "ai-job/" + aiJob.id,
     })),
-    ...aiChat.replies.filter(reply => windows || !sharedAiReplies.has(reply.id)).map(reply => ({
+    ...aiChat.replies.filter(reply => fullClient || !sharedAiReplies.has(reply.id)).map(reply => ({
       message: undefined, reply, transfer: undefined, aiPrompt: undefined, aiJob: undefined,
-      time: windows ? reply.created_at : promptTimeById.get(reply.prompt_id) ?? reply.created_at, rank: 2, promptId: reply.id,
+      time: fullClient ? reply.created_at : promptTimeById.get(reply.prompt_id) ?? reply.created_at, rank: 2, promptId: reply.id,
       key: reply.id,
     })),
   ].sort((a, b) =>
@@ -709,28 +710,28 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
             return <Fragment key={key}>
               {newGroup && <div className="day-divider"><time dateTime={new Date(time).toISOString()}>{messageTimeLabel(time)}</time></div>}
               <AiPromptBubble prompt={aiPrompt} assistantName={assistantByProvider.get(aiPrompt.provider)} sender={own}
-                menu={windows ? privateMenu(aiPrompt.prompt_text, () => deleteAi(aiPrompt.id, "prompt")) : undefined} />
+                menu={fullClient ? privateMenu(aiPrompt.prompt_text, () => deleteAi(aiPrompt.id, "prompt")) : undefined} />
             </Fragment>;
           }
           if (aiJob) {
             return <Fragment key={key}>
               {newGroup && <div className="day-divider"><time dateTime={new Date(time).toISOString()}>{messageTimeLabel(time)}</time></div>}
               <AiJobBubble job={aiJob} onCancel={aiChat.cancelJob} onDismiss={aiChat.dismissJob}
-                menu={windows ? privateMenu(undefined, () => deleteAi(aiJob.id, "job")) : undefined} />
+                menu={fullClient ? privateMenu(undefined, () => deleteAi(aiJob.id, "job")) : undefined} />
             </Fragment>;
           }
           const provider = message?.ai_provider ?? reply?.provider;
           const mine = message?.sender.id === own.id;
           const animated = !!reply || (!!message && newestAtOpen !== undefined && message.seq > newestAtOpen
-            && !(windows && mine));
+            && !(fullClient && mine));
           const now = Date.now() + clockOffset;
-          const canRecall = !!message && message.seq > 0 && mine && (windows || !provider) && !message.recalled && !message.expired && now - (message.published_at ?? time) <= 5 * 60_000;
+          const canRecall = !!message && message.seq > 0 && mine && (fullClient || !provider) && !message.recalled && !message.expired && now - (message.published_at ?? time) <= 5 * 60_000;
           const avatar = provider ? <ProviderLogo provider={provider} /> : <button className="person-link message-avatar"
             aria-label={t(`View ${displayName(message!.sender, remarks)}'s profile`, `查看 ${displayName(message!.sender, remarks)} 的资料`)} onClick={() => open?.(message!.sender)}>
             <PersonAvatar user={message!.sender} />
           </button>;
           const text = message?.text ?? reply?.text;
-          const sources = windows ? reply?.sources ?? message?.ai_sources : undefined;
+          const sources = fullClient ? reply?.sources ?? message?.ai_sources : undefined;
           const file = message?.attachment;
           const download = file ? downloads.get(file.id) : undefined;
           const expiredFile = !!message && (fileExpired(message, now) || download?.status === "expired");
@@ -763,7 +764,7 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
                     .catch(error => setRecallError(errorMessage(error))),
                 }] : []),
               ] : []),
-              ...(file && !transfer && !expiredFile && (!download || download.status === "complete") ? [{ label: ios
+              ...(file && !transfer && !expiredFile && (!download || download.status === "complete") ? [{ label: mobile
                 ? download?.status === "complete" ? t("Share", "分享") : t("Download", "下载") : actionLabels.save, icon: <Download size={15} />,
                 disabled: saving, action: () => void save(file.id) }] : []),
               ...(copy ? [{ label: t("Copy", "复制"), icon: <Copy size={15} />, action: () => {
@@ -827,7 +828,7 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
                   event.stopPropagation();
                   press.current = undefined;
                 }
-              }} {...(windows && reply ? privateMenu(text ?? undefined, () => deleteAi(reply.id, "reply"), () => setSharingReply(reply)) : {})}>
+              }} {...(fullClient && reply ? privateMenu(text ?? undefined, () => deleteAi(reply.id, "reply"), () => setSharingReply(reply)) : {})}>
               {!mine && avatar}
               <div className={"message-body" + (file ? " attachment-body" : "")}
                 ref={viewed !== undefined && message?.seq === viewed ? viewedBody : undefined}>
@@ -835,7 +836,7 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
                 {message?.reply_to !== undefined && !message.recalled && <QuotedMessage conversation={chat.id} seq={message.reply_to}
                   known={bySequence.get(message.reply_to)} hidden={hidden.has(message.reply_to) || recalled.has(message.reply_to)} />}
                 <div className="message-content">
-                  {windows && mine && <MessageDelivery pending={message?.pending} upload={transfer}
+                  {fullClient && mine && <MessageDelivery pending={message?.pending} upload={transfer}
                     retry={message?.pending?.blocked && message.nonce ? () => void retry(message.nonce!)
                       : transfer && (transfer.status === "failed" || transfer.status === "paused")
                         ? () => void changeTransfer("resume") : undefined}
@@ -853,20 +854,20 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
                     .then(original => { if (original) setLocalSource({ seq: original.seq }); }).catch(reportSource);
                 }} />}
                 <div className="message-meta">
-                  {!windows && message?.pending && <>
+                  {!fullClient && message?.pending && <>
                     <small role="status">{message.pending.error ? errorMessage(message.pending.error) : <span className="status-icon" title={t("Queued", "排队中")} aria-label={t("Queued", "排队中")} role="img" tabIndex={0}><Clock size={14} aria-hidden /></span>}</small>
                     {message.pending.blocked && message.nonce && <button className="text-button" type="button"
                       onClick={() => void retry(message.nonce!)}><RotateCcw size={13} />{t("Retry", "重试")}</button>}
                   </>}
-                  {!windows && deliveryEnded
+                  {!fullClient && deliveryEnded
                     && <small>{t("Online delivery window ended", "在线投递期限已结束")}</small>}
-                  {!windows && receiptStatus && <span className="read-mark" role="img" aria-label={receiptLabel} title={receiptLabel}>
+                  {!fullClient && receiptStatus && <span className="read-mark" role="img" aria-label={receiptLabel} title={receiptLabel}>
                     {receiptLabel === "Read" ? <CheckCheck size={15} aria-hidden /> : <Check size={15} aria-hidden />}
                   </span>}
                   {reply && <>
                     <small><LockKeyhole size={12} /> {t("Only you", "仅自己可见")}</small>
                     <button type="button" className="text-button" onClick={() => setSharingReply(reply)}><UsersRound size={13} /> {t("Visible to", "分享给")}</button>
-                    {!windows && <button className="icon-button" aria-label={t("Dismiss AI reply", "删除 AI 回复")} onClick={() => aiChat.dismiss(reply.id)}><X size={14} /></button>}
+                    {!fullClient && <button className="icon-button" aria-label={t("Dismiss AI reply", "删除 AI 回复")} onClick={() => aiChat.dismiss(reply.id)}><X size={14} /></button>}
                   </>}
 
                 </div>
@@ -881,7 +882,7 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
       if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
     }}><ArrowDown size={15} />{t("Latest messages", "最新消息")}</button>}
   </div>
-    {!windows && pending.length > 0 && <section className="composer-transfers" aria-label={t("Pending uploads", "待上传文件")}>
+    {!fullClient && pending.length > 0 && <section className="composer-transfers" aria-label={t("Pending uploads", "待上传文件")}>
       <TransferList transfers={pending} onChanged={changed} inChat />
     </section>}
     <Composer conversation={chat.id} refresh={refresh} pickAttachments={pickAttachments} pasteFiles={pasteFiles} changed={changed} aiChat={aiChat}
@@ -976,12 +977,12 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
   const activeOption = suggestions[menuIndex];
 
   useLayoutEffect(() => {
-    if (windows && textarea.current) syncComposerScrollEdges(textarea.current);
+    if (fullClient && textarea.current) syncComposerScrollEdges(textarea.current);
   }, [draft]);
 
   useEffect(() => {
     const editor = textarea.current;
-    if (!windows || !editor) return;
+    if (!fullClient || !editor) return;
     const resize = new ResizeObserver(() => syncComposerScrollEdges(editor));
     resize.observe(editor);
     return () => resize.disconnect();
@@ -1052,7 +1053,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
         return;
       }
       if (!prompt || !view) return;
-      if (windows) {
+      if (fullClient) {
         await sendAgent(assistant);
         return;
       }
@@ -1173,7 +1174,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
         {attachments.length > 0 && <div className="composer-drafts" role="list" aria-label={t("Attachment drafts", "附件草稿")}>
           {attachments.map(item => <DraftAttachmentCard key={item.id} item={item} disabled={sending}
             onPreview={() => {
-              if (windows && item.media_kind === "image" && item.can_preview) {
+              if (desktop && item.media_kind === "image" && item.can_preview) {
                 setFailure("");
                 void api.openDraftImage(item.id).catch(error => {
                   const reason = isSourceChanged(error)
@@ -1186,19 +1187,19 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
               }
             }} onRemove={() => removeAttachment(item.id)} />)}
         </div>}
-        <div className={"composer-input" + (assistant && !windows ? " ai-composer" : "")}>
-          {(!assistant || windows) && <button className="icon-button composer-plus" type="button" title={t("Message tools", "消息工具")}
+        <div className={"composer-input" + (assistant && !fullClient ? " ai-composer" : "")}>
+          {(!assistant || fullClient) && <button className="icon-button composer-plus" type="button" title={t("Message tools", "消息工具")}
             aria-label={t("Message tools", "消息工具")} aria-haspopup="menu" aria-expanded={toolsAnchor?.classList.contains("composer-plus") ?? false}
             onClick={event => openTools(event.currentTarget, [
               { label: t("Attach a file", "附件"), icon: <Paperclip size={18} />, disabled: preparing || sending, action: () => void pick("file") },
-              ...(!ios ? [{ label: t("Attach a folder", "文件夹"), icon: <FolderOpen size={18} />, disabled: preparing || sending, action: () => void pick("folder") }] : []),
+              ...(!mobile ? [{ label: t("Attach a folder", "文件夹"), icon: <FolderOpen size={18} />, disabled: preparing || sending, action: () => void pick("folder") }] : []),
             ])}><Plus size={20} /></button>}
-          <FloatingField multiline ref={textarea} id={menuId + "-message"} label={assistant && !windows ? t("AI prompt", "AI 提示词") : t("Message", "消息")}
+          <FloatingField multiline ref={textarea} id={menuId + "-message"} label={assistant && !fullClient ? t("AI prompt", "AI 提示词") : t("Message", "消息")}
             className="composer-text"
             aria-autocomplete="list" aria-controls={menu ? menuId : undefined}
             aria-activedescendant={menu && activeOption ? menuId + "-" + menuIndex : undefined}
-            rows={windows ? 1 : 2}
-            onScroll={windows ? event => syncComposerScrollEdges(event.currentTarget) : undefined}
+            rows={fullClient ? 1 : 2}
+            onScroll={fullClient ? event => syncComposerScrollEdges(event.currentTarget) : undefined}
             onContextMenu={windows ? event => openEditMenu(event, pasteClipboardAttachment) : undefined}
             value={draft} onChange={event => {
               const value = event.target.value;
@@ -1238,7 +1239,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
                 const step = event.key === "ArrowDown" ? 1 : -1;
                 setMenuIndex(index => (index + step + suggestions.length) % suggestions.length);
               }
-              if (!ios && event.key === "Enter" && !event.shiftKey) {
+              if (!mobile && event.key === "Enter" && !event.shiftKey) {
                 event.preventDefault();
                 if (menu && activeOption) choose(activeOption);
                 else event.currentTarget.form?.requestSubmit();
@@ -1246,8 +1247,8 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
             }} />
           <button className="button primary send-button" type="submit"
             disabled={(!draft.trim() && attachments.length === 0) || ambiguous || quoteUnavailable || oversized || sending || checkingImage || (!!assistant && (!view || !prompt))}
-            aria-label={assistant && !windows ? t("Choose AI context", "选择 AI 上下文") : sending ? t("Sending message", "正在发送消息") : t("Send message", "发送消息")}>
-            {assistant && !windows ? <>{t("Choose context", "选择范围")}{" "}<ArrowRight size={16} /></>
+            aria-label={assistant && !fullClient ? t("Choose AI context", "选择 AI 上下文") : sending ? t("Sending message", "正在发送消息") : t("Send message", "发送消息")}>
+            {assistant && !fullClient ? <>{t("Choose context", "选择范围")}{" "}<ArrowRight size={16} /></>
               : <span>{sending ? t("Sending…", "发送中…") : t("Send", "发送")}</span>}
           </button>
         </div>

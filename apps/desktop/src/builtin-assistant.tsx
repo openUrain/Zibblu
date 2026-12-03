@@ -12,7 +12,7 @@ import { Blank, chatName, Dialog, messageTimeLabel, People, startsTimeGroup } fr
 import { clearMessageSelectionOnBlank, useEditMenu, useMenu, useMenuAnchor } from "./context-menu";
 import type { MenuItem } from "./context-menu";
 import { FloatingField } from "./floating-field";
-import { ios } from "./ios";
+import { desktop, fullClient, mobile } from "./platform";
 import { t } from "./locale";
 import { RichMessage } from "./rich-message";
 import { windows } from "./window-chrome";
@@ -158,19 +158,19 @@ export function BuiltinAssistant({ own, assistants, chats, prompts, replies, job
   }, [pickerOpen]);
 
   useLayoutEffect(() => {
-    if (windows && textarea.current) syncScrollEdges(textarea.current);
+    if (fullClient && textarea.current) syncScrollEdges(textarea.current);
   }, [question]);
 
   useEffect(() => {
     const editor = textarea.current;
-    if (!windows || !editor) return;
+    if (!fullClient || !editor) return;
     const resize = new ResizeObserver(() => syncScrollEdges(editor));
     resize.observe(editor);
     return () => resize.disconnect();
   }, []);
 
   useEffect(() => {
-    if (ios || pickerOpen || manual !== undefined || sharing) return;
+    if (mobile || pickerOpen || manual !== undefined || sharing) return;
     const editor = textarea.current;
     if (editor?.getClientRects().length) editor.focus({ preventScroll: true });
   }, [pickerOpen, manual, sharing]);
@@ -433,13 +433,13 @@ export function BuiltinAssistant({ own, assistants, chats, prompts, replies, job
                 </button>
               </div>
               <FloatingField multiline ref={textarea} label={t("Ask the assistant", "询问助手")}
-                className="composer-text" rows={windows ? 1 : 2}
+                className="composer-text" rows={fullClient ? 1 : 2}
                 value={question}
-                onScroll={windows ? event => syncScrollEdges(event.currentTarget) : undefined}
+                onScroll={desktop ? event => syncScrollEdges(event.currentTarget) : undefined}
                 onContextMenu={windows ? event => openEditMenu(event, async () => {}) : undefined}
                 onChange={event => setQuestion(event.currentTarget.value)}
                 onKeyDown={event => {
-                  if (!ios && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
+                  if (!mobile && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && event.keyCode !== 229) {
                     event.preventDefault();
                     void submit();
                   }

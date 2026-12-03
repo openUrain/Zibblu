@@ -51,6 +51,7 @@ enum DraftSource {
     Local {
         path: PathBuf,
         snapshot: SourceSnapshot,
+        temporary: Option<Arc<tempfile::TempDir>>,
     },
     PastedImage {
         bytes: Arc<Vec<u8>>,
@@ -144,7 +145,7 @@ impl AttachmentDrafts {
         &self,
         client: &Arc<Client>,
         conversation: Uuid,
-        items: Vec<(PathBuf, Result<SourceSnapshot>)>,
+        items: Vec<(PathBuf, Result<SourceSnapshot>, Option<Arc<tempfile::TempDir>>)>,
     ) -> AddDraftsResult {
         let mut store = self.inner.lock().expect("attachment drafts");
         store.bind(client);
@@ -152,7 +153,7 @@ impl AttachmentDrafts {
         let mut skipped_duplicates = 0usize;
         let mut errors = Vec::new();
 
-        for (path, snapshot_result) in items {
+        for (path, snapshot_result, temporary) in items {
             let fallback_name = path
                 .file_name()
                 .unwrap_or_default()
@@ -191,7 +192,7 @@ impl AttachmentDrafts {
                 name: snapshot.name.clone(),
                 kind: snapshot.kind,
                 size: snapshot.size,
-                source: DraftSource::Local { path, snapshot },
+                source: DraftSource::Local { path, snapshot, temporary },
                 thumbnail: None,
                 enqueueing: false,
             };
@@ -349,7 +350,7 @@ impl AttachmentDrafts {
             (entry.source.clone(), entry.thumbnail.clone(), entry.size)
         };
         if thumbnail && let Some(thumb) = cached_thumb {
-            if let DraftSource::Local { path, snapshot } = &source {
+            if let DraftSource::Local { path, snapshot, .. } = &source {
                 let path = path.clone();
                 let snapshot = snapshot.clone();
                 let valid = tauri::async_runtime::spawn_blocking(move || {
@@ -369,7 +370,7 @@ impl AttachmentDrafts {
         }
         let raw = match source {
             DraftSource::PastedImage { bytes } => bytes.as_ref().clone(),
-            DraftSource::Local { path, snapshot } => {
+            DraftSource::Local { path, snapshot, temporary: _temporary } => {
                 ensure!(
                     size <= MAX_PASTED_IMAGE_BYTES as u64,
                     "Image too large for inline preview"
@@ -416,7 +417,7 @@ impl AttachmentDrafts {
             let mut store = self.inner.lock().expect("attachment drafts");
             store.bind(client);
             let entry = store.entries.get(&id).context("Draft attachment not found")?;
-            let DraftSource::Local { path, snapshot } = &entry.source else {
+            let DraftSource::Local { path, snapshot, .. } = &entry.source else {
                 anyhow::bail!("Unsupported video draft");
             };
             (path.clone(), snapshot.clone(), entry.name.clone())
@@ -533,7 +534,7 @@ async fn add_local_paths(
             .into_iter()
             .map(|path| {
                 let snap = capture_source_snapshot(&path);
-                (path, snap)
+                (path, snap, None)
             })
             .collect::<Vec<_>>()
     })
@@ -584,6 +585,29 @@ pub(crate) async fn pick_draft_attachments(
     kind: PickDraftKind,
 ) -> CommandResult<Option<AddDraftsResult>> {
     let client = state.client().await?;
+    #[cfg(target_os = "android")]
+    {
+        use tauri::Manager;
+        if matches!(kind, PickDraftKind::Folder) {
+            return Err(anyhow!("Choose a file or ZIP archive on Android").into());
+        }
+        let scratch = window.app_handle().path().app_cache_dir().map_err(anyhow::Error::from)?.join("attachment-picks");
+        let files = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<_>> {
+            let chosen = window.dialog().file().blocking_pick_files().unwrap_or_default();
+            ensure!(chosen.len() <= MAX_DRAFT_ATTACHMENTS, "Choose up to {MAX_DRAFT_ATTACHMENTS} files");
+            chosen.into_iter().map(|selection| {
+                let (path, temporary) = crate::android::stage_file(window.app_handle(), selection, &scratch)?;
+                let snapshot = capture_source_snapshot(&path);
+                Ok((path, snapshot, Some(temporary)))
+            }).collect()
+        }).await.context("File picker was interrupted")??;
+        if !state.is_current(&client).await {
+            return Err(anyhow!("The session has ended").into());
+        }
+        return Ok((!files.is_empty()).then(|| state.drafts.add_snapshots(&client, conversation, files)));
+    }
+    #[cfg(not(target_os = "android"))]
+    {
     let paths: Vec<PathBuf> = tauri::async_runtime::spawn_blocking(move || {
         let dialog = window.dialog().file();
         #[cfg(desktop)]
@@ -617,6 +641,7 @@ pub(crate) async fn pick_draft_attachments(
         return Ok(None);
     }
     Ok(Some(add_local_paths(&state, &client, conversation, paths).await?))
+    }
 }
 
 #[tauri::command]
@@ -687,7 +712,7 @@ pub(crate) async fn enqueue_draft_attachment(
     };
 
     let result = match source {
-        DraftSource::Local { path, snapshot } => {
+        DraftSource::Local { path, snapshot, temporary: _temporary } => {
             client
                 .queue_upload_verified(conversation, upload_id, path, snapshot)
                 .await

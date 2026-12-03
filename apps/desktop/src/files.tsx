@@ -6,8 +6,8 @@ import { api, errorMessage, fileExpired } from "./api";
 import type { Attachment, FileFilter, Message, Transfer } from "./api";
 import { mediaKind, readAttachmentPage } from "./attachment-media";
 import { Blank, People, PersonAvatar, bytes, dateTimeLabel, displayName, usePage } from "./common";
-import { windows } from "./window-chrome";
-import { ios } from "./ios";
+import { desktop } from "./platform";
+import { android, mobile } from "./platform";
 import { actions, t } from "./locale";
 import { WorkspaceSearchField } from "./workspace-search";
 import { Selector } from "./selector";
@@ -101,20 +101,33 @@ export function AttachmentDownload({ file, transfer, onChanged, hideSave = false
   file: Attachment; transfer?: Transfer; onChanged: () => void; hideSave?: boolean;
 }) {
   const { save, saving, failure } = useAttachmentSave(onChanged);
-  const share = ios && transfer?.status === "complete";
-  const action = ios ? (share ? t("Share", "分享") : t("Download", "下载"))
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState("");
+  const share = mobile && transfer?.status === "complete";
+  const action = mobile ? (share ? t("Share", "分享") : t("Download", "下载"))
     : transfer?.status === "complete" ? t("Save as…", "另存为…") : actions.save;
   const label = saving ? actions.saving : failure ? actions.retry : action;
+  async function exportFile() {
+    setExporting(true);
+    setExportError("");
+    try { await api.exportSavedAttachment(file.id); }
+    catch (error) { setExportError(errorMessage(error)); }
+    finally { setExporting(false); }
+  }
   return <div className="attachment-download">
     {(!transfer || transfer.status === "complete") && (!hideSave || transfer) && <div className="file-download-actions">
       {transfer && <span className="verified" role="status"><Check size={14} /> {actions.saved}</span>}
-      {!hideSave && <button className="button subtle small" onClick={() => void save(file.id)} disabled={saving} aria-label={`${label} ${file.name}`}>
+      {!hideSave && <button className="button subtle small" onClick={() => void save(file.id)} disabled={saving || exporting} aria-label={`${label} ${file.name}`}>
         {share ? <Share size={16} /> : <Download size={16} />} {label}
+      </button>}
+      {android && share && !hideSave && <button className="button subtle small" disabled={saving || exporting} onClick={() => void exportFile()}>
+        {exporting ? actions.saving : t("Save as…", "另存为…")}
       </button>}
     </div>}
     {transfer && transfer.status !== "complete" &&
-      <TransferProgress transfer={transfer} onChanged={onChanged} chooseNew={ios ? undefined : () => void save(file.id)} choosing={saving} />}
+      <TransferProgress transfer={transfer} onChanged={onChanged} chooseNew={mobile ? undefined : () => void save(file.id)} choosing={saving} />}
     {failure && <p className="inline-error" role="alert">{failure}</p>}
+    {exportError && <p className="inline-error" role="alert">{exportError}</p>}
   </div>;
 }
 
@@ -170,11 +183,11 @@ function TransferProgress({ transfer, onChanged, chooseNew, choosing, compact = 
           title={t("Delete", "删除")} aria-label={t("Delete", "删除") + " " + transfer.attachment.name}
           onClick={() => void action("discard")}><Trash2 size={16} /></button>}
         <LibraryError error={error} id={errorId} />
-        {canRetryUpload && <button className={(windows ? "button subtle small" : "icon-button") + " library-transfer-action"} type="button" disabled={busy}
+        {canRetryUpload && <button className={(desktop ? "button subtle small" : "icon-button") + " library-transfer-action"} type="button" disabled={busy}
           aria-label={t("Upload", "上传") + " " + transfer.attachment.name} aria-describedby={error ? errorId : undefined} title={t("Upload", "上传")}
           onClick={() => void action("resume")}>
           <Upload size={16} />
-          {windows && t("Upload", "上传")}
+          {desktop && t("Upload", "上传")}
         </button>}
       </div>;
     }
@@ -214,11 +227,11 @@ function TransferProgress({ transfer, onChanged, chooseNew, choosing, compact = 
         title={t("Choose save location", "选择保存位置")} aria-label={t("Choose save location", "选择保存位置")}
         onClick={chooseNew}><Download size={16} /></button>}
       <LibraryError error={error} id={errorId} />
-      {!expired && <button className={(windows ? "button subtle small" : "icon-button") + " library-transfer-action"} type="button" disabled={busy}
+      {!expired && <button className={(desktop ? "button subtle small" : "icon-button") + " library-transfer-action"} type="button" disabled={busy}
         aria-label={`${actionLabel} ${transfer.attachment.name}`} aria-describedby={error ? errorId : undefined} title={actionLabel}
         onClick={() => void action(pause ? "pause" : "resume")}>
         {pause ? <Pause size={16} /> : failed ? <RotateCcw size={16} /> : <Play size={16} />}
-        {windows && actionLabel}
+        {desktop && actionLabel}
       </button>}
     </div>;
   }
@@ -274,7 +287,7 @@ export function FilesView({ conversation, transfers, revision, recalled, hidden,
   const [kind, setKind] = useState<Attachment["kind"] | "">("");
   const [oldestFirst, setOldestFirst] = useState(false);
   const [name, setName] = useState("");
-  const desktopLibrary = windows && !conversation;
+  const desktopLibrary = desktop && !conversation;
   const search = { value: name, onChange: (event: ChangeEvent<HTMLInputElement>) => setName(event.target.value) };
   return <div className={"files-view" + (conversation ? " chat-files" : "")}>
     {!conversation && <header className={desktopLibrary ? "sr-only" : "workspace-heading"}><h1>{t("Shared files", "共享文件")}</h1></header>}
@@ -338,7 +351,7 @@ function LibraryFile({ message, transfer, onChanged }: { message: Message; trans
   const [opening, setOpening] = useState(false);
   const [needsSave, setNeedsSave] = useState(false);
   const errorId = useId();
-  const saved = windows && transfer?.status === "complete" && !needsSave;
+  const saved = desktop && transfer?.status === "complete" && !needsSave;
   const expired = !saved && fileExpired(message);
   const label = saved ? t("Open", "打开") : saveError ? actions.retry : actions.save;
   const error = saveError || openError;
@@ -371,10 +384,10 @@ function LibraryFile({ message, transfer, onChanged }: { message: Message; trans
     </div>
     <div className="library-actions">
       {transfer && transfer.status !== "complete" ? <TransferProgress transfer={transfer} onChanged={onChanged} compact
-        chooseNew={message.seq > 0 && transfer.direction === "download" && !ios ? () => void save(file.id) : undefined}
+        chooseNew={message.seq > 0 && transfer.direction === "download" && !mobile ? () => void save(file.id) : undefined}
         choosing={saving} pickerError={error} />
         : expired ? <span role="status" className="library-expired" title={t("Ask the sender to share this file again.", "请联系发送者重新分享。")}>{t("Expired", "已过期")}</span>
-        : message.seq > 0 && (ios ? <AttachmentDownload file={file} transfer={transfer} onChanged={onChanged} /> :
+        : message.seq > 0 && (mobile ? <AttachmentDownload file={file} transfer={transfer} onChanged={onChanged} /> :
           <>
             <LibraryError error={error} id={errorId} />
             <button className="button subtle small" type="button" disabled={opening || saving} onClick={() => void action()}

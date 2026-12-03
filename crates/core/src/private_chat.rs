@@ -1,5 +1,7 @@
 mod identity;
 mod lan;
+#[cfg(target_os = "android")]
+pub use lan::set_android_lan_interface;
 
 use crate::{LAN_NEARBY_NAME, LanCredential, MAX_GROUP_MEMBERS, User, lan_peer_name, valid_handle};
 use anyhow::{Context, Result, bail, ensure};
@@ -118,7 +120,7 @@ struct Room {
 
 impl Room {
     fn resumable(&self) -> bool {
-        cfg!(windows) && !self.open && self.invited.len() == 1
+        cfg!(full_client) && !self.open && self.invited.len() == 1
     }
 
     fn direct_peer(&self, own: Uuid) -> Option<Uuid> {
@@ -424,12 +426,12 @@ struct Engine {
     lan: Mutex<Option<Arc<Lan>>>,
     identity: Mutex<Arc<Identity>>,
     state: Mutex<State>,
-    #[cfg(windows)]
+    #[cfg(full_client)]
     on_exclusive: std::sync::OnceLock<Box<dyn Fn(Uuid) + Send + Sync>>,
 }
 
 impl Engine {
-    #[cfg(windows)]
+    #[cfg(full_client)]
     fn notify_exclusive(&self, room: &Room) {
         if room.direct_peer(self.own.id).is_some()
             && let Some(conversation) = room.conversation
@@ -477,7 +479,7 @@ impl PrivateLobby {
                 dismissed,
                 ..State::default()
             }),
-            #[cfg(windows)]
+            #[cfg(full_client)]
             on_exclusive: std::sync::OnceLock::new(),
         });
         let task = Mutex::new(Some(tokio::spawn(background(engine.clone(), lan))));
@@ -488,7 +490,7 @@ impl PrivateLobby {
         Scope::current().is_ok_and(|scope| self.engine.lan().is_ok_and(|lan| lan.scope == scope))
     }
 
-    #[cfg(windows)]
+    #[cfg(full_client)]
     pub fn on_exclusive(&self, callback: impl Fn(Uuid) + Send + Sync + 'static) {
         assert!(self.engine.on_exclusive.set(Box::new(callback)).is_ok());
     }
@@ -645,7 +647,7 @@ impl PrivateLobby {
             .memberships
             .iter()
             .filter(|(_, members)| {
-                (!cfg!(windows) || members.len() == 2) && members.iter().any(|user| user.id == own)
+                (!cfg!(full_client) || members.len() == 2) && members.iter().any(|user| user.id == own)
                     && members.iter().any(|user| user.id == peer.id)
             })
             .min_by_key(|(id, members)| (members.len(), **id))
@@ -678,14 +680,14 @@ impl PrivateLobby {
         rooms
     }
 
-    #[cfg(windows)]
+    #[cfg(full_client)]
     pub fn has_unread(&self) -> bool {
         let state = self.engine.state();
         state.hosted.values().any(|host| host.summary(&self.engine.own).unread)
             || state.guests.values().any(|guest| guest.summary(&self.engine.own).unread)
     }
 
-    #[cfg(windows)]
+    #[cfg(full_client)]
     pub fn has_active_conversation(&self, conversation: Uuid) -> bool {
         self.list().iter().any(|room| room.conversation == Some(conversation)
             && matches!(room.phase, Phase::Connected | Phase::Suspended | Phase::Reconnecting))
@@ -758,7 +760,7 @@ impl PrivateLobby {
         open: bool,
         nearby: Option<User>,
     ) -> Result<Uuid> {
-        if cfg!(windows) {
+        if cfg!(full_client) {
             ensure!(self.network_matches(), "The LAN is unavailable.");
         }
         invited.sort_unstable();
@@ -766,7 +768,7 @@ impl PrivateLobby {
         let own = &self.engine.own;
         let identity = self.engine.identity();
         let mut state = self.engine.state();
-        if cfg!(windows) && !open && invited.len() == 1 {
+        if cfg!(full_client) && !open && invited.len() == 1 {
             let peer = Some(invited[0]);
             if let Some(room) = state.hosted.values().map(|host| &host.room)
                 .chain(state.guests.values().map(|guest| &guest.room))
@@ -921,7 +923,7 @@ impl PrivateLobby {
     }
 
     pub fn send(&self, id: Uuid, text: String) -> Result<()> {
-        if cfg!(windows) {
+        if cfg!(full_client) {
             ensure!(self.network_matches(), "The LAN is unavailable.");
         }
         ensure!(valid_text(&text), "Enter private text up to 2 KiB.");
@@ -940,7 +942,7 @@ impl PrivateLobby {
                 .context("The private session has ended.")?;
             ensure!(
                 guest.summary.phase == Phase::Connected
-                    && (!cfg!(windows) || guest.transport.as_ref().is_some_and(|connection| connection.close_reason().is_none())),
+                    && (!cfg!(full_client) || guest.transport.as_ref().is_some_and(|connection| connection.close_reason().is_none())),
                 "Join the private session first."
             );
             Ok(guest
@@ -994,7 +996,7 @@ impl PrivateLobby {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(full_client)]
     pub fn suspend_transport(&self) {
         self.stop_transport(0);
         let mut state = self.engine.state();
@@ -1014,7 +1016,7 @@ impl PrivateLobby {
         });
     }
 
-    #[cfg(windows)]
+    #[cfg(full_client)]
     pub fn restore_transport(&self, origin: String) -> Result<()> {
         let mut task = self.task.lock().expect("LAN worker");
         let mut transport = self.engine.lan.lock().expect("LAN transport");
@@ -1350,7 +1352,7 @@ async fn host_link(
             },
         );
         if let Some(approval) = approval.filter(|_| !host.can_resume) {
-            #[cfg(windows)]
+            #[cfg(full_client)]
             engine.notify_exclusive(&host.room);
             admit(host, &engine.own, account, approval);
         }
@@ -1399,7 +1401,7 @@ async fn host_link(
                     {
                         link.active = true;
                     }
-                    #[cfg(windows)]
+                    #[cfg(full_client)]
                     engine.notify_exclusive(&host.room);
                     admit(host, &engine.own, account, approval);
                 } else {
@@ -1622,7 +1624,7 @@ fn attach_guest_task(
                         valid_roster(&guest.room, &participants, engine.own.id),
                         "Invalid private roster."
                     );
-                    #[cfg(windows)]
+                    #[cfg(full_client)]
                     engine.notify_exclusive(&guest.room);
                     guest.summary.phase = Phase::Connected;
                     guest.summary.participants = participants;
@@ -1920,7 +1922,7 @@ mod tests {
         .await?;
         let view = bob.view(id, 0)?;
         assert!(view.summary.unread);
-        #[cfg(windows)]
+        #[cfg(full_client)]
         {
             assert!(bob.has_unread());
             assert!(!alice.has_unread());
@@ -1928,7 +1930,7 @@ mod tests {
         assert!(!bob.mark_read(id, Uuid::new_v4(), view.messages[0].seq));
         assert!(bob.mark_read(id, view.connection, view.messages[0].seq));
         assert!(!bob.view(id, 0)?.summary.unread);
-        #[cfg(windows)]
+        #[cfg(full_client)]
         assert!(!bob.has_unread());
         alice.send(id, "Unread before exit".into())?;
         timeout(Duration::from_secs(5), async {
@@ -1944,7 +1946,7 @@ mod tests {
             }
         }).await?;
         assert!(!bob.list().iter().any(|room| room.id == id));
-        #[cfg(windows)]
+        #[cfg(full_client)]
         assert!(!bob.has_unread());
         assert!(bob.respond(id, true).is_err());
         let declined = alice.invite_nearby(device, None).await?;

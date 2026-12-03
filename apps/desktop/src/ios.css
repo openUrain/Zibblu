@@ -1,4 +1,4 @@
-.ios {
+.mobile {
   font-size: calc(16px * var(--ios-text-scale, 1));
   --phone-top: env(safe-area-inset-top);
   --phone-right: env(safe-area-inset-right);
@@ -7,30 +7,30 @@
   --keyboard-inset: 0px;
   --input-bottom: max(var(--phone-bottom), var(--keyboard-inset));
 }
-.ios body { font-size: 1rem; }
-.ios .shell {
+.mobile body { font-size: 1rem; }
+.mobile .shell {
   display: flex;
   flex-direction: column;
   height: 100lvh;
   padding: var(--phone-top) var(--phone-right) 0 var(--phone-left);
 }
-.ios .shell-main { flex: 1; }
-.ios :is(.rail, .topbar) { display: none; }
-.ios .mobile-connection { padding: 5px 12px; color: var(--amber); background: var(--amber-bg); font-size: .8125rem; }
-.ios .chat-layout { grid-template-columns: minmax(0, 1fr); }
-.ios .chat-layout:not(.mobile-chat-open) > :is(.chat-view, .chat-blank, .private-chat),
-.ios .chat-layout.mobile-chat-open > .chat-list { display: none; }
-.ios .shell:not(.ipad-split) .chat-profile-open > .chat-list { display: none; }
-.ios .chat-list { border: 0; background: var(--panel); }
-.ios .chat-header .mobile-back, .ios .private-header .mobile-back { display: inline-flex; }
-.ios .chat-view, .ios .private-chat { padding-bottom: var(--input-bottom); }
-.ios .chat-list-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 12px 0 16px; }
-.ios .chat-list-title h1 { font-size: 1.25rem; }
-.ios .chat-list-head { padding: 4px 12px 8px; }
-.ios .chat-list:focus-within, .ios .contacts-screen:focus-within { padding-bottom: var(--keyboard-inset); }
-.ios .chat-row { min-height: 64px; }
-.ios .chat-row strong, .ios .chat-heading h2 { font-size: 1rem; }
-.ios .chat-row small, .ios .chat-row time { font-size: .8125rem; }
+.mobile .shell-main { flex: 1; }
+.mobile :is(.rail, .topbar) { display: none; }
+.mobile .mobile-connection { padding: 5px 12px; color: var(--amber); background: var(--amber-bg); font-size: .8125rem; }
+.mobile .chat-layout { grid-template-columns: minmax(0, 1fr); }
+.mobile .chat-layout:not(.mobile-chat-open) > :is(.chat-view, .chat-blank, .private-chat),
+.mobile .chat-layout.mobile-chat-open > .chat-list { display: none; }
+.mobile .shell:not(.mobile-split) .chat-profile-open > .chat-list { display: none; }
+.mobile .chat-list { border: 0; background: var(--panel); }
+.mobile .chat-header .mobile-back, .mobile .private-header .mobile-back { display: inline-flex; }
+.mobile .chat-view, .mobile .private-chat { padding-bottom: var(--input-bottom); }
+.mobile .chat-list-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 12px 0 16px; }
+.mobile .chat-list-title h1 { font-size: 1.25rem; }
+.mobile .chat-list-head { padding: 4px 12px 8px; }
+.mobile .chat-list:focus-within, .mobile .contacts-screen:focus-within { padding-bottom: var(--keyboard-inset); }
+.mobile .chat-row { min-height: 64px; }
+.mobile .chat-row strong, .mobile .chat-heading h2 { font-size: 1rem; }
+.mobile .chat-row small, .mobile .chat-row time { font-size: .8125rem; }
 
 .phone-tabs {
   order: 1;
@@ -54,107 +54,126 @@
 }
 .phone-tabs .rail-icon > svg { width: 26px; height: 26px; }
 .phone-tabs [aria-current="page"] { color: var(--primary); font-weight: 650; }
-.ios-keyboard .phone-tabs,
-.ios .shell:not(.ipad-split):is(.conversation-open, .profile-open, :has(.settings-screen)) .phone-tabs { display: none; }
+.mobile-keyboard .phone-tabs,
+.mobile .shell:not(.mobile-split):is(.conversation-open, .profile-open, :has(.settings-screen)) .phone-tabs { display: none; }
 
-.ios .ipad-split {
+.mobile .mobile-split {
   --split-width: clamp(260px, 33vw, 350px);
   --tabs-space: calc(54px + var(--phone-bottom));
   display: grid;
   grid-template-columns: var(--split-width) minmax(0, 1fr);
   grid-template-rows: minmax(0, 1fr) auto;
 }
-.ios-keyboard .ipad-split { --tabs-space: 0px; }
-.ios .ipad-split .shell-main { grid-area: 1 / 1 / -1 / -1; }
-.ipad-split .phone-tabs { grid-area: 2 / 1; border-inline-end: 1px solid var(--line); z-index: 1; }
-.ios .ipad-split :is(.chat-layout, .ipad-profile-layout) { display: grid; grid-template-columns: var(--split-width) minmax(0, 1fr); }
-.ios .ipad-split :is(.chat-list, .ipad-profile-layout > .settings-page) {
+.mobile-keyboard .mobile-split { --tabs-space: 0px; }
+.mobile .mobile-split .shell-main { grid-area: 1 / 1 / -1 / -1; }
+.mobile-split .phone-tabs { grid-area: 2 / 1; border-inline-end: 1px solid var(--line); z-index: 1; }
+.mobile .mobile-split :is(.chat-layout, .mobile-profile-layout) { display: grid; grid-template-columns: var(--split-width) minmax(0, 1fr); }
+.mobile .mobile-split :is(.chat-list, .mobile-profile-layout > .settings-page) {
   display: flex; flex-direction: column; min-height: 0; min-width: 0;
   padding-bottom: var(--tabs-space); border-inline-end: 1px solid var(--line);
 }
-.ios .ipad-split .ipad-profile-layout > .settings-page:focus-within {
+.mobile .mobile-split .mobile-profile-layout > .settings-page:focus-within {
   padding-bottom: max(var(--tabs-space), var(--keyboard-inset));
 }
-.ios .ipad-split .workspace-content > :is(.files-view, .settings-screen) { padding-bottom: var(--tabs-space); }
-.ios .ipad-split .chat-layout:not(.chat-profile-open) > :is(.chat-view, .chat-blank, .private-chat) { display: flex; }
-.ios .ipad-split :is(.chat-header, .private-header) .mobile-back { display: none; }
+.mobile .mobile-split .workspace-content > :is(.files-view, .settings-screen) { padding-bottom: var(--tabs-space); }
+.mobile .mobile-split .chat-layout:not(.chat-profile-open) > :is(.chat-view, .private-chat) { display: flex; }
+.mobile .mobile-split .chat-layout:not(.chat-profile-open) > .chat-blank { display: grid; }
+.mobile .mobile-split :is(.chat-header, .private-header) .mobile-back { display: none; }
 
-.ios .settings-heading { display: flex; align-items: center; gap: 6px; }
-.ios .settings-heading h1 { font-size: 1.125rem; }
-.ios .settings-screen { display: flex; flex-direction: column; }
-.ios .settings-screen .settings-nav { border-right: 0; }
-.ios .settings-detail-open .settings-nav { display: none; }
-.ios .settings-detail { flex: 1; }
-.ios .settings-detail:focus-within { padding-bottom: var(--input-bottom); }
-.ios .phone-profile { min-height: 82px; border-bottom: 1px solid var(--line); }
-.ios .phone-profile > span:nth-child(2) { flex: 1; min-width: 0; display: grid; gap: 3px; overflow-wrap: anywhere; }
-.ios .phone-me-actions { margin-block: 12px 20px; border-bottom: 1px solid var(--line); }
-.ios .phone-me-actions .drawer-action svg:last-child { margin-left: auto; color: var(--muted); }
-.ios .contact-name { min-height: 48px; }
-.ios .contact-name > svg:last-child { margin-inline-start: auto; }
-.ios .profile-content { padding: 12px 0 max(16px, var(--input-bottom)); }
-.ios .profile-content:focus-within { margin-bottom: var(--keyboard-inset); padding-bottom: 16px; }
-.ios .profile-content > :not(.profile-rows, .profile-cover) { margin-inline: 16px; }
+.mobile .settings-heading { display: flex; align-items: center; gap: 6px; }
+.mobile .settings-heading h1 { font-size: 1.125rem; }
+.mobile .settings-screen { display: flex; flex-direction: column; }
+.mobile .settings-screen .settings-nav { border-right: 0; }
+.mobile .settings-detail-open .settings-nav { display: none; }
+.mobile .settings-detail { flex: 1; }
+.mobile .settings-detail:focus-within { padding-bottom: var(--input-bottom); }
+.mobile .phone-profile { min-height: 82px; border-bottom: 1px solid var(--line); }
+.mobile .phone-profile > span:nth-child(2) { flex: 1; min-width: 0; display: grid; gap: 3px; overflow-wrap: anywhere; }
+.mobile .phone-me-actions { margin-block: 12px 20px; border-bottom: 1px solid var(--line); }
+.mobile .phone-me-actions .drawer-action svg:last-child { margin-left: auto; color: var(--muted); }
+.mobile .contact-name { min-height: 48px; }
+.mobile .contact-name > svg:last-child { margin-inline-start: auto; }
+.mobile .profile-content { padding: 12px 0 max(16px, var(--input-bottom)); }
+.mobile .profile-content:focus-within { margin-bottom: var(--keyboard-inset); padding-bottom: 16px; }
+.mobile .profile-content > :not(.profile-rows, .profile-cover) { margin-inline: 16px; }
 
-.ios :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) { font-size: max(16px, 1rem); }
-.ios textarea { resize: none; }
-.ios :is(.chat-header, .chat-list-head, .composer-bar, .dialog-head, .profile-header, .chat-list-title, .settings-heading) :is(.icon-button, .square-primary),
-.ios :is(.dialog-actions, .private-actions, .drawer-actions, .phone-me) button,
-.ios :is(.choice, .drawer-action, .pick-contact, .ai-settings-row, .ai-mention-option, .app-menu button, .ai-file-chips .icon-button, .ai-job-cancel, .profile-content .button) {
+.mobile :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) { font-size: max(16px, 1rem); }
+.mobile textarea { resize: none; }
+.mobile :is(.chat-header, .chat-list-head, .composer-bar, .dialog-head, .profile-header, .chat-list-title, .settings-heading) :is(.icon-button, .square-primary),
+.mobile :is(.dialog-actions, .private-actions, .drawer-actions, .phone-me) button,
+.mobile :is(.choice, .drawer-action, .pick-contact, .ai-settings-row, .ai-mention-option, .app-menu button, .ai-file-chips .icon-button, .ai-job-cancel, .profile-content .button) {
   min-height: 44px;
 }
-.ios :is(.chat-header, .chat-list-head, .composer-bar, .dialog-head, .chat-list-title, .settings-heading) :is(.icon-button, .square-primary),
-.ios :is(.ai-file-chips .icon-button, .ai-job-cancel) { min-width: 44px; }
-.ios .choice-indicator { width: 22px; }
-.ios .choice { border-radius: 4px; }
-.ios .choice > span { flex: 1; }
-.ios .setting-switch > .switch-track { flex: none; width: 51px; height: 31px; }
-.ios .switch-track::before { width: 27px; height: 27px; }
-.ios .setting-switch:has(input:checked) .switch-track::before { transform: translateX(20px); }
-.ios .message-row :is(.bubble, .media-tile, .file-main), .ios .private-chat textarea { -webkit-touch-callout: none; }
-.ios .message-row .bubble, .ios .private-chat .messages { -webkit-user-select: none; user-select: none; }
+.mobile :is(.chat-header, .chat-list-head, .composer-bar, .dialog-head, .chat-list-title, .settings-heading) :is(.icon-button, .square-primary),
+.mobile :is(.ai-file-chips .icon-button, .ai-job-cancel) { min-width: 44px; }
+.mobile .choice-indicator { width: 22px; }
+.mobile .choice { border-radius: 4px; }
+.mobile .choice > span { flex: 1; }
+.mobile .setting-switch > .switch-track { flex: none; width: 51px; height: 31px; }
+.mobile .switch-track::before { width: 27px; height: 27px; }
+.mobile .setting-switch:has(input:checked) .switch-track::before { transform: translateX(20px); }
+.mobile .message-row :is(.bubble, .media-tile, .file-main), .mobile .private-chat textarea { -webkit-touch-callout: none; }
+.mobile .message-row .bubble, .mobile .private-chat .messages { -webkit-user-select: none; user-select: none; }
 
-.ios .composer { padding: 5px 8px; border-top: 1px solid var(--line); background: var(--bg); }
-.ios .composer textarea { min-height: 44px; max-height: 28lvh; padding: 10px; border-radius: 5px; background: var(--panel); }
-.ios .composer-bar { padding: 2px 0; }
-.ios .send-button { min-height: 44px; }
-.ios .chat-header { min-height: 52px; gap: 4px; padding-inline: 6px 8px; }
-.ios .chat-header .button { min-height: 44px; }
+.mobile .composer { padding: 5px 8px; border-top: 1px solid var(--line); background: var(--bg); }
+.mobile .composer textarea { min-height: 44px; max-height: 28lvh; padding: 10px; border-radius: 5px; background: var(--panel); }
+.mobile .composer-bar { padding: 2px 0; }
+.mobile .send-button { min-height: 44px; }
+.mobile .chat-header { min-height: 52px; gap: 4px; padding-inline: 6px 8px; }
+.mobile .chat-header .button { min-height: 44px; }
 
-.ios .signin {
+.mobile .signin {
   display: block;
   height: calc(100lvh - var(--keyboard-inset));
   min-height: 0;
   overflow: auto;
   padding-bottom: var(--phone-bottom);
 }
-.ios .signin-brand { padding: calc(var(--phone-top) + 16px) 20px 20px; gap: 12px; }
-.ios .signin-message h1 { font-size: 1.75rem; }
-.ios .signin-form { padding: 20px 24px 30px; }
-.ios dialog {
+.mobile .signin-brand { padding: calc(var(--phone-top) + 16px) 20px 20px; gap: 12px; }
+.mobile .signin-message h1 { font-size: 1.75rem; }
+.mobile .signin-form { padding: 20px 24px 30px; }
+.mobile dialog {
   inset-block-end: var(--keyboard-inset);
   width: min(530px, calc(100vw - 24px));
   max-height: calc(100lvh - var(--phone-top) - var(--input-bottom) - 24px);
   padding: 16px;
 }
-.ios dialog.dialog-page[open] {
+.mobile dialog.dialog-page[open] {
   display: flex; flex-direction: column; position: fixed; margin: 0;
   inset: var(--phone-top) var(--phone-right) var(--input-bottom) var(--phone-left);
   width: auto; height: auto; max-width: none; max-height: none;
   padding: 0; border: 0; border-radius: 0; box-shadow: none;
 }
-.ios .dialog-page > .dialog-head {
+.mobile .dialog-page > .dialog-head {
   display: grid; grid-template-columns: 44px minmax(0, 1fr) 44px; gap: 8px;
   margin: 0; padding: 4px 8px; text-align: center; background: var(--panel); border-bottom: 1px solid var(--line);
 }
-.ios .dialog-page .dialog-head h2 { min-width: 0; font-size: 1.125rem; overflow-wrap: anywhere; }
-.ios .dialog-page-body { flex: 1; min-height: 0; padding: 14px 16px; overflow: auto; }
-.ios dialog.dialog-page .ai-snapshot { max-height: none; overflow: visible; }
-.ios .app-menu { max-height: calc(100lvh - var(--input-bottom) - 16px); overflow: auto; }
-.ios .app-menu button svg { width: 20px; height: 20px; }
-.ios .drawer-members ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); }
-.ios .drawer-members .drawer-action:has(.avatar) {
+.mobile .dialog-page .dialog-head h2 { min-width: 0; font-size: 1.125rem; overflow-wrap: anywhere; }
+.mobile .dialog-page-body { flex: 1; min-height: 0; padding: 14px 16px; overflow: auto; }
+.mobile dialog.dialog-page .ai-snapshot { max-height: none; overflow: visible; }
+.mobile .app-menu { max-height: calc(100lvh - var(--input-bottom) - 16px); overflow: auto; }
+.mobile .app-menu button svg { width: 20px; height: 20px; }
+.mobile .drawer-members ul { display: grid; grid-template-columns: repeat(auto-fill, minmax(70px, 1fr)); }
+.mobile .drawer-members .drawer-action:has(.avatar) {
   display: grid; justify-items: center; gap: 4px; text-align: center; overflow-wrap: anywhere;
 }
 
-.ios .ipad-split dialog.dialog-page[open] { inset-inline-start: calc(var(--phone-left) + var(--split-width)); }
+.mobile .mobile-split dialog.dialog-page[open] { inset-inline-start: calc(var(--phone-left) + var(--split-width)); }
+
+.android { --phone-top: 0px; --phone-right: 0px; --phone-bottom: 0px; --phone-left: 0px; }
+.android :is(.shell, .signin) { height: 100dvh; }
+.android .chat-view .composer-plus { width: 44px; min-width: 44px; height: 44px; }
+.android .mobile-split {
+  --tabs-space: 0px;
+  grid-template-columns: var(--rail-width) minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+}
+.android .mobile-split .shell-main { grid-area: 1 / 2; }
+.android .mobile-split .phone-tabs {
+  display: grid;
+  grid-area: 1 / 1;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  border-top: 0;
+}
+.android .mobile-split dialog.dialog-page[open] { inset-inline-start: calc(var(--rail-width) + var(--split-width)); }

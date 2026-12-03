@@ -6,7 +6,8 @@ import { api, errorMessage } from "./api";
 import type { Profile, Session, User } from "./api";
 import { People, PersonAvatar, displayName, placeDialog } from "./common";
 import { actions, t } from "./locale";
-import { ios, phone, useIosBack } from "./ios";
+import { phone, useMobileBack } from "./ios";
+import { mobile } from "./platform";
 import { QrContent } from "./qr";
 import { ProfileImageEditor } from "./profile-image";
 import { useMenu, useMenuAnchor } from "./context-menu";
@@ -194,7 +195,7 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
     if (page) show(undefined);
     else close();
   }
-  useIosBack(back, 10);
+  useMobileBack(back, 10);
 
   async function pick(field: ImageField) {
     const trigger = document.activeElement;
@@ -277,7 +278,7 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
   const title = editor ? labels[page] : own ? t("Personal information", "个人信息") : t("Profile", "个人资料");
   const saveLabel = busy ? actions.saving : saveError ? actions.retry : page === "greeting" ? t("Send", "发送") : actions.save;
   const qrName = labels.qr;
-  const card = (popup || (ios && !phone && own)) && !page;
+  const card = (popup || (mobile && !phone && own)) && !page;
   const quickCard = popup && card;
 
   const content = <section className={"profile-page" + (own ? "" : " contact-profile")}

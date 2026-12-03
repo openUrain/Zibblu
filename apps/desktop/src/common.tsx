@@ -3,7 +3,8 @@ import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState
 import type { ComponentPropsWithoutRef, KeyboardEventHandler, ReactNode } from "react";
 import { api, errorMessage } from "./api";
 import type { Conversation, Directory, Message, Page, User } from "./api";
-import { ios, useIosBack } from "./ios";
+import { useMobileBack } from "./ios";
+import { mobile } from "./platform";
 import { actions, appLanguage, t } from "./locale";
 import { messageTimeLabel as formatMessageTime } from "./message-time";
 import { useWorkspaceImage, WorkspaceImages } from "./workspace-image";
@@ -83,7 +84,7 @@ export function Choice({ children, className = "", type = "checkbox", ...input }
   return <label className={`choice ${className}`}>
     <input type={type} {...input} />
     {children}
-    {ios ? input.checked && <Check className="choice-indicator" size={22} aria-hidden="true" />
+    {mobile ? input.checked && <Check className="choice-indicator" size={22} aria-hidden="true" />
       : <Indicator className="choice-indicator" size={16} aria-hidden="true" />}
   </label>;
 }
@@ -107,7 +108,7 @@ export function Dialog({ title, close, children, className, onKeyDown, closeDisa
 }) {
   const element = useRef<HTMLDialogElement>(null);
   const drag = useRef<{ x: number; y: number }>(undefined);
-  const movable = modal && !(ios && mobilePage);
+  const movable = modal && !(mobile && mobilePage);
   useLayoutEffect(() => {
     const dialog = element.current;
     if (!movable || !dialog || !visible) return;
@@ -126,8 +127,8 @@ export function Dialog({ title, close, children, className, onKeyDown, closeDisa
     else dialog.show();
     return () => dialog?.close();
   }, [visible, modal]);
-  useIosBack(visible ? () => { if (!closeDisabled) close(); } : undefined, 20);
-  const page = ios && mobilePage;
+  useMobileBack(visible ? () => { if (!closeDisabled) close(); } : undefined, 20);
+  const page = mobile && mobilePage;
   return <dialog ref={element} inert={!visible || inactive} className={(className ?? "") + (movable ? " formal-dialog" : "") + (page ? " dialog-page" : "")}
     onCancel={event => { event.preventDefault(); if (!closeDisabled) close(); }}
     onKeyDown={onKeyDown} aria-label={title}>

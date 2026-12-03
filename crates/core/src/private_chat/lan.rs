@@ -2,6 +2,14 @@ use super::identity::Identity;
 use super::DiscoveryStatus;
 use crate::lan_peer_name;
 use anyhow::{Context, Result, ensure};
+
+#[cfg(target_os = "android")]
+static ANDROID_INTERFACE: std::sync::RwLock<Option<(String, i64)>> = std::sync::RwLock::new(None);
+
+#[cfg(target_os = "android")]
+pub fn set_android_lan_interface(network: Option<(String, i64)>) {
+    *ANDROID_INTERFACE.write().expect("Android LAN interface") = network;
+}
 use hickory_resolver::{
     ResolveError, TokioResolver,
     proto::rr::{RData, RecordType},
@@ -50,6 +58,8 @@ pub(super) struct Scope {
     port: u16,
     #[cfg(target_os = "ios")]
     wifi: u64,
+    #[cfg(target_os = "android")]
+    android: (String, i64),
 }
 
 #[derive(Debug)]
@@ -115,13 +125,17 @@ impl Scope {
                 Ok(domain.to_owned())
             })
             .transpose()?;
+        #[cfg(target_os = "android")]
+        let android = ANDROID_INTERFACE.read().expect("Android LAN interface").clone().ok_or(NoLanInterface)?;
         let mut interfaces: Vec<_> = if_addrs::get_if_addrs()?
             .into_iter()
             .filter(|interface| interface.is_oper_up() && !interface.is_p2p())
             .filter(|_interface| {
                 #[cfg(target_os = "ios")]
                 return _interface.index == Some(wifi as u32);
-                #[cfg(not(target_os = "ios"))]
+                #[cfg(target_os = "android")]
+                return _interface.name == android.0;
+                #[cfg(not(any(target_os = "ios", target_os = "android")))]
                 true
             })
             .filter(|interface| {
@@ -147,12 +161,19 @@ impl Scope {
             port,
             #[cfg(target_os = "ios")]
             wifi,
+            #[cfg(target_os = "android")]
+            android,
         })
     }
 
     fn allows(&self, peer: SocketAddr) -> bool {
         #[cfg(target_os = "ios")]
         if self.wifi != bonjour::wifi() {
+            return false;
+        }
+        #[cfg(target_os = "android")]
+        if ANDROID_INTERFACE.read().expect("Android LAN interface").as_ref() != Some(&self.android)
+        {
             return false;
         }
         let SocketAddr::V4(peer) = peer else {

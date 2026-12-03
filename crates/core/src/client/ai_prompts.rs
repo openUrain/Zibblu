@@ -158,7 +158,7 @@ impl Client {
 pub const ZIBBLU_ASSISTANT: Uuid = Uuid::nil();
 
 async fn ensure_ai_history(db: &mut SqliteConnection, user: Uuid, conversation: Uuid) -> Result<()> {
-    if !cfg!(windows) || conversation != ZIBBLU_ASSISTANT {
+    if !cfg!(full_client) || conversation != ZIBBLU_ASSISTANT {
         super::ai_context::ensure_normal_chat(db, user, conversation).await?;
     }
     Ok(())

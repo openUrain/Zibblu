@@ -1,6 +1,8 @@
 mod ai;
-#[cfg(windows)]
+#[cfg(full_client)]
 mod ai_terms;
+#[cfg(target_os = "android")]
+mod android;
 mod attachment_drafts;
 mod chat_window;
 mod clipboard;
@@ -13,6 +15,7 @@ mod image_viewer;
 mod ios;
 mod media;
 mod private_runtime;
+mod qr_sign_in;
 mod remote_image;
 mod saved_session;
 mod video_edit;
@@ -20,7 +23,7 @@ mod video_edit;
 mod windows_shell;
 
 use commands::Desktop;
-#[cfg(not(target_os = "ios"))]
+#[cfg(desktop)]
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, DragDropEvent, Emitter, Manager, WebviewWindowBuilder, WindowEvent};
@@ -79,7 +82,10 @@ fn restrict_viewer(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(tauri_plugin_fs::init()).plugin(android::init());
+    builder
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .manage(remote_image::RemotePreview::default())
@@ -87,11 +93,27 @@ pub fn run() {
         .setup(|app| {
             #[cfg(target_os = "ios")]
             let data = ios::data_directory()?;
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(target_os = "android")]
+            let data = {
+                let scratch = app.path().app_cache_dir()?.join("attachment-picks");
+                if scratch.exists() { std::fs::remove_dir_all(&scratch)?; }
+                std::fs::create_dir_all(scratch)?;
+                app.path().app_local_data_dir()?.join("files")
+            };
+            #[cfg(desktop)]
             let data = match std::env::var_os("ZIBBLU_DATA_DIR") {
                 Some(path) => std::path::absolute(PathBuf::from(path))?,
                 None => app.path().app_local_data_dir()?,
             };
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new().recursive(true).mode(0o700).create(&data)?;
+                let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(data.join("client.lock"))?;
+                lock.try_lock().map_err(|_| anyhow::anyhow!("Zibblu is already using this profile"))?;
+                app.manage(lock);
+            }
+            #[cfg(not(target_os = "linux"))]
             std::fs::create_dir_all(&data)?;
             #[cfg(windows)]
             let window_class = match windows_shell::claim_profile(&data)? {
@@ -115,7 +137,7 @@ pub fn run() {
             ios::install();
             let config = &app.config().app.windows[0];
             let builder = WebviewWindowBuilder::from_config(app, config)?.on_navigation(local_navigation);
-            #[cfg(not(target_os = "ios"))]
+            #[cfg(desktop)]
             let builder = builder.data_directory(data.join("webview"));
             #[cfg(windows)]
             {
@@ -141,7 +163,7 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             let label = window.label().to_owned();
-            #[cfg(windows)]
+            #[cfg(desktop)]
             if label == image_viewer::LABEL && matches!(event, WindowEvent::Destroyed) {
                 image_viewer::release_closed_viewer(window.app_handle());
                 return;
@@ -188,6 +210,15 @@ pub fn run() {
             commands::set_app_language,
             commands::login,
             commands::restore_session,
+            #[cfg(desktop)]
+            qr_sign_in::qr_sign_in_start,
+            #[cfg(desktop)]
+            qr_sign_in::qr_sign_in_status,
+            #[cfg(desktop)]
+            qr_sign_in::qr_sign_in_finish,
+            #[cfg(desktop)]
+            qr_sign_in::qr_sign_in_cancel,
+            qr_sign_in::qr_sign_in_approve,
             commands::logout,
             commands::sync,
             commands::directory,
@@ -256,25 +287,25 @@ pub fn run() {
             ai::ai_remove_file,
             ai::ai_prepare,
             ai::ai_send,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             ai_terms::ai_terms,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             ai_terms::ai_accept_terms,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             ai::agent::ai_start_agent,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             ai::agent::ai_start_builtin,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             ai::agent::ai_builtin_model,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             ai::agent::ai_open_builtin_settings,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             ai::agent::ai_answer_access,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             ai::agent::ai_source,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             ai::agent::ai_locate_source,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             ai::agent::ai_shared_source,
             ai::ai_prompts,
             ai::ai_jobs,
@@ -282,7 +313,7 @@ pub fn run() {
             ai::ai_cancel_job,
             ai::ai_dismiss_job,
             ai::ai_dismiss_reply,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             ai::ai_delete_local,
             commands::private_start,
             commands::private_nearby,
@@ -307,6 +338,8 @@ pub fn run() {
             attachment_drafts::remove_draft_attachment,
             attachment_drafts::enqueue_draft_attachment,
             commands::save_attachment,
+            #[cfg(target_os = "android")]
+            commands::export_saved_attachment,
             commands::open_saved_attachment,
             image_viewer::open_image_viewer,
             image_viewer::open_draft_image_viewer,
@@ -324,7 +357,7 @@ pub fn run() {
             image_viewer::viewer_resolve_direct_target,
             image_viewer::viewer_send_unedited,
             image_viewer::viewer_send_annotated_image,
-            #[cfg(windows)]
+            #[cfg(desktop)]
             image_viewer::viewer_save_edited_image,
             image_viewer::viewer_send_trimmed_video,
             commands::transfers,

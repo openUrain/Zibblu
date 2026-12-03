@@ -53,7 +53,11 @@ The desktop resolves and verifies the destination before each hop, pins the veri
 - Bound file sizes/resources, validate transfers, apply integrity checks and avoid overwriting unrelated destination files.
 - Clearly distinguish privacy expectations of normal server-assisted traffic and LAN-only temporary traffic.
 
-M1 使用 Argon2id 保存密码摘要。服务端保存七天会话令牌和安装设备凭据的摘要；会话绑定账号、有效设备和当前 feed epoch。Windows 用用户范围 DPAPI 保存登录令牌和按规范化服务地址及账号隔离的安装凭据。WebView 只收到账号卡片字段。恢复后先向原服务校验身份和设备，再打开本地资料。退出清除保存的登录令牌并尝试撤销在线会话；退役会撤销该设备的会话和投递任务。
+M1 使用 Argon2id 保存密码摘要。服务端保存会话令牌和安装设备凭据的摘要，并将会话绑定至账号、平台、有效设备及当前 feed epoch。Windows 和 Linux 会话有效期为七天。Android 和 iOS 会话有效期为 90 天，在恢复或同步确认时续期，并受服务端设备闲置与退役策略约束。同平台重新登录会撤销前一个令牌。旧客户端缺省平台按 Windows 处理。迁移保留每个账号最近的有效旧会话及所有设备和投递记录。
+
+Windows 通过用户范围 DPAPI 保存凭据，Linux 使用桌面 Secret Service，Android 使用 Android Keystore，iOS 使用 Keychain。WebView 只收到账号卡片字段。客户端恢复会话时先向原服务校验身份和设备，再打开本地资料。退出清除保存的令牌并尝试撤销在线会话，退役会撤销该设备的会话和投递任务。
+
+电脑二维码只包含短期授权凭据，兑换凭据由电脑原生端保存。手机使用当前服务上的有效登录确认授权，电脑再确认账号。二维码两分钟后失效且只能兑换一次。手机退出或同平台被替换后，服务端会删除由该会话批准的待兑换二维码。
 
 远程客户端要求 HTTPS 和正常证书验证。环回开发可用 HTTP。在线服务在有效期内可读 M1 载荷，普通聊天尚无端到端加密。SQLite、暂存和已核验本地附件使用操作系统账号的文件权限。
 

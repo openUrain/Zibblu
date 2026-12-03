@@ -29,7 +29,8 @@ import type { SharedCode } from "./qr";
 import { AssistantContact, ProfileView } from "./profile";
 import { useMenu, useMenuAnchor, useRowMenu } from "./context-menu";
 import { CloseActionChoices, WindowControls, WindowDrag, windows } from "./window-chrome";
-import { ios, phone, useIpadSplit, useIosBack } from "./ios";
+import { phone, useMobileSplit, useMobileBack } from "./ios";
+import { android, desktop, fullClient, ios, mobile } from "./platform";
 import { WorkspaceSearchField } from "./workspace-search";
 import { Selector } from "./selector";
 import { ChatHistoryCache } from "./chat-history-cache";
@@ -54,7 +55,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
 }) {
   const [nav, setNav] = useState<Navigation>("Chats");
   const [openAssistants, setOpenAssistants] = useState(false);
-  const ipadSplit = useIpadSplit();
+  const wideMobile = useMobileSplit();
   const openMenu = useMenu();
   const menuAnchor = useMenuAnchor();
   const railMenu = useRef<HTMLButtonElement>(null);
@@ -70,7 +71,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   const [allConversations, setAllConversations] = useState<Conversation[]>([]);
   const [assistantChat, setAssistantChat] = useState<Conversation>();
   const [assistantRemark, setAssistantRemark] = useBuiltinRemark(session.server, session.user.id);
-  const assistantAvailable = windows && !!assistantChat;
+  const assistantAvailable = fullClient && !!assistantChat;
   const assistantContact = useMemo(() => assistantAvailable
     ? { id: builtinAssistantId, handle: builtinAssistantName() } : undefined, [assistantAvailable, language]);
   const [sourceFocus, setSourceFocus] = useState<{ conversation: string; seq: number }>();
@@ -184,7 +185,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   }, []);
 
   function openProfile(user: User) {
-    if (windows) {
+    if (desktop) {
       setQuickProfile({ user, point: profilePoint.current });
       return;
     }
@@ -209,7 +210,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   }
 
   function openDetails(user: User) {
-    if (windows && nav === "Contacts") {
+    if (desktop && nav === "Contacts") {
       setSelectedContact({ id: user.id, narrowDetail: true });
       requestAnimationFrame(() => {
         document.querySelector<HTMLButtonElement>(
@@ -296,7 +297,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   }, [setDraft]);
 
   useEffect(() => {
-    const connected = new Set(privateRooms.filter(room => windows ? privateSessionActive(room) : room.phase === "connected").map(room => "private/" + room.id));
+    const connected = new Set(privateRooms.filter(room => fullClient ? privateSessionActive(room) : room.phase === "connected").map(room => "private/" + room.id));
     setDrafts(previous => {
       const expired = Object.keys(previous).filter(key => key.startsWith("private/") && !connected.has(key));
       if (!expired.length) return previous;
@@ -348,7 +349,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
             signedOut(errorMessage(error));
           }
         } else {
-          if (windows) syncRetryDelay.current = Math.min(syncRetryDelay.current * 2 || 1700, 6800);
+          if (fullClient) syncRetryDelay.current = Math.min(syncRetryDelay.current * 2 || 1700, 6800);
           setConnection("Reconnecting");
           if (typeof error === "object" && error !== null && "status" in error && error.status === 409) {
             setSyncProblem("This device's sync position is no longer valid. Keep this profile and sign in from a new data directory.");
@@ -462,7 +463,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
       if (!closed) poll = window.setTimeout(syncLoop, retry ? retry + Math.random() * 500 : 1700);
     }
     function online() {
-      if (!windows) {
+      if (!fullClient) {
         void refresh();
         return;
       }
@@ -470,11 +471,13 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
       void syncLoop();
     }
     window.addEventListener("online", online);
+    if (android) window.addEventListener("zibblu-android-resume", online);
     void syncLoop();
     return () => {
       closed = true;
       window.clearTimeout(poll);
       window.removeEventListener("online", online);
+      if (android) window.removeEventListener("zibblu-android-resume", online);
     };
   }, [refresh]);
 
@@ -561,7 +564,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   }
 
   useEffect(() => {
-    if (!windows) return;
+    if (!fullClient) return;
     const source = listen<[string, number]>("zibblu-source-open", ({ payload: [conversation, seq] }) => {
       const target = directory.conversations.find(chat => chat.id === conversation);
       if (!target || exclusivePrivateRoom(privateRooms, target)) {
@@ -730,7 +733,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   function backFromChat() {
     privateSelection.current += 1;
     if (privateOpen) setPrivateView(undefined);
-    if (windows && privateOpen) setSelected(undefined);
+    if (fullClient && privateOpen) setSelected(undefined);
     setMobileChat(false);
   }
   function returnToNormal() {
@@ -742,13 +745,13 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     setDraft("private/" + id, () => ({ text: "" }));
     forgetPrivate(id);
     if (selection !== privateSelection.current) return;
-    if (windows && invalidated) setFailure(t("The private session ended. Send a new invitation to reconnect.", "私密会话已结束。如需继续，请重新发送邀请。"));
+    if (fullClient && invalidated) setFailure(t("The private session ended. Send a new invitation to reconnect.", "私密会话已结束。如需继续，请重新发送邀请。"));
     setShareCode(code => code?.kind === "private" ? undefined : code);
     returnToNormal();
   }
-  useIosBack(conversationOpen && !ipadSplit ? backFromChat : undefined);
-  const splitProfile = ipadSplit && (nav === "Contacts" || nav === "Me");
-  const desktopContacts = !ios && nav === "Contacts";
+  useMobileBack(conversationOpen && !wideMobile ? backFromChat : undefined);
+  const splitProfile = wideMobile && (nav === "Contacts" || nav === "Me");
+  const desktopContacts = !mobile && nav === "Contacts";
   const chatProfile = nav === "Chats";
   const profileVersion = (id: string) => JSON.stringify([directory.names[id], directory.remarks[id], directory.avatars[id]]);
   const profilePage = profile && <ProfileView key={profile.id} user={profile} session={session}
@@ -759,7 +762,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     refresh={refresh} close={closeProfile} edited={profileEdited}
     message={() => create({ kind: "direct", contact_id: profile.id })} />;
   const viewSelection = privateSelection.current;
-  const imageScope = useMemo(() => windows ? { cache: images, clockOffset, previewAccess,
+  const imageScope = useMemo(() => fullClient ? { cache: images, clockOffset, previewAccess,
     avatarExpires: avatarValidated + 24 * hour } : undefined, [images, clockOffset, previewAccess, avatarValidated]);
   return <WorkspaceImages.Provider value={imageScope}>
     <People.Provider value={{ remarks: names, avatars: directory.avatars, online: connected, open: openProfile }}>
@@ -768,17 +771,17 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     profilePoint.current = event.detail ? { x: event.clientX, y: event.clientY }
       : { x: target?.right ?? 0, y: target?.top ?? 0 };
   }} className={"shell" + (conversationOpen ? " conversation-open" : "") + (profile ? " profile-open" : "")
-    + (ipadSplit ? " ipad-split" : "")}>
+    + (wideMobile ? " mobile-split" : "")}>
     <nav className="rail" aria-label={t("Main navigation", "主导航")}>
       <button className="rail-brand icon-button" aria-label={t("Your profile", "我的资料")} title={t("Your profile", "我的资料")}
-        aria-haspopup={windows ? "dialog" : undefined} aria-expanded={windows ? quickProfile?.user.id === session.user.id : undefined}
+        aria-haspopup={desktop ? "dialog" : undefined} aria-expanded={desktop ? quickProfile?.user.id === session.user.id : undefined}
         onClick={() => openProfile(session.user)}><PersonAvatar user={session.user} /></button>
       <div className="rail-links">{pages.map(({ name, Icon }) =>
         <button key={name} aria-label={tabLabel(name)} title={tabLabel(name)}
           aria-describedby={attention[name] ? `rail-status-${name}` : undefined}
           aria-current={nav === name ? "page" : undefined} onClick={() => navigate(name)}>
           <span className="rail-icon">{nav !== name ? <Icon size={22} strokeWidth={1.9} />
-            : windows ? <WindowsActiveRailIcon name={name} /> : <ActiveRailIcon name={name} />}
+            : desktop ? <WindowsActiveRailIcon name={name} /> : <ActiveRailIcon name={name} />}
             {attention[name] && <span className="rail-dot" aria-hidden="true" />}
           </span><span>{tabLabel(name)}</span>
         </button>)}</div>
@@ -791,7 +794,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
           { label: t("Sign out", "退出登录"), icon: <LogOut size={17} />, divider: true, action: () => void signOut(), disabled: leaving },
         ])}><Menu size={23} /></button>
     </nav>
-    {ios && <nav className="phone-tabs" aria-label={t("Main navigation", "主导航")}>
+    {mobile && <nav className="phone-tabs" aria-label={t("Main navigation", "主导航")}>
       {[...pages, { name: "Me", Icon: UserRound } as const].map(({ name, Icon }) => {
         const selectedTab = name === nav || (name === "Me" && nav === "Settings");
         return <button key={name} aria-current={selectedTab ? "page" : undefined}
@@ -807,7 +810,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
       {pages.map(({ name }) => <span key={name} id={`rail-status-${name}`}>{attention[name] && `${attention[name]}. `}</span>)}
     </div>
     <div className="shell-main">
-      <header className={"topbar" + (windows ? " windows-topbar" : "")}>
+      <header className={"topbar" + (desktop ? " windows-topbar" : "")}>
         <WindowDrag className="app-name">Zibblu</WindowDrag>
         <div className="chat-actions">
         <div className={"connection " + (connected ? "connected" : "disconnected")} role="status">
@@ -826,8 +829,8 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
       {viewerSentNotice && <div className="viewer-sent-toast" role="status">
         {viewerSentNotice}
       </div>}
-      {ios && !connected && <div className="mobile-connection" role="status">{connection === "Reconnecting" ? t("Reconnecting", "重连中") : t("Connecting", "连接中")}</div>}
-      <div className={"workspace-content" + (splitProfile ? " ipad-profile-layout" : "")
+      {mobile && !connected && <div className="mobile-connection" role="status">{connection === "Reconnecting" ? t("Reconnecting", "重连中") : t("Connecting", "连接中")}</div>}
+      <div className={"workspace-content" + (splitProfile ? " mobile-profile-layout" : "")
         + (desktopContacts ? " contacts-layout" : "")
         + (desktopContacts && (directoryContact || selectedAssistant) && selectedContact?.narrowDetail ? " contact-detail-open" : "")
         + (profile && !splitProfile && !chatProfile && !desktopContacts ? " profile-replaces-root" : "")}>
@@ -885,8 +888,8 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
           : <section className="chat-blank"><Blank icon={<MessageCircle size={28} />} title={t("Select a chat", "选择会话")} /></section>}
         {chatProfile && profilePage}
       </div>}
-      {(windows || nav === "Contacts") && <Contacts active={nav === "Contacts"} details={openDetails} directory={directory} own={session.user.id}
-        selected={windows ? selectedContact?.id : profile?.id} refresh={refresh} create={create} reopenGroup={reopenHiddenGroup}
+      {(desktop || nav === "Contacts") && <Contacts active={nav === "Contacts"} details={openDetails} directory={directory} own={session.user.id}
+        selected={desktop ? selectedContact?.id : profile?.id} refresh={refresh} create={create} reopenGroup={reopenHiddenGroup}
         openAvatar={openContactCard} addContact={() => setNewContact(true)}
         assistant={assistantContact} openAssistant={() => selectChat(builtinAssistantId)} />}
       {nav === "Files" && <FilesView revision={revision} recalled={recalled} hidden={hidden} transfers={transfers} onChanged={changed} />}
@@ -904,7 +907,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
         <button className="drawer-action danger" disabled={leaving} onClick={() => void signOut()}><LogOut size={19} />{t("Sign out", "退出登录")}</button>
       </section>}
       {nav === "Settings" && <SettingsView {...{ session, privateQuiet, setPrivateQuiet, closeAction, setCloseAction, language, setLanguage }}
-        back={ios ? () => navigate("Me") : undefined} openAssistants={openAssistants}
+        back={mobile ? () => navigate("Me") : undefined} openAssistants={openAssistants}
         readReceipts={directory.read_receipts} setReadReceipts={async enabled => {
           await api.setReadReceipts(enabled);
           await refreshInFlight.current;
@@ -929,7 +932,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
           setAssistantFailure("");
         }} />} />}
       {!chatProfile && profilePage}
-      {windows && directoryContact && <ProfileView key={directoryContact.id} active={desktopContacts}
+      {desktop && directoryContact && <ProfileView key={directoryContact.id} active={desktopContacts}
         cache={profiles} directoryVersion={profileVersion(directoryContact.id)}
         user={directoryContact} session={session} relationVersion="contact" reconnecting={connection === "Reconnecting"}
         close={() => closeContactDetails(directoryContact.id)} refresh={refresh} edited={profileEdited}
@@ -937,11 +940,11 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
       {desktopContacts && selectedAssistant && <AssistantContact id={builtinAssistantId}
         name={builtinAssistantName(assistantRemark)} remark={assistantRemark} save={setAssistantRemark}
         close={() => closeContactDetails(builtinAssistantId)} message={() => selectChat(builtinAssistantId)} />}
-      {desktopContacts && windows && !directoryContact && !selectedAssistant && <section className="chat-blank contact-detail-empty">
+      {desktopContacts && desktop && !directoryContact && !selectedAssistant && <section className="chat-blank contact-detail-empty">
         {(assistantAvailable || directory.contacts.length > 0 || directory.pending_contacts.length > 0)
           && <p>{t("Select a contact", "选择联系人")}</p>}
       </section>}
-      {(splitProfile || (desktopContacts && !windows)) && !profile && <section className="chat-blank">
+      {(splitProfile || (desktopContacts && !desktop)) && !profile && <section className="chat-blank">
         <Blank icon={<UserRound size={28} />} title={nav === "Me" ? t("Personal information", "个人信息") : t("Select a contact", "选择联系人")} />
       </section>}
       </div>
@@ -1047,7 +1050,7 @@ function About({ close }: { close: () => void }) {
   if (terms) return <AiTermsDialog close={() => setTerms(false)} />;
   return <Dialog title={t("About Zibblu", "关于 Zibblu")} close={close}>
     <div className="about-app"><Brand /><div><strong>Zibblu {version}</strong><p className="muted">{t("Chat freely. Share privately.", "畅快聊天，私下分享。")}</p></div></div>
-    {windows && <div className="about-links"><button type="button" className="text-button" onClick={() => setTerms(true)}>{aiTermsLabel()}</button></div>}
+    {fullClient && <div className="about-links"><button type="button" className="text-button" onClick={() => setTerms(true)}>{aiTermsLabel()}</button></div>}
   </Dialog>;
 }
 
@@ -1113,7 +1116,7 @@ function Contacts({ active, directory, own, selected, refresh, create, reopenGro
   }, [active, directory]);
 
   useLayoutEffect(() => {
-    if (windows && active && list.current) list.current.scrollTop = scrollTop.current;
+    if (desktop && active && list.current) list.current.scrollTop = scrollTop.current;
   }, [active]);
 
   async function perform(action: () => Promise<unknown>) {
@@ -1125,16 +1128,16 @@ function Contacts({ active, directory, own, selected, refresh, create, reopenGro
     finally { setBusy(false); }
   }
 
-  const windowsContacts = useMemo(() => active && windows ? orderContacts(assistant ? [...contacts, assistant] : contacts, remarks) : [],
+  const windowsContacts = useMemo(() => active && desktop ? orderContacts(assistant ? [...contacts, assistant] : contacts, remarks) : [],
     [active, contacts, remarks, assistant]);
   if (!active) return null;
   const query = search.trim().toLocaleLowerCase();
   const matches = (name: string) => name.toLocaleLowerCase().includes(query);
-  const filtered = (windows ? windowsContacts : contacts.map(user => ({
+  const filtered = (desktop ? windowsContacts : contacts.map(user => ({
     user, name: displayName(user, remarks), letter: "", showHandle: false,
   })))
     .filter(({ user, name }) => matches(user.handle) || matches(name));
-  if (!windows) filtered.sort((a, b) => a.name.localeCompare(b.name, appLanguage()));
+  if (!desktop) filtered.sort((a, b) => a.name.localeCompare(b.name, appLanguage()));
   const groups = new Map<string, typeof filtered>();
   for (const entry of filtered) {
     const group = groups.get(entry.letter);
@@ -1146,26 +1149,26 @@ function Contacts({ active, directory, own, selected, refresh, create, reopenGro
     .map(chat => ({ chat, name: chatName(chat, own, remarks) }))
     .filter(({ name }) => !query || matches(name));
   return <section className="settings-page contacts-screen">
-    {ios && <header className="workspace-heading"><h1>{tabLabel("Contacts")}</h1></header>}
-    <form className="chat-list-head" role={windows ? "search" : undefined} onSubmit={event => {
+    {mobile && <header className="workspace-heading"><h1>{tabLabel("Contacts")}</h1></header>}
+    <form className="chat-list-head" role={desktop ? "search" : undefined} onSubmit={event => {
       event.preventDefault();
       if (!query || matchingHiddenGroups.length) return;
       if (filtered.length === 1) details(filtered[0].user);
     }}>
       <WorkspaceSearchField label={t("Search contacts", "搜索联系人")} otherIconSize={17}
         value={search} onChange={event => {
-          if (windows) {
+          if (desktop) {
             scrollTop.current = 0;
             if (list.current) list.current.scrollTop = 0;
           }
           setSearch(event.currentTarget.value);
         }} />
       <button type="button" className="icon-button new-conversation" title={t("Add contact", "添加联系人")}
-        aria-label={t("Add contact", "添加联系人")} aria-haspopup={windows ? "dialog" : undefined}
-        onClick={addContact}><UserRoundPlus size={windows ? 20 : 21} /></button>
+        aria-label={t("Add contact", "添加联系人")} aria-haspopup={desktop ? "dialog" : undefined}
+        onClick={addContact}><UserRoundPlus size={desktop ? 20 : 21} /></button>
     </form>
     <div className="contacts-list" ref={list}
-      onScroll={windows ? event => { scrollTop.current = event.currentTarget.scrollTop; } : undefined}>
+      onScroll={desktop ? event => { scrollTop.current = event.currentTarget.scrollTop; } : undefined}>
     {failure && <p className="inline-error" role="alert">{failure}</p>}
     {matchingHiddenGroups.length > 0 && <section>
       <h2 className="section-title">{t("Hidden group chats", "已隐藏的群聊")}</h2>
@@ -1175,7 +1178,7 @@ function Contacts({ active, directory, own, selected, refresh, create, reopenGro
             onClick={() => void perform(() => reopenGroup(chat.id))}>
             <Avatar name={name} group />
             <span><strong>{name}</strong></span>
-            {ios && <ChevronRight size={20} aria-hidden />}
+            {mobile && <ChevronRight size={20} aria-hidden />}
           </button>
         </div>)}
       </div>
@@ -1212,23 +1215,23 @@ function Contacts({ active, directory, own, selected, refresh, create, reopenGro
             : <PersonAvatar user={user} />;
           const message = builtin ? openAssistant : () => void perform(() => create({ kind: "direct", contact_id: user.id }));
           return <div className="contact-row" key={user.id}>
-            {windows && <button className="contact-avatar icon-button" type="button" aria-haspopup={builtin ? undefined : "dialog"}
+            {desktop && <button className="contact-avatar icon-button" type="button" aria-haspopup={builtin ? undefined : "dialog"}
               onClick={() => builtin ? details(user) : openAvatar(user)}
               aria-label={t("View profile", "查看资料") + " " + name}>{avatar}</button>}
             <button className="person-link contact-name" aria-current={selected === user.id || undefined}
-              data-contact-id={windows ? user.id : undefined} onClick={() => details(user)}
+              data-contact-id={desktop ? user.id : undefined} onClick={() => details(user)}
               {...menu([
                 { label: t("View profile", "查看资料"), icon: <UserRound size={17} />, action: () => details(user) },
                 { label: t("Message", "发消息"), icon: <MessageSquare size={17} />, action: message },
               ])}>
-              {!windows && avatar}
+              {!desktop && avatar}
               {showHandle ? <span className="contact-identity"><strong>{name}</strong><small>{builtin ? "" : "@"}{user.handle}</small></span> : <strong>{name}</strong>}
-              {ios && <ChevronRight size={20} aria-hidden />}
+              {mobile && <ChevronRight size={20} aria-hidden />}
             </button>
           </div>;
         })}
       </div>)}
-    </div> : matchingHiddenGroups.length === 0 ? <p className="list-empty muted" role={windows ? "status" : undefined}>{windows ? emptyText
+    </div> : matchingHiddenGroups.length === 0 ? <p className="list-empty muted" role={desktop ? "status" : undefined}>{desktop ? emptyText
       : query ? t("No matching contacts.", "没有匹配的联系人。") : t("No contacts yet.", "暂无联系人。")}</p> : null}
     </div>
   </section>;
@@ -1302,7 +1305,7 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
   const { remarks } = useContext(People);
   const sections = [
     { id: "account", label: t("Account and devices", "账号与设备"), Icon: CircleUserRound },
-    ...(windows ? [{ id: "general" as const, label: t("General", "通用"), Icon: Settings }] : []),
+    ...(fullClient ? [{ id: "general" as const, label: t("General", "通用"), Icon: Settings }] : []),
     { id: "chat", label: t("Chat", "聊天"), Icon: MessageCircle },
     { id: "privacy", label: t("Privacy", "隐私"), Icon: Shield },
     { id: "storage", label: t("Storage", "存储空间"), Icon: HardDrive },
@@ -1310,7 +1313,7 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
   ] as const;
   type Section = typeof sections[number]["id"];
   type Operation = "preferences" | "devices" | "retire";
-  const compact = () => ios || (windows && window.matchMedia("(max-width: 740px)").matches);
+  const compact = () => mobile || (desktop && window.matchMedia("(max-width: 740px)").matches);
   const [section, setSection] = useState<Section>(openAssistants ? "assistants" : "account");
   const [detailOpen, setDetailOpen] = useState(() => openAssistants || !compact());
   const [pending, setPending] = useState<Operation>();
@@ -1347,7 +1350,7 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
       setDetailOpen(false);
     } else back?.();
   }
-  useIosBack(back ? goBack : undefined, 5);
+  useMobileBack(back ? goBack : undefined, 5);
   const sectionLabel = sections.find(item => item.id === section)?.label;
   const settingTitle = t("Settings", "设置");
   const manageDevices = () => run("devices", async () => setDeviceList(await api.devices()));
@@ -1357,7 +1360,7 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
   </div>;
   return <section className={"settings-page settings-screen" + (detailOpen ? " settings-detail-open" : "")}>
     <header className="workspace-heading settings-heading">
-      {(windows || back) && <button className="icon-button settings-back" aria-label={actions.back} onClick={goBack}
+      {(desktop || back) && <button className="icon-button settings-back" aria-label={actions.back} onClick={goBack}
         aria-disabled={!!pending}><ChevronLeft size={24} /></button>}
       <h1 ref={heading} tabIndex={-1}>
         <span className="settings-root-title">{settingTitle}</span>
@@ -1407,12 +1410,12 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
             </Selector>
           </label>
         </section>
-        <section className="settings-group">
+        {windows && <section className="settings-group">
           <h2>{t("Window behavior", "窗口行为")}</h2>
           <div className="settings-row" aria-disabled={!!pending}>
             <CloseActionChoices action={closeAction} choose={action => void run("preferences", () => setCloseAction(action))} />
           </div>
-        </section>
+        </section>}
       </>}
       {section === "chat" && <section className="settings-group">
           <h2>{sectionLabel}</h2>

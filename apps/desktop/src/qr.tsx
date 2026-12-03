@@ -6,10 +6,11 @@ import { api, errorMessage } from "./api";
 import type { GroupPreview, PrivateCode, Session, User } from "./api";
 import { Avatar, Dialog, People, PersonAvatar, dateTimeLabel, displayName, messageTimeLabel } from "./common";
 import { ios } from "./ios";
+import { mobile } from "./platform";
 import { t } from "./locale";
 
 export type SharedCode = {
-  kind: "contact" | "group" | "private";
+  kind: "contact" | "group" | "private" | "login";
   value: string;
   name: string;
   expiresAt?: number;
@@ -50,7 +51,8 @@ export function QrContent({ code, server }: { code: SharedCode; server: string }
 type ScanResult =
   | { kind: "contact"; user: User }
   | { kind: "group"; group: GroupPreview; code: string }
-  | { kind: "private"; code: PrivateCode };
+  | { kind: "private"; code: PrivateCode }
+  | { kind: "login"; id: string; key: string };
 
 export function ScanQr({ session, close, contactFound, groupJoined, privateJoined }: {
   session: Session; close: () => void; contactFound: (user: User) => void;
@@ -76,7 +78,13 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
       const value = url.searchParams.get("v");
       if (url.protocol !== "zibblu:" || !value) throw new Error("This is not a Zibblu QR code.");
       if (url.searchParams.get("server") !== session.server) throw new Error("This code belongs to a different Zibblu server.");
-      if (url.hostname === "contact") {
+      if (url.hostname === "login" && mobile) {
+        const [id, key, extra] = value.split(".");
+        if (extra !== undefined || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) || !/^[0-9a-f]{64}$/i.test(key)) {
+          throw new Error(t("This sign-in code is invalid.", "此登录二维码无效。"));
+        }
+        if (mounted.current) setResult({ kind: "login", id, key });
+      } else if (url.hostname === "contact") {
         const user = await api.findUser(value);
         if (user.id === session.user.id) throw new Error("This is your own contact code.");
         if (mounted.current) setResult({ kind: "contact", user });
@@ -174,6 +182,9 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
       } else if (result.kind === "group") {
         const id = await api.groupJoin(result.code);
         if (mounted.current) groupJoined(id);
+      } else if (result.kind === "login") {
+        await api.approveQrSignIn(session.server, result.id, result.key);
+        if (mounted.current) close();
       } else {
         const id = await api.scanPrivate(result.code);
         if (mounted.current) privateJoined(id);
@@ -191,8 +202,9 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
         {result.kind === "group" && <><Avatar name={result.group.title} group large />
           <strong>{result.group.title}</strong><p>{result.group.member_count}{t("members · New messages only", "位成员 · 仅接收新消息")}</p></>}
         {result.kind === "private" && <p>{t("Join this temporary private chat over the local network.", "通过局域网加入此临时私密聊天。")}</p>}
+        {result.kind === "login" && <p>{t(`Allow the computer to sign in as ${session.user.handle}?`, `允许这台电脑以 ${session.user.handle} 的身份登录？`)}</p>}
         <button className="button primary" disabled={busy} onClick={() => void confirm()}>
-          {result.kind === "contact" ? t("View profile", "查看资料") : t("Join chat", "加入聊天")}
+          {result.kind === "login" ? t("Approve sign-in", "确认登录") : result.kind === "contact" ? t("View profile", "查看资料") : t("Join chat", "加入聊天")}
         </button>
       </> : <div className="qr-actions">
         <button className="button subtle" disabled={busy} onClick={() => void startCamera()}>

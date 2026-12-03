@@ -226,7 +226,7 @@ impl Client {
             sqlx::query("ALTER TABLE ai_local_prompts ADD COLUMN reply_deleted INTEGER NOT NULL DEFAULT 0")
                 .execute(&mut *tx).await?;
         }
-        #[cfg(windows)]
+        #[cfg(full_client)]
         initialize_ai_search(&mut tx).await?;
         let saved: Option<String> =
             sqlx::query_scalar("SELECT device_id FROM sync_checkpoint WHERE id = 1")
@@ -500,7 +500,7 @@ impl Client {
         let revision = self.history_revision.load(Ordering::Relaxed);
         Ok(SyncUpdate {
             directory: self.directory().await?,
-            #[cfg(windows)]
+            #[cfg(full_client)]
             assistant_chat: self.zibblu_assistant_chat().await?,
             recalled,
             deleted: sqlx::query_scalar("SELECT seq FROM local_deleted_messages
@@ -520,7 +520,7 @@ impl Client {
         Ok(json.map(|value| serde_json::from_str(&value)).transpose()?.unwrap_or_default())
     }
 
-    #[cfg(windows)]
+    #[cfg(full_client)]
     async fn zibblu_assistant_chat(&self) -> Result<crate::Conversation> {
         let id = super::ZIBBLU_ASSISTANT;
         let (activity_at, preview) = self.latest_ai_activity(id).await?
@@ -572,7 +572,7 @@ impl Client {
                  FROM timeline WHERE conversation_id = ? AND seq NOT IN (SELECT seq FROM hidden_messages)
                  ORDER BY json_extract(payload, '$.created_at') DESC, seq DESC LIMIT 1",
             ).bind(&id).fetch_optional(&self.db).await?;
-            #[cfg(windows)]
+            #[cfg(full_client)]
             let ordinary_time = latest.as_ref().map(|(_, _, time, _)| *time);
             chat.preview_attachment_kind = None;
             if let Some((seq, preview, time, kind)) = latest {
@@ -588,7 +588,7 @@ impl Client {
                 chat.preview_seq = None;
                 chat.preview = None;
             }
-            #[cfg(windows)]
+            #[cfg(full_client)]
             if let Some((time, preview)) = self.latest_ai_activity(chat.id).await?
                 && ordinary_time.is_none_or(|ordinary| time >= ordinary)
             {
@@ -623,7 +623,7 @@ impl Client {
     }
 }
 
-#[cfg(windows)]
+#[cfg(full_client)]
 async fn initialize_ai_search(db: &mut SqliteConnection) -> Result<()> {
     let created: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'ai_search_fts' AND type = 'table')",

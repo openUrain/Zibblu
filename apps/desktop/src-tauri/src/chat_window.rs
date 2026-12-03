@@ -41,7 +41,7 @@ pub(crate) struct ChatWindowSession {
 }
 
 fn conversation_title(directory: &Directory, own_id: Uuid, conversation: Uuid) -> Option<String> {
-    if cfg!(windows) && conversation == zibblu_core::ZIBBLU_ASSISTANT {
+    if cfg!(full_client) && conversation == zibblu_core::ZIBBLU_ASSISTANT {
         return Some("Zibblu Assistant".into());
     }
     let chat = directory
@@ -79,7 +79,7 @@ pub(crate) async fn open_chat_window(
     state: &Desktop,
     conversation: Uuid,
 ) -> crate::commands::Result<()> {
-    #[cfg(windows)]
+    #[cfg(desktop)]
     {
         let client = state.client().await?;
         let directory = client.directory().await?;
@@ -99,8 +99,9 @@ pub(crate) async fn open_chat_window(
             return Ok(());
         }
         let webview_dir = state.webview_directory();
+        #[cfg(windows)]
         let window_class = chat_window_classname(&webview_dir);
-        let window = tauri::WebviewWindowBuilder::new(
+        let builder = tauri::WebviewWindowBuilder::new(
             app,
             label,
             tauri::WebviewUrl::App("index.html".into()),
@@ -108,15 +109,16 @@ pub(crate) async fn open_chat_window(
         .title(title)
         .on_navigation(crate::local_navigation)
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-        .data_directory(webview_dir)
-        .window_classname(window_class)
+        .data_directory(webview_dir);
+        #[cfg(windows)]
+        let builder = builder.window_classname(window_class)
         .transparent(true)
         .effects(tauri::utils::config::WindowEffectsConfig {
             effects: vec![tauri::utils::WindowEffect::Acrylic],
             ..Default::default()
         })
-        .decorations(false)
-        .inner_size(780.0, 680.0)
+        .decorations(false);
+        let window = builder.inner_size(780.0, 680.0)
         .min_inner_size(480.0, 500.0)
         .visible(false)
         .build()
@@ -132,10 +134,10 @@ pub(crate) async fn open_chat_window(
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(not(desktop))]
     {
         let _ = (app, state, conversation);
-        Err(anyhow::anyhow!("Standalone chat windows are available on Windows").into())
+        Err(anyhow::anyhow!("Open this conversation in the main window").into())
     }
 }
 

@@ -37,7 +37,7 @@ impl Drop for SavedSession {
 const FILE: &str = "saved-session.bin";
 #[cfg(windows)]
 const SCOPE: &[u8] = b"Zibblu saved sign-in v1";
-#[cfg(any(windows, target_os = "ios"))]
+#[cfg(any(full_client, target_os = "ios"))]
 const MAX_BYTES: usize = 256 * 1024;
 
 #[cfg(windows)]
@@ -99,15 +99,39 @@ pub(crate) fn clear(_: &Path) -> Result<()> {
     zibblu_core::keychain::delete_secret(ACCOUNT)
 }
 
-#[cfg(not(any(windows, target_os = "ios")))]
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn account(data: &Path) -> String {
+    zibblu_core::platform_secrets::account_at(data, "saved-sign-in")
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn load(data: &Path) -> Result<Option<SavedSession>> {
+    zibblu_core::platform_secrets::read_secret(&account(data), MAX_BYTES)?
+        .map(|bytes| serde_json::from_slice(&bytes).map_err(Into::into))
+        .transpose()
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn save(data: &Path, session: &SavedSession) -> Result<()> {
+    let bytes = zeroize::Zeroizing::new(serde_json::to_vec(session)?);
+    anyhow::ensure!(bytes.len() <= MAX_BYTES, "Saved sign-in is too large");
+    zibblu_core::platform_secrets::store_secret(&account(data), &bytes)
+}
+
+#[cfg(any(target_os = "linux", target_os = "android"))]
+pub(crate) fn clear(data: &Path) -> Result<()> {
+    zibblu_core::platform_secrets::delete_secret(&account(data))
+}
+
+#[cfg(not(any(full_client, target_os = "ios")))]
 pub(crate) fn load(_: &Path) -> Result<Option<SavedSession>> {
     Ok(None)
 }
-#[cfg(not(any(windows, target_os = "ios")))]
+#[cfg(not(any(full_client, target_os = "ios")))]
 pub(crate) fn save(_: &Path, _: &SavedSession) -> Result<()> {
     Ok(())
 }
-#[cfg(not(any(windows, target_os = "ios")))]
+#[cfg(not(any(full_client, target_os = "ios")))]
 pub(crate) fn clear(_: &Path) -> Result<()> {
     Ok(())
 }

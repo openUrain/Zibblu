@@ -5,7 +5,7 @@ use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use std::{path::Path, process::Command, sync::Arc, time::Duration};
 use uuid::Uuid;
 use zibblu_core::{
-    AiProvider, AiScope, CHUNK_SIZE, Client, ContactNotes, ConversationRequest, Credentials,
+    AiProvider, AiScope, CHUNK_SIZE, Client, ClientPlatform, ContactNotes, ConversationRequest, Credentials,
     DeviceLogin, Direction, FileFilter, MAX_PROFILE_IMAGE_BYTES, MessageReceipt, ProfileImage,
     ProfileRelation, PublishAiReply, ReadUpdate, ReceiptStatus, SendMessage, Session, SyncAck,
     SyncEvent, SyncPage, Transfer, TransferStatus,
@@ -13,6 +13,8 @@ use zibblu_core::{
 
 #[path = "m1/local_first.rs"]
 mod local_first;
+#[path = "m1/platform_sign_in.rs"]
+mod platform_sign_in;
 
 #[test]
 fn non_loopback_bind_requires_container_opt_in() -> Result<()> {
@@ -199,13 +201,7 @@ async fn normal_chat_and_files() -> Result<()> {
         "Protect an existing destination"
     );
     let transfer_profile = tempfile::tempdir()?;
-    let reader = sign_in(
-        transfer_profile.path(),
-        &server,
-        &bob_handle,
-        &password,
-        false,
-    )
+    let reader = sign_in_on_linux(transfer_profile.path(), &server, &bob_handle, &password)
     .await?;
     reader.sync().await?;
     let shared = reader.attachment(id).await?;
@@ -228,13 +224,7 @@ async fn normal_chat_and_files() -> Result<()> {
     assert!(bob.attachment(id).await.is_ok());
     reader.logout().await?;
     drop(reader);
-    let reader = sign_in(
-        transfer_profile.path(),
-        &server,
-        &bob_handle,
-        &password,
-        false,
-    )
+    let reader = sign_in_on_linux(transfer_profile.path(), &server, &bob_handle, &password)
     .await?;
     assert!(
         reader
@@ -276,6 +266,7 @@ async fn normal_chat_and_files() -> Result<()> {
                 password: password.clone(),
             },
             device_key: device_key(),
+            platform: None,
         })
         .send()
         .await?
@@ -355,6 +346,7 @@ async fn normal_chat_and_files() -> Result<()> {
                 password: password.clone(),
             },
             device_key: device_key(),
+            platform: Some(ClientPlatform::Android),
         })
         .send()
         .await?
@@ -435,6 +427,7 @@ async fn normal_chat_and_files() -> Result<()> {
                 password,
             },
             device_key: device_key(),
+            platform: Some(ClientPlatform::Linux),
         })
         .send()
         .await?
@@ -911,6 +904,7 @@ async fn desktop_experience_permissions_and_sync() -> Result<()> {
                 password: password.clone(),
             },
             device_key: device_key(),
+            platform: Some(ClientPlatform::Android),
         })
         .send()
         .await?
@@ -1035,8 +1029,7 @@ async fn desktop_experience_permissions_and_sync() -> Result<()> {
     assert!(bob.read_update(chat, query(sent)).await?.is_empty());
     assert_eq!(alice.read_update(chat, query(sent)).await?, [sent]);
     let other_device = tempfile::tempdir()?;
-    let bob_on_second_client =
-        sign_in(other_device.path(), &server, &bob_handle, &password, false).await?;
+    let bob_on_second_client = sign_in_on_linux(other_device.path(), &server, &bob_handle, &password).await?;
     let second_sync = bob_on_second_client.sync().await?;
     assert_eq!(second_sync.conversations[0].unread, 0);
     assert!(second_sync.read_receipts);
@@ -1126,6 +1119,11 @@ async fn sign_in(
         register,
     )
     .await
+}
+
+async fn sign_in_on_linux(root: &Path, server: &str, handle: &str, password: &str) -> Result<Arc<Client>> {
+    Client::login_on(root, server, Credentials { handle: handle.into(), password: password.into() },
+        false, ClientPlatform::Linux).await
 }
 
 #[tokio::test(flavor = "multi_thread")]

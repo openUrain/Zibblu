@@ -1,0 +1,10 @@
+{
+  "bundle": {
+    "targets": ["deb"],
+    "licenseFile": "../../../LICENSE",
+    "resources": null,
+    "linux": {
+      "deb": { "depends": ["ffmpeg", "libsecret-tools", "gstreamer1.0-libav", "gstreamer1.0-plugins-good"] }
+    }
+  }
+}

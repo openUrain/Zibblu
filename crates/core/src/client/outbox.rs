@@ -230,7 +230,7 @@ impl Client {
                  ORDER BY id LIMIT 16",
             )
             .bind(unix_millis())
-            .bind(cfg!(windows))
+            .bind(cfg!(full_client))
             .fetch_all(&self.db)
             .await?
         };
@@ -302,7 +302,7 @@ impl Client {
                 Err(error) => {
                     let blocked = matches!(&error, OnlineError::Rejected { status, .. }
                         if status.is_client_error() && !matches!(*status, StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT));
-                    let windows_text = cfg!(windows) && matches!(&work, Work::Text(_));
+                    let windows_text = cfg!(full_client) && matches!(&work, Work::Text(_));
                     let max_exponent = match &error {
                         OnlineError::Network(cause) if !cause.is_timeout() => 1,
                         OnlineError::Network(_) if windows_text => 2,

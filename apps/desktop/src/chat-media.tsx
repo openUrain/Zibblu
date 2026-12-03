@@ -1,3 +1,4 @@
+import { desktop } from "./platform";
 import { ChevronLeft, ChevronRight, Image, LoaderCircle, Play, RotateCcw, Video } from "lucide-react";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, fileExpired } from "./api";
@@ -113,7 +114,7 @@ export function ChatAttachment({ message, transfer, onChanged, open, expired, up
   const fitImage = workspace !== undefined && mediaKind(file) === "image";
   const [uploadSize, setUploadSize] = useState<ImageSize>();
   const [uploadCover, setUploadCover] = useState<{ id: string; url: string }>();
-  const stagingVideo = !!upload && canPreview(file) && mediaKind(file) === "video" && navigator.userAgent.includes("Windows");
+  const stagingVideo = !!upload && canPreview(file) && mediaKind(file) === "video" && desktop;
   const readUploadCover = useCallback(() => api.uploadVideoCover(file.id), [file.id]);
   const { url: cachedUploadCover } = useWorkspaceImage(
     stagingVideo && workspace ? `upload-cover/${message.conversation_id}/${file.id}` : undefined,
