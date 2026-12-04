@@ -7,6 +7,7 @@ mod media_store;
 mod outbox;
 mod preview_cache;
 mod profile_cache;
+mod recovery;
 mod staging;
 mod storage_stats;
 mod transfer;

@@ -209,6 +209,13 @@ pub fn run() {
             commands::app_language,
             commands::set_app_language,
             commands::login,
+            commands::recovery_email,
+            commands::send_binding_code,
+            commands::verify_recovery_email,
+            commands::unbind_recovery_email,
+            commands::send_reset_code,
+            commands::verify_reset_code,
+            commands::reset_password,
             commands::restore_session,
             #[cfg(desktop)]
             qr_sign_in::qr_sign_in_start,

@@ -95,6 +95,14 @@ pub async fn sweep(db: &PgPool) -> anyhow::Result<()> {
              ORDER BY s.expires_at LIMIT 100
          );
          DELETE FROM qr_sign_ins WHERE expires_at <= clock_timestamp();
+         DELETE FROM account_recovery_limits WHERE key IN (
+             SELECT key FROM account_recovery_limits WHERE expires_at <= clock_timestamp()
+             ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED
+         );
+         DELETE FROM account_recovery_codes WHERE (account_id, purpose) IN (
+             SELECT account_id, purpose FROM account_recovery_codes WHERE expires_at <= clock_timestamp()
+             ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED
+         );
          WITH closing AS (
              SELECT e.device_id, e.event_seq, v.recall_seq IS NOT NULL OR v.seq IS NULL AS revoked
              FROM m1_device_events e JOIN m1_devices d ON d.id = e.device_id

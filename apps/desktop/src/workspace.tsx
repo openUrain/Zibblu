@@ -14,6 +14,7 @@ import { AssistantSettings, builtinAssistantName, useBuiltinRemark } from "./ai"
 import { AiTermsDialog, aiTermsLabel } from "./ai-terms";
 import { BuiltinAssistant } from "./builtin-assistant";
 import { StorageSettings } from "./storage-settings";
+import { RecoveryEmailSettings } from "./account-recovery";
 import { api, errorMessage, isExpired } from "./api";
 import type { AddDraftsResult, CloseAction, Conversation, ConversationRequest, Device, Directory, Draft, DropOffer, Profile, Session, SyncUpdate, Transfer, User } from "./api";
 import { mediaKind } from "./attachment-media";
@@ -1468,6 +1469,7 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
         <dl className="settings-row settings-server">
           <dt>{t("Server address", "服务器地址")}</dt><dd>{session.server}</dd>
         </dl>
+        <RecoveryEmailSettings />
         <button className="drawer-action settings-row" type="button" aria-haspopup="dialog" aria-disabled={!!pending}
           onClick={() => void manageDevices()}>
           <span>{t("Devices", "设备管理")}</span><ChevronRight size={16} />

@@ -661,6 +661,46 @@ pub(crate) async fn login(
     Ok(state.finish_sign_in(app, &mut session, client).await)
 }
 
+#[tauri::command]
+pub(crate) async fn recovery_email(state: State<'_, Desktop>) -> Result<Option<String>> {
+    let client = state.client().await?;
+    let email = client.recovery_email().await?;
+    if !state.is_current(&client).await {
+        return Err(anyhow!("The session has ended").into());
+    }
+    Ok(email)
+}
+
+#[tauri::command]
+pub(crate) async fn send_binding_code(state: State<'_, Desktop>, email: String, password: String) -> Result<()> {
+    Ok(state.client().await?.send_binding_code(email, password).await?)
+}
+
+#[tauri::command]
+pub(crate) async fn verify_recovery_email(state: State<'_, Desktop>, email: String, code: String) -> Result<String> {
+    Ok(state.client().await?.verify_recovery_email(email, code).await?)
+}
+
+#[tauri::command]
+pub(crate) async fn unbind_recovery_email(state: State<'_, Desktop>, password: String) -> Result<()> {
+    Ok(state.client().await?.unbind_recovery_email(password).await?)
+}
+
+#[tauri::command]
+pub(crate) async fn send_reset_code(server: String, identifier: String) -> Result<()> {
+    Ok(Client::send_reset_code(&server, identifier).await?)
+}
+
+#[tauri::command]
+pub(crate) async fn verify_reset_code(server: String, identifier: String, code: String) -> Result<Uuid> {
+    Ok(Client::verify_reset_code(&server, identifier, code).await?)
+}
+
+#[tauri::command]
+pub(crate) async fn reset_password(server: String, grant: Uuid, password: String) -> Result<()> {
+    Ok(Client::reset_password(&server, grant, password).await?)
+}
+
 pub(crate) const fn client_platform() -> ClientPlatform {
     if cfg!(target_os = "android") { ClientPlatform::Android }
     else if cfg!(target_os = "ios") { ClientPlatform::Ios }

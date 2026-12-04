@@ -940,6 +940,8 @@ legend { padding: 0 5px; color: var(--muted); }
 .settings-identity small { display: block; margin-top: 4px; font-size: 12px; }
 .settings-server { flex-wrap: wrap; }
 .settings-server dd { min-width: 0; margin: 0; color: var(--muted); }
+.recovery-email-row > span, .recovery-dialog p { min-width: 0; overflow-wrap: anywhere; }
+.recovery-email-row small { display: block; }
 .settings-language select { width: auto; }
 .settings-group .close-action-options { min-width: 0; max-width: 100%; }
 .settings-group .close-action-options legend { font-size: 14px; color: var(--ink); font-weight: 400; }
@@ -1253,7 +1255,7 @@ body.windows :is(button, a[href], summary, .choice, .zibblu-selector, .close-act
 .conversation-entry:has(.conversation-avatar) .chat-row > .avatar { visibility: hidden; }
 .formal-dialog { height: min(480px, calc(100dvh - 32px)); }
 .formal-dialog.close-action-dialog { height: fit-content; }
-.formal-dialog.add-friend { height: min(320px, calc(100dvh - 32px)); }
+.formal-dialog:is(.add-friend, .recovery-dialog) { height: min(320px, calc(100dvh - 32px)); }
 .formal-dialog.media-viewer { height: min(720px, calc(100dvh - 32px)); }
 .formal-dialog .dialog-head { touch-action: none; cursor: move; user-select: none; }
 .windows .profile-popup {

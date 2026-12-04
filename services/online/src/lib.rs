@@ -8,6 +8,7 @@ mod lan_credentials;
 pub mod media;
 mod profiles;
 mod qr_sign_in;
+mod recovery;
 pub mod retention;
 mod sync;
 
@@ -33,15 +34,24 @@ struct App {
     password_work: Arc<Semaphore>,
     lan_authority: Arc<lan_credentials::Authority>,
     retention: retention::Retention,
+    recovery: Option<recovery::Recovery>,
 }
 
 pub async fn router(db: PgPool) -> anyhow::Result<Router> {
-    router_with_retention(db, retention::Retention::default()).await
+    build_router(db, retention::Retention::default(), None).await
 }
 
 pub async fn router_with_retention(
     db: PgPool,
     retention: retention::Retention,
+) -> anyhow::Result<Router> {
+    build_router(db, retention, recovery::Recovery::from_env()?).await
+}
+
+async fn build_router(
+    db: PgPool,
+    retention: retention::Retention,
+    recovery: Option<recovery::Recovery>,
 ) -> anyhow::Result<Router> {
     sqlx::migrate!().run(&db).await?;
     let lan_authority = Arc::new(lan_credentials::Authority::load(&db).await?);
@@ -51,6 +61,12 @@ pub async fn router_with_retention(
         .route("/v1/sync", get(upgrade_required))
         .route("/v2/register", post(accounts::register))
         .route("/v2/login", post(accounts::login))
+        .route("/v1/account/recovery-email", get(recovery::email).delete(recovery::unbind))
+        .route("/v1/account/recovery-email/code", post(recovery::send_binding_code))
+        .route("/v1/account/recovery-email/verify", post(recovery::bind))
+        .route("/v1/password-reset/code", post(recovery::send_reset_code))
+        .route("/v1/password-reset/verify", post(recovery::verify_reset_code))
+        .route("/v1/password-reset", post(recovery::reset_password))
         .route("/v2/qr-login", post(qr_sign_in::start))
         .route("/v2/qr-login/{id}/approve", post(qr_sign_in::approve))
         .route("/v2/qr-login/{id}/status", post(qr_sign_in::status))
@@ -135,6 +151,7 @@ pub async fn router_with_retention(
             password_work: Arc::new(Semaphore::new(4)),
             lan_authority,
             retention,
+            recovery,
         }))
 }
 

@@ -6,6 +6,7 @@ import { createRoot } from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage, isExpired } from "./api";
+import { PasswordResetDialog } from "./account-recovery";
 import type { CloseAction, Preferences, SavedAccount, Session } from "./api";
 import { Avatar, Brand } from "./common";
 import { DesktopMenus } from "./context-menu";
@@ -82,6 +83,7 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
   const [failure, setFailure] = useState(notice);
   const [busy, setBusy] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
+  const [resetOpen, setResetOpen] = useState(false);
   const autoRestored = useRef(false);
   const account = useSaved ? saved : undefined;
   const official = server.trim().replace(/\/$/, "") === officialServer;
@@ -245,12 +247,27 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
           setUseSaved(true);
         }}>{t("Back to saved account", "返回已保存的账号")}</button></div>}
       </div>}
+      {!register && <div className="signin-switch">
+        <button className="text-button" type="button" disabled={busy} onClick={() => setResetOpen(true)}>
+          {t("Forgot password?", "忘记密码？")}
+        </button>
+      </div>}
       {desktop && !register && <div className="signin-switch">
         <button className="button subtle" type="button" disabled={busy} onClick={() => setQrOpen(true)}>
           <QrCode size={18} />{t("Sign in with your phone", "扫码登录")}
         </button>
       </div>}
       {qrOpen && <QrSignIn server={server} close={() => setQrOpen(false)} signedIn={signedIn} />}
+      {resetOpen && <PasswordResetDialog server={account?.server ?? server} initialIdentifier={account?.user.handle ?? handle}
+        close={identifier => {
+          setResetOpen(false);
+          if (identifier === undefined) return;
+          const username = identifier.includes("@") ? "" : identifier;
+          setUseSaved(false);
+          setHandle(username);
+          resetPassword();
+          requestAnimationFrame(() => (username ? passwordInput : usernameInput).current?.focus());
+        }} />}
     </section>
   </main>;
 }
