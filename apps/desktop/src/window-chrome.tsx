@@ -1,9 +1,9 @@
 import { Minus, Square, Copy, X } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { errorMessage } from "./api";
 import type { CloseAction } from "./api";
-import { Dialog } from "./common";
+import { Dialog, SegmentedControl } from "./common";
 
 export const windows = navigator.userAgent.includes("Windows");
 const appWindow = getCurrentWindow();
@@ -38,12 +38,19 @@ export function WindowControls() {
 export function CloseActionChoices({ action, choose, disabled }: {
   action?: CloseAction; choose: (action: CloseAction) => void; disabled?: boolean;
 }) {
-  const group = useId();
-  return <fieldset className="close-action-options" disabled={disabled}>
-    <legend>When closing the window</legend>
-    <label><input type="radio" name={group} checked={action === "exit"} onChange={() => choose("exit")} /> Exit Zibblu</label>
-    <label><input type="radio" name={group} checked={action === "tray"} onChange={() => choose("tray")} /> Minimize to the system tray</label>
-  </fieldset>;
+  return <div className="close-action-options">
+    <span className="setting-label">When closing the window</span>
+    <SegmentedControl
+      label="When closing the window"
+      value={action}
+      disabled={disabled}
+      onChange={choose}
+      options={[
+        { value: "exit", label: "Exit Zibblu" },
+        { value: "tray", label: "Minimize to tray" },
+      ]}
+    />
+  </div>;
 }
 
 export function WindowClosePrompt({ save }: { save: (action: CloseAction) => Promise<void> }) {

@@ -1,13 +1,15 @@
-import { Archive, ArrowDown, ArrowUp, Check, Download, File, FolderOpen, Pause, Play, RotateCcw, Search, Trash2 } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, Check, Download, File, FolderOpen, MoreHorizontal, Pause, Play, RotateCcw, Search, Trash2, UserRound } from "lucide-react";
 import { useCallback, useContext, useState } from "react";
 import { api, errorMessage, fileExpired } from "./api";
 import type { Attachment, FileFilter, Message, Transfer, User } from "./api";
 import { mediaKind, readAttachmentPage } from "./attachment-media";
-import { Blank, Choice, People, PersonAvatar, bytes, dateTimeLabel, displayName, usePage } from "./common";
+import { Blank, People, PersonAvatar, SegmentedControl, bytes, dateTimeLabel, displayName, usePage } from "./common";
+import { useMenu } from "./context-menu";
+import type { MenuItem } from "./context-menu";
 
 export function FileIcon({ file }: { file: Attachment }) {
   const Icon = file.kind === "folder" ? FolderOpen : file.name.toLowerCase().endsWith(".zip") ? Archive : File;
-  return <span className={"file-icon" + (file.kind === "folder" ? " folder-icon" : "")}><Icon size={21} /></span>;
+  return <span className={"file-icon" + (file.kind === "folder" ? " folder-icon" : "")}><Icon size={19} /></span>;
 }
 
 export function SharedFile({ message, transfer, onChanged, inChat = false, previewStatus, expired = fileExpired(message) }: {
@@ -15,27 +17,61 @@ export function SharedFile({ message, transfer, onChanged, inChat = false, previ
 }) {
   const file = message.attachment!;
   const { remarks, open } = useContext(People);
+  const openMenu = useMenu();
+  const { save, saving } = useAttachmentSave(onChanged);
   const extension = file.name.includes(".") ? file.name.split(".").at(-1)!.toUpperCase() : "";
   const type = file.kind === "folder" ? "Folder ZIP" : mediaKind(file) === "image" ? "Image"
     : mediaKind(file) === "video" ? "Video" : extension.length > 8 || !extension ? "File" : extension;
-  return <article className={"shared-file" + (inChat ? " chat-file-card" : "")} aria-label={file.name}>
+  const isExpired = expired || transfer?.status === "expired";
+
+  function rowActions(): MenuItem[] {
+    const items: MenuItem[] = [];
+    if (!isExpired && (!transfer || transfer.status === "complete")) {
+      items.push({ label: transfer ? "Save again…" : "Save to device…", icon: <Download size={15} />, disabled: saving, action: () => void save(file.id) });
+    }
+    if (transfer && transfer.status !== "complete") {
+      if (transfer.status === "running" || transfer.status === "queued") {
+        items.push({ label: "Pause transfer", icon: <Pause size={15} />, action: () => void api.transferAction("pause", transfer).then(onChanged).catch(() => {}) });
+      } else if (!isExpired) {
+        items.push({ label: transfer.status === "failed" ? "Retry transfer" : "Resume transfer", icon: <Play size={15} />, action: () => void api.transferAction("resume", transfer).then(onChanged).catch(() => {}) });
+      }
+      items.push({ label: "Discard transfer", icon: <Trash2 size={15} />, action: () => void api.transferAction("discard", transfer).then(onChanged).catch(() => {}) });
+    }
+    if (!inChat) {
+      items.push({ label: "View sender profile", icon: <UserRound size={15} />, action: () => open?.(message.sender) });
+    }
+    return items;
+  }
+
+  return <article className={"shared-file" + (inChat ? " chat-file-card" : " file-row")} aria-label={file.name}
+    onContextMenu={!inChat ? event => {
+      const items = rowActions();
+      if (!items.length) return;
+      event.preventDefault();
+      openMenu(event.currentTarget, items, event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : undefined);
+    } : undefined}>
     <div className="file-main">
-      {!inChat && <button className="person-link file-sharer" onClick={() => open?.(message.sender)}
-        title={`View ${displayName(message.sender, remarks)}'s profile`}>
-        <PersonAvatar user={message.sender} /><span>{displayName(message.sender, remarks)}</span>
-      </button>}
       <FileIcon file={file} />
       <div className="file-info">
         <strong title={file.name}>{file.name}</strong>
-        <small>{type} · {bytes(file.size)}{!inChat && ` · ${dateTimeLabel(message.created_at)}`}</small>
+        <small>
+          {type} · {bytes(file.size)}
+          {!inChat && <> · <button type="button" className="inline-person-link" onClick={() => open?.(message.sender)}>
+            {displayName(message.sender, remarks)}
+          </button> · {dateTimeLabel(message.created_at)}</>}
+        </small>
       </div>
     </div>
-    {expired || transfer?.status === "expired"
-      ? <small className="file-preview-status" role="status">This file expired. Ask the sender to share it again.</small>
-      : <>
+    {isExpired
+      ? <small className="file-preview-status" role="status">File expired. Ask the sender to share it again.</small>
+      : <div className="file-row-controls">
         {previewStatus && <small className="file-preview-status" role="status">{previewStatus}</small>}
         <AttachmentDownload file={file} transfer={transfer} onChanged={onChanged} />
-      </>}
+        {!inChat && <button type="button" className="icon-button compact-btn file-row-more" aria-label={"More actions for " + file.name}
+          aria-haspopup="menu" onClick={event => openMenu(event.currentTarget, rowActions())}>
+          <MoreHorizontal size={16} />
+        </button>}
+      </div>}
   </article>;
 }
 
@@ -61,9 +97,9 @@ export function AttachmentDownload({ file, transfer, onChanged, hideSave = false
   const { save, saving, failure } = useAttachmentSave(onChanged);
   return <div className="attachment-download">
     {(!transfer || transfer.status === "complete") && (!hideSave || transfer) && <div className="file-download-actions">
-      {transfer && <span className="verified"><Check size={14} /> Download verified</span>}
+      {transfer && <span className="verified"><Check size={13} /> Verified</span>}
       {!hideSave && <button className="button subtle small" onClick={() => void save(file.id)} disabled={saving} aria-label={`Save ${file.name}`}>
-        <Download size={15} /> {saving ? "Choosing…" : transfer ? "Save again" : "Save"}
+        <Download size={14} /> {saving ? "Choosing…" : transfer ? "Save again" : "Save"}
       </button>}
     </div>}
     {transfer && transfer.status !== "complete" &&
@@ -84,7 +120,7 @@ function TransferProgress({ transfer, onChanged, chooseNew, choosing }: {
   const complete = transfer.status === "complete";
   const total = transfer.attachment.size;
   const percentage = total > 0 ? Math.floor(transfer.received * 100 / total) : complete ? 100 : 0;
-  const status = complete ? (transfer.direction === "upload" ? "Shared and verified" : "Download verified")
+  const status = complete ? (transfer.direction === "upload" ? "Shared & verified" : "Verified")
     : expired ? "Expired" : failed ? "Failed" : running
       ? percentage === 100 ? "Verifying…" : transfer.direction === "upload" ? "Uploading" : "Downloading"
       : queued ? "Queued" : "Paused";
@@ -99,21 +135,21 @@ function TransferProgress({ transfer, onChanged, chooseNew, choosing }: {
 
   return <div className="transfer-progress">
     <div className="transfer-status"><span className={complete ? "verified" : failed || expired ? "danger" : ""}>
-      {complete && <Check size={14} />}{status}
-    </span>{!complete && <span>{bytes(transfer.received)} of {bytes(total)} · {percentage}%</span>}</div>
+      {complete && <Check size={13} />}{status}
+    </span>{!complete && <span>{bytes(transfer.received)} / {bytes(total)} · {percentage}%</span>}</div>
     {!complete && <>
       <progress max={100} value={percentage} aria-label={status + " " + transfer.attachment.name} />
       {(failure || transfer.error) && <p className="inline-error" role="alert">{failure || transfer.error}</p>}
       <div className="transfer-buttons">
         {running || queued
-          ? <button className="button subtle small" onClick={() => void action("pause")} disabled={busy}><Pause size={14} /> Pause</button>
+          ? <button className="button subtle small" onClick={() => void action("pause")} disabled={busy}><Pause size={13} /> Pause</button>
           : <>
             {!expired && <button className="button subtle small" onClick={() => void action("resume")} disabled={busy}>
-              {failed ? <RotateCcw size={14} /> : <Play size={14} />}{failed ? "Retry" : "Resume"}
+              {failed ? <RotateCcw size={13} /> : <Play size={13} />}{failed ? "Retry" : "Resume"}
             </button>}
             {chooseNew && !expired && <button className="button subtle small" disabled={busy || choosing} onClick={chooseNew}>Save as…</button>}
-            <button className="icon-button danger" aria-label={"Discard transfer for " + transfer.attachment.name}
-              title="Discard partial transfer" onClick={() => void action("discard")} disabled={busy}><Trash2 size={15} /></button>
+            <button className="icon-button compact-btn danger" aria-label={"Discard transfer for " + transfer.attachment.name}
+              title="Discard partial transfer" onClick={() => void action("discard")} disabled={busy}><Trash2 size={14} /></button>
           </>}
       </div>
     </>}
@@ -124,13 +160,17 @@ export function TransferList({ transfers, onChanged, inChat = false }: {
   transfers: Transfer[]; onChanged: () => void; inChat?: boolean;
 }) {
   const { remarks } = useContext(People);
-  return <div className="transfer-list">{transfers.map(transfer =>
-    <div className="shared-file" key={transfer.direction + transfer.attachment.id}>
-      <div className="file-main">{!inChat && transfer.sharer && <span className="file-sharer">
-        <PersonAvatar user={transfer.sharer} /><span>{displayName(transfer.sharer, remarks)}</span></span>}<FileIcon file={transfer.attachment} />
+  return <div className={"transfer-list" + (inChat ? "" : " flat-list surface")}>{transfers.map(transfer =>
+    <div className={"shared-file" + (inChat ? "" : " file-row")} key={transfer.direction + transfer.attachment.id}>
+      <div className="file-main">
+        {!inChat && transfer.sharer && <span className="file-sharer">
+          <PersonAvatar user={transfer.sharer} />
+        </span>}
+        <FileIcon file={transfer.attachment} />
         <div className="file-info"><strong title={transfer.attachment.name}>{transfer.attachment.name}</strong>
-          <small>{transfer.direction === "upload" && transfer.status !== "complete" ? "Not yet shared"
-            : transfer.direction === "upload" ? "Upload" : "Download"} · {bytes(transfer.attachment.size)}</small>
+          <small>{transfer.direction === "upload" && transfer.status !== "complete" ? "Uploading"
+            : transfer.direction === "upload" ? "Upload" : "Download"} · {bytes(transfer.attachment.size)}
+            {!inChat && transfer.sharer && ` · ${displayName(transfer.sharer, remarks)}`}</small>
         </div>
       </div>
       <TransferProgress transfer={transfer} onChanged={onChanged} />
@@ -149,41 +189,44 @@ export function FilesView({ conversation, people, transfers, revision, recalled,
   const [name, setName] = useState("");
   const jobs = transfers.filter(transfer => !conversation || transfer.conversation_id === conversation);
   const pending = jobs.filter(transfer => transfer.status !== "complete").length;
+
   return <div className={"files-view" + (conversation ? " chat-files" : "")}>
-    {!conversation && <header className="workspace-heading"><h1>Files</h1></header>}
-    {!conversation && <fieldset className="tabs">
-      <legend className="sr-only">Files view</legend>
-      <Choice type="radio" name="files-view" checked={tab === "shared"} onChange={() => setTab("shared")}>Shared files</Choice>
-      <Choice type="radio" name="files-view" checked={tab === "transfers"} onChange={() => setTab("transfers")}>
-        Transfers{pending > 0 && <span className="tab-count">{pending}</span>}
-      </Choice>
-    </fieldset>}
+    {!conversation && <header className="files-header">
+      <h1>Files</h1>
+      <SegmentedControl
+        label="Files view"
+        value={tab}
+        onChange={setTab}
+        options={[
+          { value: "shared", label: "Shared files" },
+          { value: "transfers", label: "Transfers", badge: pending > 0 ? <span className="inline-badge">{pending}</span> : undefined },
+        ]}
+      />
+    </header>}
     {tab === "shared" ? <>
-      <div className="filters">
-        <label className="file-search">File name<span className="search"><Search size={16} />
-          <input type="search" value={name} onChange={event => setName(event.target.value)} placeholder="Search file names" />
-        </span></label>
-        {!conversation && <label>Shared by<select value={person} onChange={event => setPerson(event.target.value)}>
+      <div className="filters-bar">
+        <label className="search file-search"><Search size={15} />
+          <input type="search" aria-label="Filter by file name" value={name} onChange={event => setName(event.target.value)} placeholder="Filter file names" />
+        </label>
+        {!conversation && <select aria-label="Filter by sender" value={person} onChange={event => setPerson(event.target.value)}>
           <option value="">Everyone</option>
           {people.map(user => <option key={user.id} value={user.id}>{displayName(user, remarks)}</option>)}
-        </select></label>}
-        <label>Type<select value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
+        </select>}
+        <select aria-label="Filter by attachment type" value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
           <option value="">All types</option><option value="file">Files</option><option value="folder">Folders</option>
-        </select></label>
-        <div className="sort-filter"><span>Time</span>
-          <button className="button subtle file-sort" type="button" onClick={() => setOldestFirst(value => !value)}
-            aria-label={`Sort by time, ${oldestFirst ? "oldest" : "newest"} first`}
-            title={oldestFirst ? "Show newest first" : "Show oldest first"}>
-            {oldestFirst ? <ArrowUp size={16} /> : <ArrowDown size={16} />}{oldestFirst ? "Oldest first" : "Newest first"}
-          </button>
-        </div>
+        </select>
+        <button className="button subtle file-sort" type="button" onClick={() => setOldestFirst(value => !value)}
+          aria-label={`Sort by time, ${oldestFirst ? "oldest" : "newest"} first`}
+          title={oldestFirst ? "Show newest first" : "Show oldest first"}>
+          {oldestFirst ? <ArrowUp size={15} /> : <ArrowDown size={15} />}{oldestFirst ? "Oldest" : "Newest"}
+        </button>
       </div>
       <SharedHistory key={JSON.stringify([conversation, person, kind, oldestFirst, name])} {...{
         conversation, person, kind, oldestFirst, name, revision, recalled, hidden, jobs, onChanged,
       }} />
     </> : jobs.length
       ? <TransferList transfers={jobs} onChanged={onChanged} />
-      : <Blank icon={<Download size={26} />} title="No transfers"><p>Uploads and downloads will appear here.</p></Blank>}
+      : <Blank icon={<Download size={26} />} title="No active transfers" />}
   </div>;
 }
 
@@ -200,12 +243,10 @@ function SharedHistory({ conversation, person, kind, oldestFirst, name, revision
   const downloads = new Map(jobs.filter(job => job.direction === "download").map(job => [job.attachment.id, job]));
   if (failure) return <p className="inline-error" role="alert">{failure}</p>;
   if (!page) return <p className="muted loading" role="status">Loading shared files…</p>;
-  if (page.items.length === 0) return <Blank icon={<FolderOpen size={27} />} title="No shared files found">
-    <p>{person || kind || name ? "Try changing the filters." : "Files and folders shared in chats will appear here."}</p>
-  </Blank>;
-  return <div className="shared-list">
+  if (page.items.length === 0) return <Blank icon={<FolderOpen size={26} />} title={person || kind || name ? "No matching files" : "No shared files yet"} />;
+  return <div className="shared-list flat-list surface">
     {page.items.map(message => <SharedFile key={message.seq} message={message}
       transfer={downloads.get(message.attachment!.id)} onChanged={onChanged} />)}
-    {page.has_more && <button className="button subtle more" disabled={loading} onClick={() => void older()}>Load more files</button>}
+    {page.has_more && <div className="flat-list-more"><button className="button subtle small" disabled={loading} onClick={() => void older()}>Load more</button></div>}
   </div>;
 }

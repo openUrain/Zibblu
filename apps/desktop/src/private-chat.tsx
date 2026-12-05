@@ -1,4 +1,4 @@
-import { ArrowDown, ArrowLeft, Ghost, QrCode, Send, UserPlus } from "lucide-react";
+import { ArrowDown, ArrowLeft, Ghost, QrCode, Send, ShieldCheck, UserPlus, Wifi, WifiOff } from "lucide-react";
 import { Fragment, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { api, errorMessage } from "./api";
@@ -285,8 +285,11 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
       <Ghost className="private-ghost" size={22} aria-hidden="true" />
       <div className="chat-heading">
         <h2>{room ? privateTitle(room, own.id, remarks) : "Private chat"}</h2>
-        <span role="status">{connected ? "Verified private connection" : failed ? "Connection failed" : terminal ? "Session ended" : "LAN only"}
-          {room?.open && !terminal ? " · QR access" : ""}</span>
+        <span className={"private-badge" + (connected ? " verified" : failed ? " danger" : "")} role="status">
+          {connected ? <ShieldCheck size={13} aria-hidden="true" /> : failed ? <WifiOff size={13} aria-hidden="true" /> : <Wifi size={13} aria-hidden="true" />}
+          {connected ? "Verified LAN · No server" : failed ? "LAN connection failed" : terminal ? "Session ended" : "LAN only · Connecting"}
+          {room?.open && !terminal ? " · QR" : ""}
+        </span>
       </div>
       {!terminal && room?.open && room.hosted && <button className="icon-button" title="Share private QR code"
         aria-label="Share private QR code" onClick={() => void act(() => showCode(id))}><QrCode size={20} /></button>}
@@ -332,9 +335,8 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
         {(failure || oversized) && <p className="inline-error" role="alert">
           {oversized ? "Private messages can be up to 2 KiB." : failure}
         </p>}
-        <div className={"composer-box" + (draft.length > 0 ? " has-text" : "")}>
-          <label className="composer-label" htmlFor={inputId}>Write a private message</label>
-          <textarea id={inputId} aria-label="Private message" rows={2} autoComplete="off"
+        <div className="composer-box">
+          <textarea id={inputId} aria-label="Private message" placeholder="Write a private message…" rows={2} autoComplete="off"
             spellCheck={false} value={draft} onChange={event => { const value = event.target.value; setDraft(() => value); }}
             onKeyDown={event => {
               if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -343,8 +345,9 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
               }
             }} />
           <div className="composer-bar private-composer-bar">
+            <span className="private-composer-note">Memory only · Cleared on end</span>
             <button className="button primary send-button" type="submit" aria-label="Send private message"
-              disabled={busy || !draft.trim() || oversized}>{busy ? "Sending…" : "Send"} <Send size={16} /></button>
+              disabled={busy || !draft.trim() || oversized}>{busy ? "Sending…" : "Send"} <Send size={15} /></button>
           </div>
         </div>
       </form>

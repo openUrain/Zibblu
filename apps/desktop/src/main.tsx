@@ -140,25 +140,25 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
   }
 
   return <main className="signin">
-    <section className="signin-brand">
-      <div className="wordmark"><Brand /><span>Zibblu</span></div>
-      <div className="signin-message">
-        <h1>Keep the conversation going.</h1>
-        <p>Messages, group chats, and files in one place.</p>
+    <section className="signin-card surface">
+      <div className="signin-head">
+        <Brand />
+        <div>
+          <h1>{account ? "Welcome back" : register ? "Create account" : "Sign in to Zibblu"}</h1>
+          <span className="muted">Chat freely. Share privately.</span>
+        </div>
       </div>
-      <div className="signin-connection"><Globe2 size={17} /> Normal online chat</div>
-    </section>
-    <section className="signin-form">
+
       {account ? <div className="signin-saved">
-        <h2>Continue to Zibblu</h2>
-        <button className="button signin-account" type="button" ref={savedButton} disabled={busy}
+        <button className="signin-account" type="button" ref={savedButton} disabled={busy}
           aria-label={`Continue as ${account.user.handle}`} aria-describedby="saved-account-server"
           onClick={() => void restore()}>
           <Avatar name={account.user.handle} large src={avatarUrl} />
-          <span><strong>{account.user.handle}</strong>
+          <span className="signin-account-info">
+            <strong>{account.user.handle}</strong>
             <small id="saved-account-server">{official ? "Zibblu Online" : account.server}</small>
           </span>
-          <ArrowRight size={19} aria-hidden />
+          <ArrowRight size={18} aria-hidden />
         </button>
         {busy && <p className="muted" role="status">Connecting…</p>}
         {failure && <p className="inline-error" role="alert">{failure}</p>}
@@ -168,73 +168,74 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
           setHandle("");
           resetPassword();
         }}>Use another account</button>
-      </div> : <div>
-        <h2>{register ? "Create an account" : "Sign in to Zibblu"}</h2>
-        <p className="muted">{register ? "Choose a username friends can use to find you." : "Use your Zibblu username and password."}</p>
-        <form onSubmit={submit}>
+      </div> : <>
+        <form className="signin-fields" onSubmit={submit}>
           <div className="signin-server">
-            <Globe2 size={18} aria-hidden="true" />
+            <Globe2 size={16} aria-hidden="true" />
             <div>
               <strong>{official ? "Zibblu Online" : "Custom server"}</strong>
-              <span className="muted">{official ? "Official server" : server.trim() || "Enter a server address"}</span>
+              {!official && <span className="muted">{server.trim() || "Enter a server address"}</span>}
             </div>
             <button className="text-button" type="button" disabled={busy} aria-expanded={advanced}
-              aria-controls="signin-advanced" onClick={() => setAdvanced(!advanced)}>Advanced</button>
+              aria-controls="signin-advanced" onClick={() => setAdvanced(!advanced)}>
+              {advanced ? "Done" : "Server"}
+            </button>
           </div>
           <div id="signin-advanced" hidden={!advanced}>
-            {advanced && <>
-              <fieldset className="floating-field" disabled={busy}><legend><label htmlFor="server">Server address</label></legend>
-                <input id="server" type="url" value={server} onChange={event => chooseServer(event.target.value)} required />
-              </fieldset>
+            {advanced && <div className="signin-advanced-box">
+              <label className="field-label" htmlFor="server">Server URL
+                <input id="server" type="url" value={server} disabled={busy}
+                  onChange={event => chooseServer(event.target.value)} required />
+              </label>
               {!official && <div className="signin-server-help">
-                <p className="muted">Accounts and chat history belong to the selected server.</p>
+                <span className="muted">Accounts and history belong to this server.</span>
                 <button className="text-button" type="button" disabled={busy} onClick={() => {
                   chooseServer(officialServer);
                   setAdvanced(false);
                 }}>Use Zibblu Online</button>
               </div>}
-            </>}
+            </div>}
           </div>
-          <fieldset className="floating-field"><legend><label htmlFor="username">Username</label></legend>
+          <label className="field-label" htmlFor="username">Username
             <input id="username" ref={usernameInput} value={handle} onChange={event => setHandle(event.target.value)} required
-              autoComplete="username" maxLength={32} />
-          </fieldset>
-          <fieldset className="floating-field"><legend><label htmlFor="password">Password</label></legend>
+              autoComplete="username" maxLength={32} placeholder="Enter username" />
+          </label>
+          <label className="field-label" htmlFor="password">Password
             <div className="password-field">
               <input id="password" ref={passwordInput} data-password type={passwordVisible ? "text" : "password"} value={password}
-                onChange={event => setPassword(event.target.value)} required
+                onChange={event => setPassword(event.target.value)} required placeholder={register ? "At least 12 characters" : "Enter password"}
                 autoComplete={register ? "new-password" : "current-password"} minLength={register ? 12 : undefined}
                 maxLength={256} />
               <button className="icon-button" type="button" aria-label={`${passwordVisible ? "Hide" : "Show"} ${register ? "passwords" : "password"}`}
                 aria-controls={register ? "password confirm-password" : "password"} onClick={() => setPasswordVisible(!passwordVisible)}>
-                {passwordVisible ? <EyeOff size={18} /> : <Eye size={18} />}
+                {passwordVisible ? <EyeOff size={17} /> : <Eye size={17} />}
               </button>
             </div>
-          </fieldset>
-          {register && <fieldset className="floating-field"><legend><label htmlFor="confirm-password">Confirm password</label></legend>
+          </label>
+          {register && <label className="field-label" htmlFor="confirm-password">Confirm password
             <input id="confirm-password" ref={confirmationInput} data-password type={passwordVisible ? "text" : "password"} value={confirmation}
-              onChange={event => setConfirmation(event.target.value)}
+              onChange={event => setConfirmation(event.target.value)} placeholder="Repeat password"
               required autoComplete="new-password" maxLength={256} aria-invalid={showMismatch || undefined}
               aria-describedby={showMismatch ? "password-mismatch" : undefined} />
-          </fieldset>}
+          </label>}
           {showMismatch && <p id="password-mismatch" className="inline-error" role="alert">Passwords don’t match.</p>}
           {failure && <div className="inline-error" role="alert">{failure}</div>}
           <button className="button primary signin-submit" disabled={busy} type="submit">
-            {busy ? "Connecting…" : register ? "Create account" : "Sign in"} <ArrowRight size={17} />
+            {busy ? "Connecting…" : register ? "Create account" : "Sign in"} <ArrowRight size={16} />
           </button>
         </form>
-        <div className="signin-switch">{register ? "Already have an account?" : "New to Zibblu?"}{" "}
+        <div className="signin-footer">
           <button className="text-button" onClick={() => { setRegister(!register); resetPassword(); }} disabled={busy}>
-            {register ? "Sign in" : "Create an account"}
+            {register ? "Sign in instead" : "Create an account"}
           </button>
+          {saved && <button className="text-button" disabled={busy} onClick={() => {
+            chooseServer(saved.server);
+            setRegister(false);
+            setAdvanced(false);
+            setUseSaved(true);
+          }}>Saved account</button>}
         </div>
-        {saved && <div className="signin-switch"><button className="text-button" disabled={busy} onClick={() => {
-          chooseServer(saved.server);
-          setRegister(false);
-          setAdvanced(false);
-          setUseSaved(true);
-        }}>Back to saved account</button></div>}
-      </div>}
+      </>}
     </section>
   </main>;
 }

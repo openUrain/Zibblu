@@ -1,28 +1,30 @@
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import {
-  ArrowRight, CircleUserRound, FolderOpen, Info, LogOut, Menu, MessageCircle, MessageSquare,
-  Radar, ScanLine, Search, Settings, UserRoundMinus, UsersRound, X,
+  ArrowRight, FolderOpen, Info, LogOut, Menu, MessageCircle, MessageSquare,
+  Radar, ScanLine, Settings, UsersRound, X,
 } from "lucide-react";
-import { useCallback, useContext, useEffect, useRef, useState } from "react";
-import type { FormEvent, ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { ai } from "./ai-api";
 import type { AiReply, Assistant } from "./ai-api";
 import { AssistantSettings } from "./ai";
 import { api, errorMessage, isExpired } from "./api";
-import type { CloseAction, Conversation, ConversationRequest, Device, Directory, Draft, DropOffer, Session, ShareSource, SyncUpdate, Transfer, User } from "./api";
-import { Blank, Brand, Choice, Dialog, People, PersonAvatar, chatName, dateTimeLabel, displayName } from "./common";
+import type { CloseAction, Conversation, ConversationRequest, Directory, Draft, DropOffer, Session, ShareSource, SyncUpdate, Transfer, User } from "./api";
+import { Blank, Brand, Dialog, People, chatName, displayName } from "./common";
 import { ChatList, ChatView } from "./chat";
+import { ContactsView, NewChatDialog } from "./contacts";
 import { FilesView } from "./files";
 import { NearbyDevices, PrivateChatView, PrivateInvitationOverlay, PrivateTargets, usePrivateRooms } from "./private-chat";
 import { ScanQr, ShareQr } from "./qr";
 import type { SharedCode } from "./qr";
 import { ProfileView } from "./profile";
+import { SettingsView } from "./settings";
 import { useMenu, useMenuAnchor } from "./context-menu";
-import { CloseActionChoices, WindowControls, windows } from "./window-chrome";
+import { WindowControls, windows } from "./window-chrome";
 
 const pages = [
-  { name: "Chats", Icon: MessageSquare }, { name: "Contacts", Icon: UsersRound },
+  { name: "Chats", Icon: MessageSquare },
+  { name: "Contacts", Icon: UsersRound },
   { name: "Files", Icon: FolderOpen },
 ] as const;
 type Navigation = typeof pages[number]["name"] | "Settings";
@@ -179,6 +181,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
 
   const active = directory.conversations.find(chat => chat.id === selected);
   const activeId = nav === "Chats" && !privateOpen ? active?.id : undefined;
+
   useEffect(() => {
     const connected = privateRooms.filter(room => room.phase === "connected");
     const opened = connected.find(room => !joined.current.has(room.id) && room.conversation === selected);
@@ -189,6 +192,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
       setMobileChat(true);
     }
   }, [nav, privateId, privateRooms, selected]);
+
   useEffect(() => {
     const drop = listen<DropOffer>("attachment-drop", event => {
       if (privateOpen) return;
@@ -328,40 +332,42 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
       <button className="rail-brand icon-button" aria-label="Your profile" aria-haspopup="dialog" title="Your profile"
         onClick={() => setProfile(session.user)}><Brand /></button>
       <div className="rail-links">{pages.map(({ name, Icon }) =>
-        <button key={name} aria-label={name}
+        <button key={name} aria-label={name} title={name}
           aria-describedby={attention[name] ? `rail-status-${name}` : undefined}
           aria-current={nav === name ? "page" : undefined} onClick={() => navigate(name)}>
-          <span className="rail-icon">{nav === name ? <ActiveRailIcon name={name} /> : <Icon size={22} strokeWidth={1.9} />}
+          <span className="rail-icon">{nav === name ? <ActiveRailIcon name={name} /> : <Icon size={21} strokeWidth={1.85} />}
             {attention[name] && <span className="rail-dot" aria-hidden="true" />}
-          </span><span>{name}</span>
+          </span>
         </button>)}</div>
       <div className="sr-only" aria-live="polite" aria-atomic="true">
         {pages.map(({ name }) => <span key={name} id={`rail-status-${name}`}>{attention[name] && `${attention[name]}. `}</span>)}
       </div>
-      <button className="rail-menu icon-button" ref={railMenu} title="Menu" aria-label="Menu" aria-haspopup="menu"
+      <button className={"rail-menu icon-button" + (nav === "Settings" ? " active" : "")} ref={railMenu} title="Menu" aria-label="Menu" aria-haspopup="menu"
         aria-expanded={menuAnchor !== undefined && menuAnchor === railMenu.current}
         onClick={event => openMenu(event.currentTarget, [
-          { label: "Settings", icon: <Settings size={17} />, action: () => navigate("Settings") },
-          { label: "About Zibblu", icon: <Info size={17} />, action: () => setAbout(true) },
-          { label: "Feedback (unavailable)", icon: <MessageSquare size={17} />, action: () => {}, disabled: true },
-          { label: "Sign out", icon: <LogOut size={17} />, action: () => void signOut(), disabled: leaving },
-        ])}><Menu size={23} /></button>
+          { label: "Settings", icon: <Settings size={16} />, action: () => navigate("Settings") },
+          { label: "About Zibblu", icon: <Info size={16} />, action: () => setAbout(true) },
+          { label: "Feedback (unavailable)", icon: <MessageSquare size={16} />, action: () => {}, disabled: true },
+          { label: "Sign out", icon: <LogOut size={16} />, action: () => void signOut(), disabled: leaving },
+        ])}><Menu size={21} /></button>
     </nav>
     <div className="shell-main">
       <header className={"topbar" + (windows ? " windows-topbar" : "")}>
-        <div className="app-name window-drag" data-tauri-drag-region={windows ? "" : undefined}>Zibblu</div>
-        <div className="chat-actions">
-        <button className="icon-button" aria-label="Nearby devices" title="Nearby devices"
-          onClick={() => setNearby(true)}><Radar size={20} /></button>
-        <button className="icon-button" aria-label="Scan QR code" title="Scan QR code"
-          onClick={() => setScanning(true)}><ScanLine size={20} /></button>
-        <div className={"connection " + (connected ? "connected" : "disconnected")} role="status">
-          <span className="connection-dot" />{connection}
-        </div></div>
+        <div className="window-drag topbar-drag" data-tauri-drag-region={windows ? "" : undefined}>
+          {!connected ? <div className="connection disconnected" role="status">
+            <span className="connection-dot" />{connection}
+          </div> : <span className="connection-indicator" role="status" aria-label="Connected" title="Connected" />}
+        </div>
+        <div className="topbar-actions">
+          <button className="icon-button topbar-btn" aria-label="Nearby devices" title="Nearby LAN devices"
+            onClick={() => setNearby(true)}><Radar size={18} /></button>
+          <button className="icon-button topbar-btn" aria-label="Scan QR code" title="Scan QR code"
+            onClick={() => setScanning(true)}><ScanLine size={18} /></button>
+        </div>
         {windows && <WindowControls />}
       </header>
       {failure && <div className="workspace-error" role="alert">{failure}
-        <button className="icon-button" aria-label="Dismiss error" onClick={() => setFailure("")}><X size={17} /></button>
+        <button className="icon-button" aria-label="Dismiss error" onClick={() => setFailure("")}><X size={16} /></button>
       </div>}
       {syncProblem && <div className="workspace-error" role="alert">{syncProblem}</div>}
       {nav === "Chats" && <div className={"chat-layout" + (mobileChat && (active || privateOpen) ? " mobile-chat-open" : "")}>
@@ -384,12 +390,13 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
               answered: reply => setAiReplies(current => [...current, reply]),
               dismiss: id => setAiReplies(current => current.filter(reply => reply.id !== id)),
             }} />
-          : <section className="chat-blank"><Blank icon={<MessageCircle size={31} />} title="Your conversations">
-            <p>Open a chat to read messages or start a new one.</p>
-            <button className="button primary" onClick={() => setNewChat(true)}>New conversation <ArrowRight size={16} /></button>
+          : <section className="chat-blank"><Blank icon={<MessageCircle size={28} />} title="Select a conversation">
+            <button className="button primary" onClick={() => setNewChat(true)}>New conversation <ArrowRight size={15} /></button>
           </Blank></section>}
       </div>}
-      {nav === "Contacts" && <Contacts own={session.user} directory={directory} selected={profile?.id} refresh={refresh} create={create} />}
+      {nav === "Contacts" && <ContactsView own={session.user} directory={directory} refresh={refresh} create={create}
+        onSaved={() => setProfileNotice(Date.now())}
+        onShareCode={() => setShareCode({ kind: "contact", name: "Your contact QR code", value: session.user.handle })} />}
       {nav === "Files" && <FilesView people={people} revision={revision} recalled={recalled} hidden={hidden} transfers={transfers} onChanged={changed} />}
       {nav === "Settings" && <SettingsView {...{ session, privateQuiet, setPrivateQuiet, closeAction, setCloseAction }}
         readReceipts={directory.read_receipts} setReadReceipts={async enabled => {
@@ -415,11 +422,11 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
       contactFound={user => { setScanning(false); setProfile(user); }}
       groupJoined={id => { setScanning(false); selectChat(id); void refresh(); }}
       privateJoined={id => { setScanning(false); selectPrivate(id); }} />}
-    {newChat && <NewChat contacts={directory.contacts} create={create} close={() => setNewChat(false)} findPeople={() => {
+    {newChat && <NewChatDialog contacts={directory.contacts} create={create} close={() => setNewChat(false)} findPeople={() => {
       setNewChat(false); navigate("Contacts");
     }} />}
-    {!privateOpen && offer && offeredChat && <Dialog title="Share this attachment?" close={() => { if (!sharing) setOffer(undefined); }}>
-      <p className="drop-confirm"><strong>{offer.name}</strong> will be shared in <strong>{chatName(offeredChat, session.user.id, directory.remarks)}</strong>.</p>
+    {!privateOpen && offer && offeredChat && <Dialog title="Share attachment" close={() => { if (!sharing) setOffer(undefined); }}>
+      <p className="drop-confirm"><strong>{offer.name}</strong> → <strong>{chatName(offeredChat, session.user.id, directory.remarks)}</strong></p>
       <div className="dialog-actions">
         <button className="button subtle" onClick={() => setOffer(undefined)} disabled={sharing}>Cancel</button>
         <button className="button primary" disabled={sharing} onClick={async () => {
@@ -450,7 +457,7 @@ function ActiveRailIcon({ name }: { name: typeof pages[number]["name"] }) {
     Contacts: "M10 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2a8 8 0 0 0-8 7h16a8 8 0 0 0-8-7Zm7-9a3.5 3.5 0 0 1 0 7h-1a6 6 0 0 0 0-7h1Zm1 9a7 7 0 0 1 5 7h-3a10 10 0 0 0-3-7h1Z",
     Files: "M2 6a2 2 0 0 1 2-2h5l3 3h7a2 2 0 0 1 2 2v1H7a3 3 0 0 0-3 2l-2 5V6Zm5 6h14a1.5 1.5 0 0 1 1.4 2l-2.2 5a2 2 0 0 1-1.8 1H4l2.4-7a.7.7 0 0 1 .6-1Z",
   };
-  return <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={paths[name]} /></svg>;
+  return <svg width="21" height="21" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={paths[name]} /></svg>;
 }
 
 function About({ close }: { close: () => void }) {
@@ -459,198 +466,4 @@ function About({ close }: { close: () => void }) {
   return <Dialog title="About Zibblu" close={close}>
     <div className="about-app"><Brand /><div><strong>Zibblu {version}</strong><p className="muted">Chat freely. Share privately.</p></div></div>
   </Dialog>;
-}
-
-function Contacts({ own, directory, selected, refresh, create }: {
-  own: User; directory: Directory; selected?: string; refresh: () => Promise<void>; create: (request: ConversationRequest) => Promise<void>;
-}) {
-  const { contacts, pending_contacts } = directory;
-  const { remarks, open } = useContext(People);
-  const [handle, setHandle] = useState("");
-  const [found, setFound] = useState<User>();
-  const [failure, setFailure] = useState("");
-  const [busy, setBusy] = useState(false);
-
-  async function perform(action: () => Promise<unknown>) {
-    if (busy) return;
-    setBusy(true);
-    setFailure("");
-    try { await action(); }
-    catch (error) { setFailure(errorMessage(error)); }
-    finally { setBusy(false); }
-  }
-
-  const pending = pending_contacts.find(request => request.user.id === found?.id);
-  return <section className="settings-page">
-    <header className="workspace-heading"><h1>Contacts</h1><p>Find people by their Zibblu username.</p></header>
-    <div className="surface contact-search">
-      <form onSubmit={event => {
-        event.preventDefault();
-        setFound(undefined);
-        void perform(async () => { setFound(await api.findUser(handle)); });
-      }}>
-        <label className="search"><Search size={17} /><input aria-label="Contact username" value={handle}
-          onChange={event => { setHandle(event.target.value); setFound(undefined); }} placeholder="Enter a username" required disabled={busy} /></label>
-        <button className="button primary" disabled={busy || !handle.trim()} type="submit">Find contact</button>
-      </form>
-      {found && <div className="contact-row search-result">
-        <button className="person-link contact-name" aria-current={selected === found.id || undefined} onClick={() => open?.(found)}>
-          <PersonAvatar user={found} /><strong>{displayName(found, remarks)}</strong>
-        </button>
-        <span className="muted">{found.id === own.id ? "Your account" : contacts.some(user => user.id === found.id)
-          ? "In contacts" : pending ? pending.incoming ? "Incoming request" : "Request sent" : "View profile"}</span>
-      </div>}
-      {failure && <p className="inline-error" role="alert">{failure}</p>}
-    </div>
-    {pending_contacts.length > 0 && <>
-      <h2 className="section-title">Contact requests</h2>
-      <div className="surface contacts">
-        {pending_contacts.map(({ user, incoming, greeting, request_id }) => <div className="contact-row" key={user.id}>
-          <button className="person-link contact-name" aria-current={selected === user.id || undefined} onClick={() => open?.(user)}>
-            <PersonAvatar user={user} /><span><strong>{displayName(user, remarks)}</strong>
-              <small>{incoming ? "Wants to connect" : "Waiting for approval"}</small>
-              {greeting && <span className="contact-greeting">{greeting}</span>}
-            </span>
-          </button>
-          {incoming ? <>
-            <button className="button subtle" disabled={busy} onClick={() => void perform(async () => {
-              await api.respondContact(user.id, false, request_id); await refresh();
-            })}>Decline</button>
-            <button className="button primary" disabled={busy} onClick={() => void perform(async () => {
-              await api.respondContact(user.id, true, request_id); await refresh();
-            })}>Approve</button>
-          </> : <button className="button subtle" disabled={busy} onClick={() => void perform(async () => {
-            await api.removeContact(user.id); await refresh();
-          })}>Cancel request</button>}
-        </div>)}
-      </div>
-    </>}
-    <h2 className="section-title">Your contacts</h2>
-    {contacts.length ? <div className="surface contacts">
-      {contacts.map(user => <div className="contact-row" key={user.id}>
-        <button className="person-link contact-name" aria-current={selected === user.id || undefined} onClick={() => open?.(user)}>
-          <PersonAvatar user={user} /><strong>{displayName(user, remarks)}</strong>
-        </button>
-        <button className="button subtle" disabled={busy}
-          onClick={() => void perform(() => create({ kind: "direct", contact_id: user.id }))}><MessageSquare size={16} /> Message</button>
-        <button className="icon-button" disabled={busy} title="Remove contact" aria-label={"Remove " + displayName(user, remarks)}
-          onClick={() => void perform(async () => { await api.removeContact(user.id); await refresh(); })}><UserRoundMinus size={18} /></button>
-      </div>)}
-    </div> : <Blank icon={<UsersRound size={27} />} title="No contacts yet"><p>Find a username above and send a request.</p></Blank>}
-  </section>;
-}
-
-function NewChat({ contacts, create, close, findPeople }: {
-  contacts: User[]; create: (request: ConversationRequest) => Promise<void>; close: () => void; findPeople: () => void;
-}) {
-  const { remarks } = useContext(People);
-  const [group, setGroup] = useState(false);
-  const [title, setTitle] = useState("");
-  const [members, setMembers] = useState<string[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState("");
-
-  async function start(request: ConversationRequest) {
-    if (busy) return;
-    setBusy(true);
-    setFailure("");
-    try { await create(request); }
-    catch (error) { setFailure(errorMessage(error)); }
-    finally { setBusy(false); }
-  }
-
-  function submit(event: FormEvent) {
-    event.preventDefault();
-    void start({ kind: "group", title, contact_ids: members });
-  }
-
-  return <Dialog title="New conversation" close={() => { if (!busy) close(); }}>
-    {contacts.length === 0 ? <div className="dialog-empty">
-      <p>Add a contact to start a conversation.</p>
-      <button className="button primary" onClick={findPeople}>Find contacts <ArrowRight size={16} /></button>
-    </div> : <>
-      <fieldset className="tabs" disabled={busy}>
-        <legend className="sr-only">Conversation type</legend>
-        <Choice type="radio" name="conversation-type" checked={!group} onChange={() => { setGroup(false); setFailure(""); }}>Direct message</Choice>
-        <Choice type="radio" name="conversation-type" checked={group} onChange={() => { setGroup(true); setFailure(""); }}>Group</Choice>
-      </fieldset>
-      {group ? <form className="group-form" onSubmit={submit}>
-        <label>Group name<input required maxLength={64} value={title} onChange={event => setTitle(event.target.value)} /></label>
-        <fieldset className="dialog-contacts"><legend>Choose 2–15 contacts</legend>{contacts.map(user => {
-          const checked = members.includes(user.id);
-          return <Choice key={user.id} checked={checked} disabled={busy || (!checked && members.length >= 15)}
-            onChange={() => setMembers(current => checked ? current.filter(id => id !== user.id) : [...current, user.id])}>
-            <PersonAvatar user={user} /><span>{displayName(user, remarks)}</span>
-          </Choice>;
-        })}</fieldset>
-        {failure && <p className="inline-error" role="alert">{failure}</p>}
-        <button className="button primary" type="submit" disabled={busy || members.length < 2 || !title.trim()}>Create group</button>
-      </form> : <>
-        <div className="dialog-contacts">{contacts.map(user => <button className="pick-contact" key={user.id} disabled={busy}
-          onClick={() => void start({ kind: "direct", contact_id: user.id })}><PersonAvatar user={user} /> {displayName(user, remarks)}<ArrowRight size={16} /></button>)}</div>
-        {failure && <p className="inline-error" role="alert">{failure}</p>}
-      </>}
-    </>}
-  </Dialog>;
-}
-
-function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, setReadReceipts, closeAction, setCloseAction, assistantSettings }: {
-  session: Session;
-  closeAction?: CloseAction; setCloseAction: (action: CloseAction) => Promise<void>;
-  privateQuiet: boolean; setPrivateQuiet: (quiet: boolean) => Promise<void>;
-  readReceipts: boolean; setReadReceipts: (enabled: boolean) => Promise<void>;
-  assistantSettings: ReactNode;
-}) {
-  const [failure, setFailure] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [deviceList, setDeviceList] = useState<Device[]>();
-  const [retiring, setRetiring] = useState<Device>();
-  async function save(change: () => Promise<void>) {
-    setSaving(true);
-    setFailure("");
-    try { await change(); } catch (error) { setFailure(errorMessage(error)); }
-    finally { setSaving(false); }
-  }
-  return <section className="settings-page">
-    <header className="workspace-heading"><h1>Settings</h1></header>
-    <div className="surface settings-card">
-      <h2><CircleUserRound size={20} /> Account</h2>
-      <p className="muted server-address">{session.server}</p>
-      <button className="button subtle small" type="button" disabled={saving}
-        onClick={() => void save(async () => setDeviceList(await api.devices()))}>Devices</button>
-    </div>
-    <div className="surface settings-card">
-      {windows && <CloseActionChoices action={closeAction} choose={action => void save(() => setCloseAction(action))} disabled={saving} />}
-      <label className="choice setting-switch">
-        <span>Read receipts<small>Both people must enable receipts to share delivery and read status in direct chats.</small></span>
-        <input type="checkbox" role="switch" checked={readReceipts} disabled={saving}
-          onChange={event => { const enabled = event.target.checked; void save(() => setReadReceipts(enabled)); }} />
-        <span className="switch-track" aria-hidden="true" />
-      </label>
-      <label className="choice setting-switch">
-        <span>Pause private invitation pop-ups<small>Pending invitations stay in Private chats.</small></span>
-        <input type="checkbox" role="switch" checked={privateQuiet} disabled={saving}
-          onChange={event => { const quiet = event.target.checked; void save(() => setPrivateQuiet(quiet)); }} />
-        <span className="switch-track" aria-hidden="true" />
-      </label>
-      {failure && <p className="inline-error" role="alert">{failure}</p>}
-    </div>
-    {assistantSettings}
-    {deviceList && <Dialog title="Devices" close={() => { setDeviceList(undefined); setRetiring(undefined); }} closeDisabled={saving}>
-      {deviceList.map(device => <div className="drawer-action" key={device.id}>
-        <span>{device.current ? "This device" : "Device " + device.id.slice(0, 8)} · {dateTimeLabel(device.last_seen_at)}</span>
-        {!device.current && <button className="button subtle small" disabled={saving} onClick={() => setRetiring(device)}>Retire</button>}
-      </div>)}
-      {retiring && <div className="file-download-actions">
-        <p>End sign-in for device {retiring.id.slice(0, 8)}?</p>
-        <button className="button subtle" onClick={() => setRetiring(undefined)} disabled={saving}>Cancel</button>
-        <button className="button danger" disabled={saving} onClick={() => void save(async () => {
-          await api.retireDevice(retiring.id);
-          setDeviceList(current => current?.filter(device => device.id !== retiring.id));
-          setRetiring(undefined);
-        })}>Retire device</button>
-      </div>}
-      {failure && <p className="inline-error" role="alert">{failure}</p>}
-    </Dialog>}
-  </section>;
 }

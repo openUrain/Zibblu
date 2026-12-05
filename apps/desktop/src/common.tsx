@@ -1,5 +1,5 @@
-import { Circle, CircleCheck, UsersRound, X } from "lucide-react";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Check, UsersRound, X } from "lucide-react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef, KeyboardEventHandler, ReactNode } from "react";
 import { api, errorMessage } from "./api";
 import type { Conversation, Directory, Message, Page, User } from "./api";
@@ -52,14 +52,47 @@ export function Blank({ icon, title, children }: { icon: ReactNode; title: strin
   </div>;
 }
 
+export type SegmentOption<T extends string> = {
+  value: T;
+  label: ReactNode;
+  icon?: ReactNode;
+  badge?: ReactNode;
+  disabled?: boolean;
+};
+
+export function SegmentedControl<T extends string>({ label, value, options, onChange, disabled = false, className = "" }: {
+  label: string;
+  value?: T;
+  options: readonly SegmentOption<T>[];
+  onChange: (value: T) => void;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const group = useId();
+  return <fieldset className={`segmented ${className}`.trim()} disabled={disabled}>
+    <legend className="sr-only">{label}</legend>
+    {options.map(option => {
+      const active = value === option.value;
+      return <label key={option.value} className={"segmented-item" + (active ? " active" : "")}>
+        <input type="radio" name={group} checked={active} disabled={disabled || option.disabled}
+          onChange={() => onChange(option.value)} />
+        {option.icon}
+        <span>{option.label}</span>
+        {option.badge}
+      </label>;
+    })}
+  </fieldset>;
+}
+
 export function Choice({ children, className = "", type = "checkbox", ...input }: {
   children: ReactNode; className?: string; type?: "checkbox" | "radio";
 } & Pick<ComponentPropsWithoutRef<"input">, "checked" | "disabled" | "name" | "onChange">) {
-  const Indicator = input.checked ? CircleCheck : Circle;
-  return <label className={`choice ${className}`}>
+  return <label className={`choice ${type === "radio" ? "choice-radio" : "choice-check"} ${className}`.trim()}>
     <input type={type} {...input} />
     {children}
-    <Indicator className="choice-indicator" size={16} aria-hidden="true" />
+    <span className={"choice-box" + (input.checked ? " checked" : "")} aria-hidden="true">
+      {input.checked && (type === "radio" ? <span className="choice-dot" /> : <Check size={12} strokeWidth={2.75} />)}
+    </span>
   </label>;
 }
 

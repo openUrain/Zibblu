@@ -1,5 +1,5 @@
 import {
-  ArrowDown, ArrowLeft, ArrowRight, AtSign, Check, CheckCheck, Copy, Download, FilePlus2, FolderOpen, Ghost, LockKeyhole,
+  ArrowDown, ArrowLeft, ArrowRight, AtSign, Check, CheckCheck, Copy, Download, FolderOpen, FolderPlus, Ghost, LockKeyhole,
   Image, LogOut, MessageCircle, MoreHorizontal, Paperclip, Plus, QrCode, Reply, RotateCcw, Search, Send, Trash2, Undo2, UsersRound, X,
 } from "lucide-react";
 import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
@@ -10,7 +10,7 @@ import { AiRequest, AssistantMenu, ProviderLogo, ShareAiReply } from "./ai";
 import { api, errorMessage, fileExpired } from "./api";
 import type { Conversation, Draft, Message, MessageReceipt, Page, PrivateSummary, ShareSource, Transfer, User } from "./api";
 import { MAX_IMAGE_BYTES } from "./attachment-media";
-import { Avatar, Blank, Choice, Dialog, People, PersonAvatar, chatName, dateTimeLabel, displayName, messageTimeLabel, startsTimeGroup, usePage } from "./common";
+import { Avatar, Blank, Dialog, People, PersonAvatar, SegmentedControl, chatName, dateTimeLabel, displayName, messageTimeLabel, startsTimeGroup, usePage } from "./common";
 import { useMenu } from "./context-menu";
 import { FilesView, TransferList, useAttachmentSave } from "./files";
 import { ChatAttachment, MediaHistory, MediaViewer } from "./chat-media";
@@ -25,15 +25,13 @@ export function ChatList({ chats, own, selected, open, newChat, rooms, activePri
   const query = search.trim().toLocaleLowerCase();
   const filtered = chats.filter(chat => chatName(chat, own.id, remarks).toLocaleLowerCase().includes(query));
   return <aside className="chat-list">
-    <div className="chat-list-head"><div><h1>Chats</h1></div>
-      <div className="chat-actions">
-        <button className="icon-button" aria-label="Start private QR chat" title="Start private QR chat"
-          onClick={createQr}><QrCode size={20} /></button>
-        <button className="square-primary" aria-label="New conversation" title="New conversation" onClick={newChat}><Plus size={22} /></button>
-      </div>
+    <div className="pane-toolbar">
+      <label className="search"><Search size={15} /><input aria-label="Search conversations"
+        placeholder="Search" value={search} onChange={event => setSearch(event.target.value)} /></label>
+      <button className="icon-button compact-btn" aria-label="Start private QR chat" title="Private QR chat"
+        onClick={createQr}><QrCode size={18} /></button>
+      <button className="square-primary" aria-label="New conversation" title="New conversation" onClick={newChat}><Plus size={19} /></button>
     </div>
-    <label className="search"><Search size={17} /><input aria-label="Search conversations"
-      placeholder="Search conversations" value={search} onChange={event => setSearch(event.target.value)} /></label>
     <div className="chat-rows">
       {filtered.map(chat => {
         const name = chatName(chat, own.id, remarks);
@@ -75,9 +73,8 @@ export function ChatView({ chat, own, revision, latestAiSeq, recalled, clockOffs
   refresh: () => Promise<void>; back: () => void; share: (source: ShareSource) => Promise<void>; openPrivate: () => void;
   groupCode: () => void; aiChat: ChatAssistants; hidden: ReadonlySet<number>; hide: (seq: number) => Promise<void>; readReceipts: boolean;
 } & ChatDraft) {
-  const [showFiles, setShowFiles] = useState(false);
   const [drawer, setDrawer] = useState(false);
-  const [search, setSearch] = useState<"text" | "media">();
+  const [search, setSearch] = useState<"text" | "media" | "files">();
   const [media, setMedia] = useState<Message>();
   const [leave, setLeave] = useState(false);
   const [leaving, setLeaving] = useState(false);
@@ -99,26 +96,26 @@ export function ChatView({ chat, own, revision, latestAiSeq, recalled, clockOffs
 
   return <section className="chat-view" aria-label={name}>
     <header className="chat-header">
-      <button className="icon-button mobile-back" onClick={back} aria-label="Back to chats"><ArrowLeft size={20} /></button>
-      <div className="chat-heading"><h2>{peer ? <button className="person-link" onClick={() => open?.(peer)}>{name}</button> : name}</h2></div>
-      {showFiles && <button className="button subtle small" onClick={() => setShowFiles(false)}><ArrowLeft size={15} /> Messages</button>}
-      <button className="icon-button" aria-label="Open private chat" title="Open private chat"
-        onClick={openPrivate}><Ghost size={20} /></button>
+      <button className="icon-button mobile-back" onClick={back} aria-label="Back to chats"><ArrowLeft size={19} /></button>
+      <div className="chat-heading">
+        <h2>{peer ? <button className="person-link" onClick={() => open?.(peer)}>{name}</button> : name}</h2>
+        {chat.title && <span>{chat.members.length} members</span>}
+      </div>
+      <button className="icon-button" aria-label="Open private chat" title="Private LAN chat"
+        onClick={openPrivate}><Ghost size={19} /></button>
       <button className="icon-button" aria-label={chat.title ? "Group details" : "Conversation details"}
         title={chat.title ? "Group details" : "Conversation details"} aria-haspopup="dialog" aria-expanded={drawer}
-        onClick={event => { event.currentTarget.focus(); setDrawer(true); }}><MoreHorizontal size={22} /></button>
+        onClick={event => { event.currentTarget.focus(); setDrawer(true); }}><MoreHorizontal size={20} /></button>
     </header>
-    {showFiles
-      ? <FilesView conversation={chat.id} people={chat.members} transfers={transfers} revision={revision} recalled={recalled} hidden={hidden} onChanged={changed} />
-      : <ChatMessages chat={chat} own={own} revision={revision} latestAiSeq={latestAiSeq} recalled={recalled} clockOffset={clockOffset} transfers={transfers}
-        changed={changed} refresh={refresh} share={share} aiChat={aiChat} openMedia={setMedia} {...{ hidden, hide, readReceipts, draft, setDraft }} />}
+    <ChatMessages chat={chat} own={own} revision={revision} latestAiSeq={latestAiSeq} recalled={recalled} clockOffset={clockOffset} transfers={transfers}
+      changed={changed} refresh={refresh} share={share} aiChat={aiChat} openMedia={setMedia} {...{ hidden, hide, readReceipts, draft, setDraft }} />
     {drawer && <Dialog title={chat.title ? "Group details" : "Conversation details"} className="conversation-drawer"
       close={() => setDrawer(false)} onKeyDown={keepDrawerFocus}>
       {chat.title ? <div className="drawer-identity"><Avatar name={name} group large /><strong>{name}</strong></div>
         : peer && <button className="drawer-identity drawer-action" onClick={() => { setDrawer(false); open?.(peer); }}>
           <PersonAvatar user={peer} large />
-          <span><strong>{name}</strong><small>View profile</small></span>
-          <ArrowRight size={17} />
+          <span><strong>{name}</strong><small>@{peer.handle}</small></span>
+          <ArrowRight size={16} />
         </button>}
       {chat.title && <section className="drawer-members">
         <h3>Members <small>{chat.members.length}</small></h3>
@@ -127,19 +124,19 @@ export function ChatView({ chat, own, revision, latestAiSeq, recalled, clockOffs
             <PersonAvatar user={member} /><span>{displayName(member, remarks)}</span>
           </button>
         </li>)}</ul>
-        <button className="drawer-action" onClick={() => { setDrawer(false); groupCode(); }}><QrCode size={19} /> Group invite QR code</button>
+        <button className="drawer-action" onClick={() => { setDrawer(false); groupCode(); }}><QrCode size={18} /> Group invite QR code</button>
       </section>}
       <div className="drawer-actions">
-        <button className="drawer-action" onClick={() => { setDrawer(false); setSearch("text"); }}><Search size={19} /> Search chat</button>
-        <button className="drawer-action" onClick={() => { setDrawer(false); setShowFiles(true); }} disabled={showFiles}><FolderOpen size={19} /> Shared files</button>
-        <button className="drawer-action" onClick={() => { setDrawer(false); setSearch("media"); }}><Image size={19} /> Photos and videos</button>
+        <button className="drawer-action" onClick={() => { setDrawer(false); setSearch("text"); }}><Search size={18} /> Search messages</button>
+        <button className="drawer-action" onClick={() => { setDrawer(false); setSearch("media"); }}><Image size={18} /> Photos and videos</button>
+        <button className="drawer-action" onClick={() => { setDrawer(false); setSearch("files"); }}><FolderOpen size={18} /> Shared files</button>
         {chat.title && <button className="drawer-action danger" onClick={() => {
           setDrawer(false); setLeaveError(""); setLeave(true);
-        }}><LogOut size={19} /> Leave group</button>}
+        }}><LogOut size={18} /> Leave group</button>}
       </div>
     </Dialog>}
     {leave && <Dialog title="Leave group" close={() => setLeave(false)} closeDisabled={leaving}>
-      <p>You will stop receiving messages from {name}.</p>
+      <p className="muted">You will stop receiving messages from {name}.</p>
       {leaveError && <p className="inline-error" role="alert">{leaveError}</p>}
       <div className="dialog-actions">
         <button className="button subtle" disabled={leaving} onClick={() => setLeave(false)}>Cancel</button>
@@ -151,30 +148,39 @@ export function ChatView({ chat, own, revision, latestAiSeq, recalled, clockOffs
         }}>Leave group</button>
       </div>
     </Dialog>}
-    {search && <ChatSearch conversation={chat.id} initialTab={search} {...{ revision, latestAiSeq, recalled, hidden }}
-      openMedia={setMedia} close={() => setSearch(undefined)} />}
+    {search && <ChatSearch conversation={chat.id} members={chat.members} transfers={transfers} onChanged={changed} initialTab={search}
+      {...{ revision, latestAiSeq, recalled, hidden }} openMedia={setMedia} close={() => setSearch(undefined)} />}
     {media && <MediaViewer message={media} conversation={chat.id} {...{ revision, recalled, hidden, transfers }}
       open={setMedia} close={() => setMedia(undefined)} onChanged={changed} />}
   </section>;
 }
 
-function ChatSearch({ conversation, initialTab, revision, latestAiSeq, recalled, hidden, openMedia, close }: {
-  conversation: string; revision: number; latestAiSeq: number; recalled: ReadonlySet<number>; hidden: ReadonlySet<number>; close: () => void;
-  openMedia: (message: Message) => void; initialTab: "text" | "media";
+function ChatSearch({ conversation, members, transfers, onChanged, initialTab, revision, latestAiSeq, recalled, hidden, openMedia, close }: {
+  conversation: string; members: User[]; transfers: Transfer[]; onChanged: () => void;
+  revision: number; latestAiSeq: number; recalled: ReadonlySet<number>; hidden: ReadonlySet<number>; close: () => void;
+  openMedia: (message: Message) => void; initialTab: "text" | "media" | "files";
 }) {
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
   const [tab, setTab] = useState(initialTab);
-  return <Dialog title="Search chat" close={close}>
-    <fieldset className="tabs">
-      <legend className="sr-only">Search chat by</legend>
-      <Choice type="radio" name="chat-search" checked={tab === "text"} onChange={() => setTab("text")}>Messages</Choice>
-      <Choice type="radio" name="chat-search" checked={tab === "media"} onChange={() => setTab("media")}>Photos and videos</Choice>
-    </fieldset>
-    {tab === "media" ? <MediaHistory {...{ conversation, revision, recalled, hidden }} open={openMedia} /> : <>
+  return <Dialog title="Chat history" className="chat-history-dialog" close={close}>
+    <SegmentedControl
+      label="Chat history category"
+      value={tab}
+      onChange={setTab}
+      options={[
+        { value: "text", label: "Messages" },
+        { value: "media", label: "Photos & videos" },
+        { value: "files", label: "Files" },
+      ]}
+    />
+    {tab === "media" ? <MediaHistory {...{ conversation, revision, recalled, hidden }} open={openMedia} />
+      : tab === "files" ? <FilesView conversation={conversation} people={members} transfers={transfers}
+        revision={revision} recalled={recalled} hidden={hidden} onChanged={onChanged} />
+      : <>
       <form className="chat-search" onSubmit={event => { event.preventDefault(); setSearch(query.trim()); }}>
-        <label className="search"><Search size={16} /><input aria-label="Search message text" value={query}
-          onChange={event => setQuery(event.target.value)} placeholder="Search message text" autoFocus /></label>
+        <label className="search"><Search size={15} /><input aria-label="Search message text" value={query}
+          onChange={event => setQuery(event.target.value)} placeholder="Search messages" autoFocus /></label>
         <button className="button primary" type="submit" disabled={!query.trim()}>Search</button>
       </form>
       {search && <SearchResults key={search} {...{ conversation, search, revision, latestAiSeq, recalled, hidden }} />}
@@ -611,9 +617,9 @@ function Composer({ conversation, refresh, share, changed, aiChat, page, loading
       {ambiguous && <p className="inline-error" role="alert">Rename one of the matching assistants in Settings.</p>}
       {menu && <AssistantMenu id={menuId} assistants={suggestions} active={menuIndex}
         choose={choose} settings={aiChat.settings} />}
-      <div className={"composer-box" + (draft.length > 0 ? " has-text" : "") + (assistant ? " ai-composer" : "")}>
-        <label className="composer-label" htmlFor={menuId + "-message"}>{assistant ? "Write a prompt" : "Write a message"}</label>
+      <div className={"composer-box" + (assistant ? " ai-composer" : "")}>
         <textarea ref={textarea} id={menuId + "-message"} aria-label={assistant ? "AI prompt" : "Message"}
+          placeholder={assistant ? "Write a prompt for @" + assistant.name + "…" : "Write a message…"}
           aria-autocomplete="list" aria-controls={menu ? menuId : undefined}
           aria-activedescendant={menu && activeOption ? menuId + "-" + menuIndex : undefined}
           rows={2} value={draft} onChange={event => {
@@ -658,13 +664,13 @@ function Composer({ conversation, refresh, share, changed, aiChat, page, loading
         <div className="composer-bar">
           <div className="composer-attachments">
             {assistant ? <span className="ai-composer-target"><ProviderLogo provider={assistant.provider} /> @{assistant.name}</span> : <>
-              <button className="icon-button" type="button" aria-label="Attach a file" title="Attach a file"
-                onClick={() => void pick("file")} disabled={preparing}><Paperclip size={20} /></button>
-              <button className="icon-button" type="button" aria-label="Attach a folder" title="Attach a folder"
-                onClick={() => void pick("folder")} disabled={preparing}><FilePlus2 size={20} /></button>
+              <button className="icon-button" type="button" aria-label="Attach a file" title="Attach file"
+                onClick={() => void pick("file")} disabled={preparing}><Paperclip size={18} /></button>
+              <button className="icon-button" type="button" aria-label="Attach a folder" title="Attach folder"
+                onClick={() => void pick("folder")} disabled={preparing}><FolderPlus size={18} /></button>
             </>}
             <button className="icon-button ai-mention-button" type="button" aria-label="Mention an AI assistant"
-              aria-controls={menu ? menuId : undefined} aria-expanded={menu} title="Mention an AI assistant" onClick={() => {
+              aria-controls={menu ? menuId : undefined} aria-expanded={menu} title="Mention AI assistant (@)" onClick={() => {
                 setMenu(!menu);
                 setMenuIndex(0);
                 textarea.current?.focus();
