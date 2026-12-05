@@ -35,6 +35,8 @@ On Windows, the standalone client defaults to **Zibblu Online** on a fresh profi
 
 On Windows, a normal app exit leaves the last successful sign-in available. On the next start, select the saved account card to ask its server to restore the session, or choose **Use another account** for password sign-in. The card uses the last locally saved avatar or an initial. A network failure allows a retry. An expired or revoked session returns to password sign-in. **Sign out** removes the saved sign-in from this device. Settings lists the account’s active devices and can retire another installation.
 
+In **Settings → Account and devices → Recovery email**, enter your current password and verify the code sent to the address. The current password is also required to change or remove that address. If you forget your password, select **Forgot password?** on the sign-in page for your account’s server and enter your username or verified email. After verifying the code, set a new password and sign in again on your devices.
+
 iPhone and iPad use the same sign-in and sync flows. Choose a file from the system document picker and profile images from the system photo picker. Downloads stay in the app sandbox until you choose **Share** to export a verified file. To share a directory, zip it and choose the archive in Files.
 
 Registration asks for the new password twice. On Windows, the main window starts centered in the work area of its initial display. The first close asks whether to exit or hide to the system tray. Settings lets you change this local preference. Minimize still uses the taskbar. The tray can show the same window or exit the app. Launching again with the same data directory restores its window. Separate directories can run independent clients.

@@ -14,6 +14,7 @@ import { AssistantSettings, builtinAssistantName, useBuiltinRemark } from "./ai"
 import { AiTermsDialog, aiTermsLabel } from "./ai-terms";
 import { BuiltinAssistant } from "./builtin-assistant";
 import { StorageSettings } from "./storage-settings";
+import { RecoveryEmailSettings } from "./account-recovery";
 import { api, errorMessage, isExpired } from "./api";
 import type { AddDraftsResult, CloseAction, Conversation, ConversationRequest, Device, Directory, Draft, DropOffer, Profile, Session, SyncUpdate, Transfer, User } from "./api";
 import { mediaKind } from "./attachment-media";
@@ -973,10 +974,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     {newChat && <NewChat contacts={directory.contacts} create={create} close={() => setNewChat(false)} findPeople={() => {
       setNewChat(false); navigate("Contacts"); setNewContact(true);
     }} />}
-    {newContact && <AddContact session={session} close={() => setNewContact(false)} open={user => {
-      setNewContact(false);
-      openProfile(user);
-    }} />}
+    {newContact && <AddContact session={session} directory={directory} refresh={refresh} close={() => setNewContact(false)} />}
     {deletingChat && <Dialog title={t("Delete chat", "删除聊天")} close={() => setDeletingChat(undefined)} closeDisabled={deleteBusy}>
       <p>{deletingChat.id === builtinAssistantId ? t("Clear the assistant history on this device?", "确认清除本设备的助手聊天记录？") : t(
         `Delete local chat history for ${chatName(deletingChat, session.user.id, names)}? Contacts, group membership, and unsent messages are preserved.`,
@@ -1054,15 +1052,97 @@ function About({ close }: { close: () => void }) {
   </Dialog>;
 }
 
-function AddContact({ session, close, open }: { session: Session; close: () => void; open: (user: User) => void }) {
+function AddContact({ session, directory, refresh, close }: {
+  session: Session; directory: Directory; refresh: () => Promise<void>; close: () => void;
+}) {
   const { remarks } = useContext(People);
   const [handle, setHandle] = useState("");
   const [found, setFound] = useState<User>();
+  const [applying, setApplying] = useState(false);
+  const [profile, setProfile] = useState<Profile>();
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
+  const [queued, setQueued] = useState<ReadonlySet<string>>(() => new Set());
+  const resultButton = useRef<HTMLButtonElement>(null);
+  const applicationHeading = useRef<HTMLHeadingElement>(null);
+  const returning = useRef(false);
 
-  return <Dialog className="add-friend" title={t("Add friend", "添加朋友")} mobilePage close={close} closeDisabled={busy}>
-    <div className="contact-search">
+  useLayoutEffect(() => {
+    if (applying) applicationHeading.current?.focus();
+    else if (returning.current) {
+      returning.current = false;
+      resultButton.current?.focus();
+    }
+  }, [applying]);
+
+  function back() {
+    returning.current = true;
+    setApplying(false);
+    setProfile(undefined);
+    setFailure("");
+  }
+
+  async function openApplication(user: User) {
+    setApplying(true);
+    setFailure("");
+    setBusy(true);
+    try { setProfile((await api.profile(user.id)).profile); }
+    catch (error) { setFailure(errorMessage(error)); }
+    finally { setBusy(false); }
+  }
+
+  async function send(event: FormEvent<HTMLFormElement>, user: User) {
+    event.preventDefault();
+    if (busy) return;
+    const greeting = String(new FormData(event.currentTarget).get("greeting") ?? "");
+    setBusy(true);
+    setFailure("");
+    try {
+      await api.addContact(user.id, greeting);
+      setQueued(previous => new Set(previous).add(user.id));
+      void refresh();
+    } catch (error) { setFailure(errorMessage(error)); }
+    finally { setBusy(false); }
+  }
+
+  const target = applying ? found : undefined;
+  const pending = target && directory.pending_contacts.find(item => item.user.id === target.id);
+  const relation = target && directory.contacts.some(user => user.id === target.id) ? "contact"
+    : pending ? pending.incoming ? "incoming" : "outgoing" : profile?.relation;
+  const waiting = target && queued.has(target.id);
+  const notice = relation === "contact" ? t("Already in your contacts.", "已是联系人。")
+    : relation === "own" ? t("This is your account.", "这是你的账号。")
+    : relation === "outgoing" ? t("Contact request sent.", "好友请求已发送。")
+    : relation === "incoming" ? t("Respond to this request in Contacts.", "在联系人中处理此请求。")
+    : waiting ? t("Contact request queued for sending.", "好友请求正在等待发送。") : undefined;
+
+  return <Dialog className="add-friend" title={target ? t("Contact request", "添加申请") : t("Add friend", "添加朋友")}
+    mobilePage close={target && mobile ? back : close} closeDisabled={busy}>
+    {target ? <>
+      <div className="profile-person">
+        <PersonAvatar user={target} version={profile?.avatar} large />
+        <div>
+          <h2 ref={applicationHeading} tabIndex={-1}>{remarks[target.id] || profile?.display_name || target.handle}</h2>
+          <small className="muted">@{target.handle}</small>
+        </div>
+      </div>
+      <form onSubmit={event => void send(event, target)}>
+        {notice && <p className="muted" role="status">{notice}</p>}
+        {!profile && busy && <p className="muted" role="status">{t("Loading profile…", "正在读取资料…")}</p>}
+        {relation === "stranger" && !waiting && <FloatingField multiline name="greeting"
+          label={t("Verification message", "验证消息")} maxLength={200} rows={2} readOnly={busy} />}
+        {failure && <p className="inline-error" role="alert">{failure}</p>}
+        <div className="dialog-actions">
+          {!mobile && <button type="button" className="button subtle" disabled={busy} onClick={back}>
+            {t("Back to search", "返回搜索")}
+          </button>}
+          {!profile && failure && <button type="button" className="button primary" onClick={() => void openApplication(target)}>{actions.retry}</button>}
+          {relation === "stranger" && !waiting && <button className="button primary" type="submit" disabled={busy}>
+            {busy ? t("Sending…", "发送中…") : t("Send request", "发送申请")}
+          </button>}
+        </div>
+      </form>
+    </> : <div className="contact-search">
       <form onSubmit={async event => {
         event.preventDefault();
         if (busy || !handle.trim()) return;
@@ -1074,17 +1154,17 @@ function AddContact({ session, close, open }: { session: Session; close: () => v
         finally { setBusy(false); }
       }}>
         <FloatingField fieldClass="search" label={t("Contact username", "联系人账号")} prefixIcon={<Search size={17} />} value={handle}
-          onChange={event => { setHandle(event.target.value); setFound(undefined); setFailure(""); }} maxLength={32} required readOnly={busy} autoFocus />
+          onChange={event => { setHandle(event.target.value); setFound(undefined); setFailure(""); }} maxLength={32} required readOnly={busy} autoFocus={!found} />
         <button className="button primary" disabled={busy || !handle.trim()} type="submit">
           {busy ? t("Searching…", "搜索中…") : t("Search", "搜索")}
         </button>
       </form>
       {phone && <QrContent code={{ kind: "contact", name: t("My QR code", "我的二维码"), value: session.user.handle }} server={session.server} />}
-      {found && <button className="drawer-action search-result" onClick={() => open(found)}>
-        <PersonAvatar user={found} /><span>{displayName(found, remarks)} <small>@{found.handle}</small></span><ChevronRight size={17} />
+      {found && <button type="button" className="drawer-action search-result" ref={resultButton} onClick={() => void openApplication(found)}>
+        <PersonAvatar user={found} /><span>{displayName(found, remarks)} <small>@{found.handle}</small></span><ChevronRight size={17} aria-hidden />
       </button>}
       {failure && <p className="inline-error" role="alert">{failure}</p>}
-    </div>
+    </div>}
   </Dialog>;
 }
 
@@ -1389,6 +1469,7 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
         <dl className="settings-row settings-server">
           <dt>{t("Server address", "服务器地址")}</dt><dd>{session.server}</dd>
         </dl>
+        <RecoveryEmailSettings />
         <button className="drawer-action settings-row" type="button" aria-haspopup="dialog" aria-disabled={!!pending}
           onClick={() => void manageDevices()}>
           <span>{t("Devices", "设备管理")}</span><ChevronRight size={16} />

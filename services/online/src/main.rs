@@ -53,7 +53,7 @@ async fn main() -> anyhow::Result<()> {
         "Zibblu online service listening at {}",
         listener.local_addr()?
     );
-    axum::serve(listener, app)
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async move {
             #[cfg(unix)]
             tokio::select! {

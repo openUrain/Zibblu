@@ -24,19 +24,12 @@ pub(crate) async fn register(
     let platform = input.platform.unwrap_or(ClientPlatform::Windows);
     let input = input.credentials;
     let handle = input.handle.trim().to_owned();
-    if !valid_handle(&handle) || input.password.chars().count() < 12 || input.password.len() > 256 {
+    if !valid_handle(&handle) || !valid_new_password(&input.password) {
         return Err(Error::bad(
             "Use a username of 3–32 letters, numbers or underscores starting with a letter, and a password of at least 12 characters (256 bytes maximum).",
         ));
     }
-    let hash = password_job(&app, move || {
-        let salt = SaltString::generate(&mut OsRng);
-        Argon2::default()
-            .hash_password(input.password.as_bytes(), &salt)
-            .map(|hash| hash.to_string())
-            .map_err(|_| Error::internal())
-    })
-    .await?;
+    let hash = hash_password(&app, input.password).await?;
     let user = User {
         id: Uuid::new_v4(),
         handle,
@@ -82,17 +75,47 @@ pub(crate) async fn login(
     .fetch_optional(&app.db)
     .await?
     .ok_or_else(invalid)?;
-    password_job(&app, move || {
-        let hash = PasswordHash::new(&hash).map_err(|_| Error::internal())?;
-        Argon2::default()
-            .verify_password(input.password.as_bytes(), &hash)
-            .map_err(|_| invalid())
-    })
-    .await?;
+    if !password_matches(&app, input.password, hash.clone()).await? {
+        return Err(invalid());
+    }
     let mut tx = app.db.begin().await?;
+    lock_message_feed(&mut tx).await?;
+    let unchanged: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = $1 AND password_hash = $2 AND revoked_at IS NULL)",
+    )
+    .bind(id)
+    .bind(hash)
+    .fetch_one(&mut *tx)
+    .await?;
+    if !unchanged {
+        return Err(invalid());
+    }
     let session = issue_session(&mut tx, &app, User { id, handle }, &key, platform.as_str()).await?;
     tx.commit().await?;
     Ok(Json(session))
+}
+
+pub(crate) fn valid_new_password(password: &str) -> bool {
+    password.len() <= 256 && password.chars().count() >= 12
+}
+
+pub(crate) async fn hash_password(app: &App, password: String) -> Result<String> {
+    password_job(app, move || {
+        let salt = SaltString::generate(&mut OsRng);
+        Argon2::default()
+            .hash_password(password.as_bytes(), &salt)
+            .map(|hash| hash.to_string())
+            .map_err(|_| Error::internal())
+    })
+    .await
+}
+
+pub(crate) async fn password_matches(app: &App, password: String, hash: String) -> Result<bool> {
+    password_job(app, move || {
+        let hash = PasswordHash::new(&hash).map_err(|_| Error::internal())?;
+        Ok(Argon2::default().verify_password(password.as_bytes(), &hash).is_ok())
+    })
+    .await
 }
 
 async fn password_job<T: Send + 'static>(

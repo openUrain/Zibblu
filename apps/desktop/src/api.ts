@@ -159,6 +159,14 @@ export const api = {
   appLanguage: () => invoke<AppLanguage | null>("app_language"),
   login: (server: string, handle: string, password: string, register: boolean) =>
     invoke<Session>("login", { server, handle, password, register }),
+  recoveryEmail: () => invoke<string | null>("recovery_email"),
+  sendBindingCode: (email: string, password: string) => invoke<void>("send_binding_code", { email, password }),
+  verifyRecoveryEmail: (email: string, code: string) => invoke<string>("verify_recovery_email", { email, code }),
+  unbindRecoveryEmail: (password: string) => invoke<void>("unbind_recovery_email", { password }),
+  sendResetCode: (server: string, identifier: string) => invoke<void>("send_reset_code", { server, identifier }),
+  verifyResetCode: (server: string, identifier: string, code: string) =>
+    invoke<string>("verify_reset_code", { server, identifier, code }),
+  resetPassword: (server: string, grant: string, password: string) => invoke<void>("reset_password", { server, grant, password }),
   restoreSession: (account: SavedAccount) => invoke<Session>("restore_session", { accountId: account.user.id, server: account.server }),
   logout: () => invoke<void>("logout"),
   directory: () => invoke<Directory>("directory"),

@@ -8,6 +8,12 @@ We aim to prevent server routing/storage of private-session payloads and prevent
 
 We **cannot** promise protection from: screenshots or cameras, recipients manually copying messages, malware on a device, compromised operating systems, hardware-level interception, or all OS swap/crash/notification residues. Avoid wording like “forensically untraceable”.
 
+## Account recovery
+
+- An account can have one verified recovery email on its server. Addresses are normalized to lowercase and unique per server. Binding or changing one requires both the current password and a code sent to the address. Removing it requires the current password. Changing or removing an address invalidates outstanding recovery codes and password reset grants.
+- Public reset requests return the same receipt for registered, unbound and unknown accounts. Only the verified address can receive a reset code. The server authenticates as `openurain@gmail.com` over Gmail SMTP/TLS and keeps credentials in its [server configuration](ONLINE_DEPLOYMENT.md#恢复邮箱与密码重置).
+- Codes expire after ten minutes, are stored as keyed digests and allow five incorrect attempts. PostgreSQL enforces a one-minute resend cooldown and request limits per account, email and source IP. A correct reset code issues a single-use reset grant valid for ten minutes. Successful reset updates the existing Argon2 password hash and revokes the account’s active login sessions across platforms.
+
 ## Private LAN sessions
 
 - A device generates its private key in memory. The authenticated account service certifies that device's public key and account for at most one hour. Mutual QUIC TLS proves possession and verifies the account. The issuer is trusted for identity and keeps its signing key in the service database. It receives no LAN invitations, membership decisions or private messages.
