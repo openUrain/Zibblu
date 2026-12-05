@@ -104,6 +104,7 @@ Issue 明确要求“提交 PR”（如 M1 Issue #1）时，视为该任务已�
 
 ## 8. 代码与文档风格
 
+- **Stitch UI 设计工作流**：新增页面、显著布局/视觉改版或设计系统变更时，先阅读并执行 [openurain-stitch-ui](.agents/skills/openurain-stitch-ui/SKILL.md)；优先使用实际可用且已授权的 Google Stitch Skills + MCP 生成设计方案，与 Always UI 配合并保留现有设计优先级。局部修复不强制调用；没有 MCP/授权时采用本地方案并说明限制。禁止未经授权外发数据、提交凭据或增加 CI 云端依赖。
 - **UI 工作强制先读** `docs/DESIGN_SYSTEM.md`、当前 Issue 与实际安装的 **仓库内 `.agents/skills/always-ui/SKILL.md`**。按当次任务选择 `$always-ui creative`、`design`、`improve`；结束时可独立用 `$always-ui check` 审查，`check` 本身不改代码。**选定模式后必须先读对应 references**，不能仅凭记忆、README 或通用审美习惯操作。安装/来源与必读表见 [Skills](docs/SKILLS.md)。
 - **UI 优先级**：Owner 明确要求和安全/隐私/无障碍/原生平台行为 → Zibblu 已确认的产品交互、品牌、共享 Token 与功能契约 → Always UI 的设计与检查规则。普通交互 Windows/iPhone/iPad 分别对照相应微信；**保留 Zibblu 原创图标、Lavender、小圆角和经批准的 `FloatingField`**。文件页仅列需要下载且不可在聊天内预览的普通附件，聊天文件卡片显示真实传输进度；私密聊天深色，AI 外发授权明确。
 - **数值与视觉纪律**：先复用项目现有 Token / 平台尺寸；缺失时才在 Always UI `value-presets.md` 分类表选值，必要例外说明理由。按 `visual-discipline.md` 的颜色分工、按钮层级、装饰理由与组件经济性进行设计；避免随意自创数值或将风格偏好当成无障碍缺陷。旧版 `interaction-design-rules` 已从仓库删除，不得继续调用或擅自恢复；`impeccable`、`refactoring-ui` 不作为 Zibblu UI 工作流。
