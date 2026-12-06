@@ -8,6 +8,7 @@ use reqwest::{Method, StatusCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{FromRow, SqliteConnection};
+use std::sync::atomic::Ordering;
 use uuid::Uuid;
 
 #[derive(Serialize, Deserialize)]
@@ -40,7 +41,8 @@ impl Client {
             !message.text.is_empty()
                 && message.text.len() <= MAX_MESSAGE_BYTES
                 && !message.text.contains('\0'),
-            "Enter a message up to 8 KiB"
+            "Enter a message up to {} KiB without NUL characters",
+            MAX_MESSAGE_BYTES / 1024
         );
         if let Some(seq) = message.reply_to {
             ensure!(
@@ -94,7 +96,7 @@ impl Client {
     async fn enqueue(&self, nonce: Uuid, conversation: Option<Uuid>, work: Work) -> Result<()> {
         self.ensure_open()?;
         let nonce_key = nonce.to_string();
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         let serialized = serde_json::to_string(&work)?;
         let chat = conversation.map(|id| id.to_string());
         let confirmed: Option<String> =
@@ -109,11 +111,24 @@ impl Client {
             );
             return Ok(());
         }
+        let suppressed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_suppressed_sends WHERE kind = 'text' AND id = ?)")
+            .bind(&nonce_key).fetch_one(&mut *tx).await?;
+        ensure!(!suppressed, "This message ID is already in use");
         let inserted: Option<i64> = sqlx::query_scalar(
             "INSERT INTO outbox (nonce, conversation_id, work) VALUES (?,?,?) ON CONFLICT(nonce) DO NOTHING RETURNING id",
         ).bind(&nonce_key).bind(&chat).bind(&serialized).fetch_optional(&mut *tx).await?;
         if let Some(id) = inserted {
             if let Some(conversation_id) = conversation {
+                let conv = conversation_id.to_string();
+                sqlx::query("DELETE FROM local_deleted_chats WHERE conversation_id = ?")
+                    .bind(&conv).execute(&mut *tx).await?;
+                sqlx::query(
+                    "UPDATE conversation_prefs SET hidden_at_seq = NULL
+                     WHERE conversation_id = ? AND hidden_at_seq IS NOT NULL",
+                )
+                .bind(&conv)
+                .execute(&mut *tx)
+                .await?;
                 let (text, created_at, reply_to, ai_provider) = match work {
                     Work::Text(input) => (input.text, unix_millis(), input.reply_to, None),
                     Work::Ai(input) => (input.text, input.created_at, None, Some(input.provider)),
@@ -129,6 +144,8 @@ impl Client {
                     text: Some(text),
                     attachment: None,
                     ai_provider,
+                    published_at: None,
+                    ai_sources: Vec::new(),
                     recalled: false,
                     reply_to,
                     nonce: Some(nonce),
@@ -163,14 +180,14 @@ impl Client {
     }
 
     async fn try_send(&self, nonce: Uuid) -> Result<()> {
-        if let Ok(_gate) = self.sync_gate.try_lock() {
+        if let Ok(_gate) = self.outbox_gate.try_lock() {
             self.flush_outbox(Some(nonce)).await?;
         }
         Ok(())
     }
 
     pub async fn retry_message(&self, nonce: Uuid) -> Result<()> {
-        let _gate = self.sync_gate.lock().await;
+        let _gate = self.outbox_gate.lock().await;
         self.ensure_open()?;
         sqlx::query(
             "UPDATE outbox SET blocked = 0, next_attempt = 0, attempts = 0 WHERE nonce = ?",
@@ -181,7 +198,15 @@ impl Client {
         self.flush_outbox(Some(nonce)).await
     }
 
-    pub(super) async fn flush_outbox(&self, only: Option<Uuid>) -> Result<()> {
+    pub async fn flush_pending_messages(&self) -> Result<bool> {
+        let _gate = self.outbox_gate.lock().await;
+        let before = self.history_revision.load(Ordering::Relaxed);
+        self.flush_outbox(None).await?;
+        Ok(before != self.history_revision.load(Ordering::Relaxed))
+    }
+
+    async fn flush_outbox(&self, only: Option<Uuid>) -> Result<()> {
+        self.ensure_open()?;
         let only = only.map(|nonce| nonce.to_string());
         let pending: Vec<Pending> = if let Some(ref nonce) = only {
             sqlx::query_as(
@@ -192,11 +217,20 @@ impl Client {
             .fetch_all(&self.db)
             .await?
         } else {
+            // A delayed text keeps its place ahead of later text in that conversation.
             sqlx::query_as(
-                "SELECT nonce, conversation_id, work, draft, attempts FROM outbox
-                 WHERE blocked = 0 AND submitted = 0 AND next_attempt <= ? ORDER BY id LIMIT 16",
+                "SELECT nonce, conversation_id, work, draft, attempts FROM outbox AS pending
+                 WHERE blocked = 0 AND submitted = 0 AND next_attempt <= ?1
+                   AND (NOT ?2 OR json_extract(work, '$.kind') <> 'text' OR NOT EXISTS (
+                     SELECT 1 FROM outbox AS earlier
+                     WHERE earlier.id < pending.id AND earlier.conversation_id = pending.conversation_id
+                       AND earlier.blocked = 0 AND earlier.submitted = 0 AND earlier.next_attempt > ?1
+                       AND json_extract(earlier.work, '$.kind') = 'text'
+                   ))
+                 ORDER BY id LIMIT 16",
             )
             .bind(unix_millis())
+            .bind(cfg!(full_client))
             .fetch_all(&self.db)
             .await?
         };
@@ -268,6 +302,26 @@ impl Client {
                 Err(error) => {
                     let blocked = matches!(&error, OnlineError::Rejected { status, .. }
                         if status.is_client_error() && !matches!(*status, StatusCode::TOO_MANY_REQUESTS | StatusCode::REQUEST_TIMEOUT));
+                    let windows_text = cfg!(full_client) && matches!(&work, Work::Text(_));
+                    let max_exponent = match &error {
+                        OnlineError::Network(cause) if !cause.is_timeout() => 1,
+                        OnlineError::Network(_) if windows_text => 2,
+                        OnlineError::Rejected { status, .. }
+                            if windows_text
+                                && (status.is_server_error()
+                                    || *status == StatusCode::REQUEST_TIMEOUT) =>
+                        {
+                            2
+                        }
+                        _ => 6,
+                    };
+                    let jitter = if windows_text && !blocked {
+                        i64::from(Uuid::new_v4().as_bytes()[0]) * 2
+                    } else {
+                        0
+                    };
+                    let next_attempt =
+                        unix_millis() + 1000 * (1 << item.attempts.min(max_exponent)) + jitter;
                     let mut draft: Option<Message> = item
                         .draft
                         .as_deref()
@@ -280,13 +334,29 @@ impl Client {
                         });
                     }
                     let draft = draft.as_ref().map(serde_json::to_string).transpose()?;
-                    sqlx::query(
-                        "UPDATE outbox SET draft = ?, blocked = ?, next_attempt = ?, attempts = attempts + 1 WHERE nonce = ?",
-                    ).bind(&draft).bind(blocked)
-                        .bind(unix_millis() + 1000 * (1 << item.attempts.min(6)))
-                        .bind(&item.nonce).execute(&self.db).await?;
-                    if item.draft != draft {
+                    let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+                    let suppressed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_suppressed_sends WHERE kind = 'text' AND id = ?)")
+                        .bind(&item.nonce).fetch_one(&mut *tx).await?;
+                    if suppressed && blocked {
+                        let removed = sqlx::query("DELETE FROM outbox WHERE nonce = ?")
+                            .bind(&item.nonce).execute(&mut *tx).await?.rows_affected();
+                        if removed != 0 {
+                            sqlx::query("INSERT OR IGNORE INTO send_failure_notices (kind, id) VALUES ('text', ?)")
+                                .bind(&item.nonce).execute(&mut *tx).await?;
+                        }
+                    } else {
+                        sqlx::query(
+                            "UPDATE outbox SET draft = ?, blocked = ?, next_attempt = ?, attempts = attempts + 1 WHERE nonce = ?",
+                        ).bind(&draft).bind(blocked)
+                            .bind(next_attempt)
+                            .bind(&item.nonce).execute(&mut *tx).await?;
+                    }
+                    tx.commit().await?;
+                    if item.draft != draft || suppressed && blocked {
                         self.history_changed();
+                    }
+                    if suppressed && blocked {
+                        continue;
                     }
                     if !blocked {
                         break;
@@ -309,7 +379,7 @@ impl Client {
         message.expires_at = stamp.expires_at;
         message.recalled = stamp.recalled;
         message.pending = None;
-        let mut tx = self.db.begin().await?;
+        let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         persist_message(&mut tx, message).await?;
         confirm_outbox(
             &mut tx,
@@ -369,11 +439,23 @@ async fn confirm_outbox(
     chat: Option<&str>,
     work: &str,
 ) -> Result<()> {
-    sqlx::query("INSERT INTO confirmed_sends (nonce, request_hash) VALUES (?,?)")
+    let hash = request_hash(chat, work);
+    let inserted = sqlx::query(
+        "INSERT INTO confirmed_sends (nonce, request_hash) VALUES (?,?) ON CONFLICT(nonce) DO NOTHING",
+    )
         .bind(nonce)
-        .bind(request_hash(chat, work))
+        .bind(&hash)
         .execute(&mut *db)
-        .await?;
+        .await?
+        .rows_affected();
+    if inserted == 0 {
+        let same: bool = sqlx::query_scalar("SELECT request_hash = ? FROM confirmed_sends WHERE nonce = ?")
+            .bind(hash)
+            .bind(nonce)
+            .fetch_one(&mut *db)
+            .await?;
+        ensure!(same, "This message ID is already in use");
+    }
     sqlx::query("DELETE FROM outbox WHERE nonce = ?")
         .bind(nonce)
         .execute(db)

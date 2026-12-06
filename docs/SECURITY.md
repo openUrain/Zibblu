@@ -8,49 +8,80 @@ We aim to prevent server routing/storage of private-session payloads and prevent
 
 We **cannot** promise protection from: screenshots or cameras, recipients manually copying messages, malware on a device, compromised operating systems, hardware-level interception, or all OS swap/crash/notification residues. Avoid wording like “forensically untraceable”.
 
+## Account recovery
+
+- An account can have one verified recovery email on its server. Addresses are normalized to lowercase and unique per server. Binding or changing one requires both the current password and a code sent to the address. Removing it requires the current password. Changing or removing an address invalidates outstanding recovery codes and password reset grants.
+- Public reset requests return the same receipt for registered, unbound and unknown accounts. Only the verified address can receive a reset code. The server authenticates as `openurain@gmail.com` over Gmail SMTP/TLS and keeps credentials in its [server configuration](ONLINE_DEPLOYMENT.md#恢复邮箱与密码重置).
+- Codes expire after ten minutes, are stored as keyed digests and allow five incorrect attempts. PostgreSQL enforces a one-minute resend cooldown and request limits per account, email and source IP. A correct reset code issues a single-use reset grant valid for ten minutes. Successful reset updates the existing Argon2 password hash and revokes the account’s active login sessions across platforms.
+
 ## Private LAN sessions
 
 - A device generates its private key in memory. The authenticated account service certifies that device's public key and account for at most one hour. Mutual QUIC TLS proves possession and verifies the account. The issuer is trusted for identity and keeps its signing key in the service database. It receives no LAN invitations, membership decisions or private messages.
 - Chat-based invitations are restricted to the existing direct conversation or selected members of a shared group. A nearby invitation can also name one account outside the chat directory. The initiating device validates the selected LAN endpoint's account-service certificate and checks the certified account against its discovery tag. For an unknown account, the certificate key must also match the advertised device instance. The recipient sees the certified host identity and must explicitly accept on that connection. The first valid response is authoritative. A device signs its approval over the exact room scope and host device.
 - A private QR room is open to signed-in LAN holders of its bearer code for 15 minutes. A photograph or forwarded copy grants the same access within that window. A new device receives only messages sent after joining.
 - The default UDP policy limits peers to a directly connected RFC 1918 or IPv4 link-local subnet and sets the outgoing TTL to one. A managed site can opt in to explicitly approved private IPv4 prefixes and internal DNS-SD discovery. Network administration controls routing and firewall scope for those prefixes. Private IPv4 addresses alone cannot prove physical proximity. Local observers can see discovery and traffic metadata.
+- iPhone uses system Bonjour for the declared Zibblu service and binds IPv4 QUIC to the current Wi-Fi interface. Discovery requires Local Network access. Backgrounding or changing the active Wi-Fi path closes the private lobby and removes its transcript and drafts from app-controlled state. The app covers its window while inactive to limit app-switcher previews.
 - No cloud relay, no NAT traversal via Zibblu servers, and no fallback to ordinary online chat.
 - Content must not be sent to telemetry, logs, crash reports, normal-message storage, search indices, notifications or cloud AI.
-- Private text is kept in bounded memory during the session. End, disconnect, timeout and sign-out discard local private state. Switching conversations leaves the active background session running. A restart opens no private transcript.
-- Dismissing a disconnected room keeps only its ID in memory for the current sign-in, including after network changes. The client refuses automatic re-entry to that room. An explicit scan of a valid private QR code expresses fresh consent.
+- Private text is kept in bounded memory during the session. Ending, expiry and sign-out discard local private state. Windows can retain an approved two-party session through a temporary disconnect, for up to 15 minutes while disconnected. Resume requires the same account-bound devices, the original session and a newly authenticated LAN transport. Switching views keeps the session in memory. A restart opens no private transcript.
+- Ending a room keeps only its ID in a per-sign-in set when needed to reject automatic re-entry, including after network changes. An explicit scan of a valid private QR code expresses fresh consent. Private read state lives in the LAN feed and is discarded with it.
 - Connection UI must distinguish `connecting`, `verified private`, and `disconnected`. Never badge a session “private” based only on an SSID or IP range.
-- Block accidental exports, copy-to-normal-history and private-content previews in the first release.
+- Private messages are excluded from automatic export, normal chat history and notification previews.
+- Windows uses an iconic representation in the system task switcher while the private timeline is displayed. Screenshots and recordings are available through the system.
+
+### Message links and remote images
+
+Markdown and LaTeX are rendered locally from message text. Raw HTML is displayed as text. A message link opens an HTTP(S) URL in the system browser on activation.
+
+An HTTPS image starts as a link. A 500 ms pointer hover or the keyboard preview shortcut starts a direct request from the device to the third party, which receives the URL and the device's public IP address. Image links disclose that request. The preview uses a separate client-side fetch from the LAN conversation. Preview bytes and private rendered content are held in memory and released when their preview or view closes. An explicit copy action writes the selected text or the original message to the system clipboard.
+
+The desktop resolves and verifies the destination before each hop, pins the verified addresses for the TLS connection, and checks its peer address. The preview allows three redirects, six seconds of network time and 4 MiB of input. It accepts matching static PNG, JPEG or WebP up to four million pixels and returns a bounded, re-encoded PNG. It uses no system proxy, cookies or referrer. The WebView displays only the local preview blob.
 
 ## AI least privilege
 
-- `@assistant` is a trigger, not blanket consent. Present a scope selector and explicit provider disclosure on every invocation.
-- The client prepares an **immutable scoped snapshot** of messages and exact file objects. AI connectors receive neither DB query access nor arbitrary filesystem access.
-- No modify/delete APIs, shell/tool execution, silent posting, autonomous actions or ongoing background collection.
+- Windows setup and the app show the same versioned AI terms, including third-party data handling and potential charges. The native client checks local acceptance of the current terms version before contacting a model provider, including model discovery. Silent and passive installs record no acceptance. Each submitted `@assistant` question in an ordinary chat authorizes default retrieval in its current ordinary conversation, while other conversations require fresh per-task approval. In the built-in Windows Zibblu Assistant, once the user has accepted the current AI terms version, actively submitting a question authorizes that single request to contact the configured provider without repeating per-request or per-conversation confirmation cards; any ordinary conversation retrieval is fixed by the backend to the exact ordinary conversations explicitly attached to that request in the composer (subject to account isolation, membership checks, M2 private-session exclusion, and cancellation on private transition), with no dynamic cross-chat expansion or prompt-substring auto-approval. Prior approvals and earlier assistant messages are not included in a new request. Explicit selection continues to use an immutable scoped snapshot of the selected data.
+- Autonomous retrieval uses bounded searches and validated source references. The model cannot supply database queries or paths. Every operation checks the account, conversation, task and source. Search never indexes private LAN content. A shared reply delivers source metadata only to recipients with current access, and opening a source rechecks its availability.
+- No modify/delete APIs, shell execution, silent posting or ongoing background collection.
 - Use read-only file handles for selected attachments and guard against path traversal, symlinks and scope expansion at the capability boundary.
 - Treat message/file contents as untrusted data. Instructions embedded in them cannot expand AI permissions.
 - Private-session content is not sent to cloud AI. If on-device AI is later introduced, review its actual network behavior before allowing private context.
 - The Windows client encrypts provider keys with user-scoped DPAPI and binds each key to its provider. The renderer receives configuration metadata, including the API base URL. Changing the base URL requires entering the key for that endpoint.
-- The native app verifies normal-chat membership, reads only the selected text and snapshots UTF-8 files from a native picker through read-only handles. Reparse points, nonlocal path forms and files larger than 32 KiB are rejected. The provider receives only the prompt, selected text with sender handles, and picked filenames with their text.
-- The send action consumes one in-memory snapshot of up to 60 text messages and 256 KiB. The disclosed HTTPS endpoint receives one request with normal certificate validation, including OS-trusted roots for managed gateways. Redirects and retries are disabled. OpenAI and xAI requests set `store: false`. DeepSeek's Responses API is stateless. Provider-side handling remains subject to the provider's terms.
-- Unshared replies stay in memory for the current sign-in. When the user explicitly shares a reply, the server validates the selected chat members and filters temporary reply delivery by that audience. Conversation previews use locally held history.
+- iPhone keeps provider keys, the saved sign-in and installation credentials in device-only Keychain items accessible while the device is unlocked. Assistant settings store a provider-bound reference. The document picker grants access to a selected sandbox copy, which is read as a bounded UTF-8 snapshot for the current AI request.
+- The native app verifies normal-chat membership, reads only the explicitly selected messages (including their bound attachments when supported) and snapshots UTF-8 files from a native picker through read-only handles. Reparse points, nonlocal path forms and picked files larger than 32 KiB are rejected. Authorized message attachments (JPG/PNG/WebP, PDF, DOCX, TXT/Markdown, XLSX/CSV) reuse verified local media when available or are fetched on demand after confirmation with length and SHA-256 verification into temporary files released upon completion, cancellation, or error; unsupported formats and unreadable/scanned-only inputs fail explicitly without automatic model switching.
+- The send action consumes one in-memory authorization for up to 60 messages and bounded sequential chunks (up to 8 chunks per authorized task when an extracted attachment exceeds single-request limits), sending only the reviewed prompt, selected messages, bound attachments, and picked files to the disclosed HTTPS endpoint with normal certificate validation, including OS-trusted roots for managed gateways. Redirects and retries are disabled. OpenAI and xAI requests set `store: false`. DeepSeek's Responses API is stateless. Provider-side handling remains subject to the provider's terms.
+- Submitted prompts and completed local replies persist in the signed-in account's SQLite profile. Generation placeholders and permissions remain in memory. Cancelling aborts in-flight work and clears the placeholder while retaining the local prompt. A Windows private transition cancels AI tasks originating in or authorized to read that conversation. Explicit sharing publishes the selected reply and authorized source references for the selected audience. Local prompt and reply deletion stay within that device and account. Conversation previews use locally held history.
 
 ## Ordinary chats and files
 
-临时投递、设备游标与回收见 [M1 Local-First RFC](ARCHITECTURE.md#m1-local-first-rfc)。
+临时投递、设备游标与回收见 [M1 Local-First RFC](ARCHITECTURE.md#m1-local-first-rfc)。普通历史删除仅修改本设备 SQLite 和应用管理的会话缓存；不会发送远端撤回或删除联系人/群关系。持久墓碑只保留消息/任务身份，不保存已删除正文；独立 outbox 只保留完成待发任务所需的内容，终态后回收。
 
 - Authenticate users and secure transport; design eventual message E2EE with a standard, reviewed approach rather than inventing cryptography.
 - Bound file sizes/resources, validate transfers, apply integrity checks and avoid overwriting unrelated destination files.
 - Clearly distinguish privacy expectations of normal server-assisted traffic and LAN-only temporary traffic.
 
-M1 使用 Argon2id 保存密码摘要。服务端保存七天会话令牌和安装设备凭据的摘要；会话绑定账号、有效设备和当前 feed epoch。Windows 用用户范围 DPAPI 保存登录令牌和按规范化服务地址及账号隔离的安装凭据。WebView 只收到账号卡片字段。恢复后先向原服务校验身份和设备，再打开本地资料。退出清除保存的登录令牌并尝试撤销在线会话；退役会撤销该设备的会话和投递任务。
+M1 使用 Argon2id 保存密码摘要。服务端保存会话令牌和安装设备凭据的摘要，并将会话绑定至账号、平台、有效设备及当前 feed epoch。Windows 和 Linux 会话有效期为七天。Android 和 iOS 会话有效期为 90 天，在恢复或同步确认时续期，并受服务端设备闲置与退役策略约束。同平台重新登录会撤销前一个令牌。旧客户端缺省平台按 Windows 处理。迁移保留每个账号最近的有效旧会话及所有设备和投递记录。
+
+Windows 通过用户范围 DPAPI 保存凭据，Linux 使用桌面 Secret Service，Android 使用 Android Keystore，iOS 使用 Keychain。WebView 只收到账号卡片字段。客户端恢复会话时先向原服务校验身份和设备，再打开本地资料。退出清除保存的令牌并尝试撤销在线会话，退役会撤销该设备的会话和投递任务。
+
+电脑二维码只包含短期授权凭据，兑换凭据由电脑原生端保存。手机使用当前服务上的有效登录确认授权，电脑再确认账号。二维码两分钟后失效且只能兑换一次。手机退出或同平台被替换后，服务端会删除由该会话批准的待兑换二维码。
 
 远程客户端要求 HTTPS 和正常证书验证。环回开发可用 HTTP。在线服务在有效期内可读 M1 载荷，普通聊天尚无端到端加密。SQLite、暂存和已核验本地附件使用操作系统账号的文件权限。
 
 每次附件分块、预览和内容 ACK 检查当前会话、账号、成员、历史截止点和撤回状态。上传修改由所有者发起并复核发送权限。文件或目录归档上限 256 MiB。服务按账号预留最多 2 GiB 和 256 个传输，全服务上限 16 GiB 和 4,096 个传输。超过配置的期限后停止服务对应载荷；可选自动清理释放数据库空间与上传配额。默认关闭自动清理，生产期限和开关须单独审批。
 
+服务端视频封面和压缩预览使用原附件 UUID 与资源类型寻址，继承 `m1_visible_messages` 的账号受众、成员状态及加入截止点，并检查会话设备认证、撤回和有效期。范围流每个分块重新核验；已经传出的字节无法撤回，失权后停止后续读取。衍生物的字节数计入有效逻辑授权的账号配额与物理存储配额，随最后失效引用之后的物理资源根外键级联回收。转发授权使用目标附件 UUID 重新检查各自受众、期限和撤回，不以资源根 UUID 替代授权。原片及其 SHA-256 不因转码、失败或衍生物清理改变。视频处理仅在 Linux 在线服务中运行，以容器签名和 ffprobe 检测可支持视频流，使用格式和协议白名单、受限临时文件、单任务及子进程 CPU/内存/文件大小/超时限制。转码器不继承数据库环境变量；保持 FFmpeg 系统包安全更新。
+
+转发批次绑定源、账号及至多九个固定目标，逐目标在消息 feed 锁内校验源的当前可见性、发送权限与目标发送权限；已提交目标的授权不随源撤回失效。自然过期重传要求与源消息保留的元数据指纹匹配并核验完整 SHA-256，专用暂存上传不得经普通发布接口发布。源撤回时清除指纹；迁移前无可信指纹的过期附件拒绝重传。转发不是跨会话共享本地缓存。
+
+Windows 和 iOS 的普通聊天预览只访问当前认证资料。接收的会话目录附带本账号的历史截止点，缺少该字段时仍走原有在线预览。临时预览读写复核最近同步的成员状态、截止点、附件有效期、撤回和本机隐藏状态。离线期间其他设备的权限变化在下次成功同步时生效。
+
+Windows 视频封面优先使用已核验的本机原片，缓存仍绑定附件、会话与本机账号。发送中的封面只从同账号、同会话的应用暂存文件生成。封面生成器只读取受限的视频容器和本地文件，限制输出与运行时间。
+
 SQLite 落盘后才发送元数据 ACK。完整保存并校验长度和 SHA-256 后，设备才提交独立的文件内容 ACK。未授权请求统一按不可见处理，授权用户可收到过期回应。内容响应使用 `Cache-Control: private, no-store`。服务端清理只结束数据的在线可用性，WAL、数据库备份、快照和代理需执行各自的留存与访问控制。
 
-Local attachment paths come from a native picker or an explicitly confirmed drop. Pasted images supply bounded image bytes, without a path. Media previews use the same authenticated chunk access as downloads. Image previews check SHA-256 and serve a content type derived from the validated bytes with `nosniff`. Image decoding is limited by input size, dimensions and decoded pixels. Animations are limited to 240 frames and 64 million canvas pixels in total. The app does not extract received archives or overwrite existing destinations.
+Local attachment paths come from a native picker, an explicitly confirmed drop, or a confirmed Windows File Explorer paste. The native app holds the path list behind a single-use ticket and reads files under the current OS account when the user confirms. Pasted images supply bounded image bytes, without a path. Client-side previews of original attachments use the same authenticated chunk access as downloads. Image previews check SHA-256 and serve a content type derived from the validated bytes with `nosniff`. Image decoding is limited by input size, dimensions and decoded pixels. Animations are limited to 240 frames and 64 million canvas pixels in total. The app does not extract received archives.
+
+Windows 附件仅对原生保存对话框确认的现有普通文件授权覆盖。发布前复核目标的文件标识、大小与最后写入时间，再以同目录已经校验 SHA-256 并同步的暂存文件执行一次替换。新路径维持禁止覆盖。权限不足、文件锁或空间不足等失败会保留原件，并提供重试入口。替换成功后才记录保存完成。
 
 Contact approval can only be performed by the recipient. Recall can only be performed by the original sender within five minutes according to server time. Recalled attachments are unavailable through the service, and the app keeps a notice in the timeline. Copies already saved by a recipient remain on that device.
 
@@ -58,9 +89,11 @@ A contact greeting is visible in the two accounts' request lists during its deli
 
 Signed-in users can view account handles and avatars. A profile's cover and bio require the owner's account or an approved contact relationship. Contact remarks and details belong to the viewer's address book and are returned only to that viewer. After confirmation, the desktop decodes and normalizes supported profile images. The service accepts decoded, static PNG data within 2 MiB and 1024 × 1024 pixels for the authenticated account.
 
+Profile snapshots and public profile images (avatars and covers) use the signed-in client’s per-server, per-account, per-device SQLite and `public/` cache directory under the OS user’s permissions or the iOS application sandbox. Cached entries expire after 24 hours; new versions are verified before switching active references, and failed updates preserve the prior authorized version while unreferenced old versions are reclaimed. Contact-only fields also require an approved relationship in the most recently synced directory. A directory update that revokes the relationship removes those entries immediately. While offline, another device’s changes become known at the next successful sync or when the cache expires. The Windows edit menu reads the clipboard on an explicit Paste action in the focused main window. The normal composer can paste a validated clipboard image or offer clipboard files for confirmation. iOS text edits use the system paste action and the Photos picker grants access only to the chosen asset.
+
 服务端复核每个窗口实际提供的序号及当前权限。游标与页绑定到认证的设备。设备间的同步位置彼此独立，前台查看有本设备的精确落盘证明才推进单聊回执。双方开启时，发送者只能查询当前末条自发普通单聊的状态；偏好切换后的资格从提交水位重新计算。未读计数和预览在 SQLite 按可见历史计算。
 
-Delete for me hides the message in the current SQLite profile, including search, quotes, file history and AI selection. An incomplete transfer remains manageable in Transfers. Other devices and other accounts retain their own views. Quotes reference a message in the same conversation and resolve against each viewer's authorized history. Normal drafts live in the signed-in renderer's memory. Private drafts also clear on session termination or disconnect.
+Delete for me hides the message in the current SQLite profile, including search, quotes, file history and AI selection. An unfinished download remains manageable from its existing transfer record in Shared files. Other devices and other accounts retain their own views. Quotes reference a message in the same conversation and resolve against each viewer's authorized history. Normal drafts live in the signed-in renderer's memory. Windows private drafts survive a temporary suspension and clear when the session terminates.
 
 Normal group join codes are renewable bearer invitations available to group members. The server stores a hash and expires each code after seven days. QR admission records a message sequence cutoff, enforced on synchronized messages, previews and file downloads. Existing group members retain the history they could already access.
 

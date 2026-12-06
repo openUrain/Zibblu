@@ -1,207 +1,404 @@
-import { Camera, ImagePlus, MessageSquare, Pencil, QrCode, UserPlus, UserRound, UserRoundMinus } from "lucide-react";
-import { useContext, useEffect, useState } from "react";
+import { FloatingField } from "./floating-field";
+import { Bot, ChevronLeft, ChevronRight, MessageCircle, MoreHorizontal, QrCode, UserRoundMinus } from "lucide-react";
+import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import type { FormEvent, ReactNode } from "react";
 import { api, errorMessage } from "./api";
-import type { Profile, User } from "./api";
-import { MAX_IMAGE_BYTES } from "./attachment-media";
-import { Blank, Dialog, People, PersonAvatar, displayName } from "./common";
+import type { Profile, Session, User } from "./api";
+import { People, PersonAvatar, displayName, placeDialog } from "./common";
+import { actions, t } from "./locale";
+import { phone, useMobileBack } from "./ios";
+import { mobile } from "./platform";
+import { QrContent } from "./qr";
+import { ProfileImageEditor } from "./profile-image";
+import { useMenu, useMenuAnchor } from "./context-menu";
+import { ProfileCache } from "./workspace-cache";
+import { useWorkspaceImage, WorkspaceImages } from "./workspace-image";
 
-const imageTypes = "image/png,image/apng,image/jpeg,image/webp,image/gif,image/bmp,.apng";
-const imageHelp = "PNG, JPEG, WebP, GIF or BMP up to 16 MiB";
+type ImageField = "avatar" | "cover";
+type Page = ImageField | "display_name" | "bio" | "notes" | "greeting" | "qr" | "remove";
 
-export function ProfileContent({ user, relationVersion, refresh, saved, message, code, onRemove, closeAfterSave = false }: {
-  user: User; relationVersion: string; refresh: () => Promise<void>;
-  saved: () => void; message: () => Promise<void>; code: () => void;
-  onRemove?: () => Promise<void>; closeAfterSave?: boolean;
+const profileLabels = (): Record<Page, string> => ({
+  avatar: t("Avatar", "头像"), cover: t("Cover", "封面"), display_name: t("Name", "名称"),
+  bio: t("Bio", "简介"), notes: t("Contact notes", "备注与资料"), greeting: t("Contact request", "添加联系人"),
+  qr: t("My QR code", "我的二维码"),
+  remove: t("Remove contact", "删除联系人"),
+});
+
+function Row({ label, children, choose, disabled, entry }: {
+  label: string; children?: ReactNode; choose: () => void; disabled?: boolean; entry?: Page | "details";
 }) {
-  const { remarks } = useContext(People);
-  const [profile, setProfile] = useState<Profile>();
-  const [retry, setRetry] = useState(0);
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState("");
-  const [editing, setEditing] = useState(false);
-  const [asking, setAsking] = useState(false);
-  const [pendingImage, setPendingImage] = useState<{ kind: "avatar" | "cover"; file: File }>();
-
-  useEffect(() => {
-    let current = true;
-    setProfile(undefined);
-    setFailure("");
-    setEditing(false);
-    setAsking(false);
-    setPendingImage(undefined);
-    void api.profile(user.id).then(value => { if (current) setProfile(value); })
-      .catch(error => { if (current) setFailure(errorMessage(error)); });
-    return () => { current = false; };
-  }, [user.id, relationVersion, retry]);
-
-  async function save(action: () => Promise<void>, notify = false) {
-    if (busy) return;
-    setBusy(true);
-    setFailure("");
-    try {
-      await action();
-      if (notify) {
-        setEditing(false);
-        saved();
-        if (!closeAfterSave) setProfile(await api.profile(user.id));
-      } else {
-        setProfile(await api.profile(user.id));
-      }
-      await refresh();
-    } catch (error) { setFailure(errorMessage(error)); }
-    finally { setBusy(false); }
-  }
-
-  function choose(kind: "avatar" | "cover", file?: File) {
-    if (!file) return;
-    if (file.size > MAX_IMAGE_BYTES) {
-      setPendingImage(undefined);
-      setFailure(`Choose a ${imageHelp}.`);
-      return;
-    }
-    setFailure("");
-    setPendingImage({ kind, file });
-  }
-
-  if (!profile) {
-    return failure ? <Blank icon={<UserRound size={24} />} title="Profile unavailable">
-      <p role="alert">{failure}</p>
-      <button className="button subtle" onClick={() => setRetry(value => value + 1)}>Retry</button>
-    </Blank> : <p className="loading muted" role="status">Loading profile…</p>;
-  }
-
-  const name = profile.notes?.remark || displayName(user, remarks);
-  const own = profile.relation === "own";
-  const contact = profile.relation === "contact";
-
-  return <div className="profile-content">
-    <div className={"profile-banner" + (!own && !contact ? " profile-banner-basic" : "")}>
-      {profile.cover && <img src={api.profileImageUrl(user.id, profile.cover)} alt="" />}
-      {own && editing && <label className="button small profile-image-control" title={imageHelp}><ImagePlus size={14} /> Cover
-        <input type="file" accept={imageTypes} disabled={busy} onChange={event => {
-          choose("cover", event.currentTarget.files?.[0]); event.currentTarget.value = "";
-        }} />
-      </label>}
-    </div>
-    <div className="profile-identity">
-      <div className="profile-avatar">
-        <PersonAvatar user={profile.user} version={profile.avatar} large />
-        {own && editing && <label className="icon-button profile-image-control" title={`Change avatar · ${imageHelp}`}><Camera size={15} />
-          <input type="file" aria-label="Change avatar" accept={imageTypes} disabled={busy} onChange={event => {
-            choose("avatar", event.currentTarget.files?.[0]); event.currentTarget.value = "";
-          }} />
-        </label>}
-      </div>
-      <div className="profile-heading">
-        <h3>{name}</h3>
-        <span className="muted">@{profile.user.handle}</span>
-      </div>
-      <div className="profile-primary-actions">
-        {own && <>
-          <button className="button subtle small" disabled={busy} onClick={code}><QrCode size={15} /> QR code</button>
-          <button className={"button small " + (editing ? "toggled" : "primary")} disabled={busy}
-            onClick={() => { setEditing(!editing); setPendingImage(undefined); setFailure(""); }}>
-            <Pencil size={14} /> {editing ? "Done" : "Edit"}
-          </button>
-        </>}
-        {contact && <>
-          <button className="button primary small" disabled={busy} onClick={async () => {
-            setBusy(true);
-            setFailure("");
-            try { await message(); }
-            catch (error) { setFailure(errorMessage(error)); setBusy(false); }
-          }}><MessageSquare size={15} /> Message</button>
-          <button className={"button small " + (editing ? "toggled" : "subtle")} disabled={busy}
-            onClick={() => { setEditing(!editing); setFailure(""); }}>
-            <Pencil size={14} /> {editing ? "Cancel" : "Edit"}
-          </button>
-          {onRemove && <button className="icon-button danger" disabled={busy} title="Remove contact"
-            aria-label={"Remove " + name} onClick={() => void save(onRemove)}>
-            <UserRoundMinus size={17} />
-          </button>}
-        </>}
-        {profile.relation === "stranger" && !asking && <button className="button primary small" onClick={() => setAsking(true)}>
-          <UserPlus size={15} /> Add contact
-        </button>}
-      </div>
-    </div>
-
-    {own && editing && pendingImage && <div className="profile-image-approval">
-      <p role="status"><strong>{pendingImage.file.name}</strong></p>
-      <p className="muted">Resized to fit. Animations use the first frame.</p>
-      <div className="dialog-actions">
-        <button className="button subtle small" disabled={busy} onClick={() => { setPendingImage(undefined); setFailure(""); }}>Cancel</button>
-        <button className="button primary small" disabled={busy} onClick={() => void save(async () => {
-          await api.setProfileImage(pendingImage.kind, await pendingImage.file.arrayBuffer());
-          setPendingImage(undefined);
-        })}>{busy ? "Saving…" : pendingImage.kind === "avatar" ? "Use as avatar" : "Use as cover"}</button>
-      </div>
-    </div>}
-
-    {!editing && (own || contact) && <dl className="profile-details">
-      {profile.bio && <div className="profile-detail-row"><dt>Bio</dt><dd>{profile.bio}</dd></div>}
-      {contact && profile.notes?.remark && <div className="profile-detail-row"><dt>Remark</dt><dd>{profile.notes.remark}</dd></div>}
-      {contact && profile.notes?.contact_info && <div className="profile-detail-row"><dt>Notes</dt><dd>{profile.notes.contact_info}</dd></div>}
-    </dl>}
-
-    {own && editing && <form className="profile-fields" key={profile.bio} onSubmit={event => {
-      event.preventDefault();
-      const bio = String(new FormData(event.currentTarget).get("bio") ?? "");
-      void save(() => api.setBio(bio), true);
-    }}>
-      <label className="field-label">Bio
-        <textarea name="bio" rows={3} maxLength={300} defaultValue={profile.bio ?? ""} readOnly={busy} placeholder="Short bio" />
-      </label>
-      <div className="dialog-actions">
-        <button className="button subtle" type="button" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
-        <button className="button primary" disabled={busy}>{busy ? "Saving…" : "Save"}</button>
-      </div>
-    </form>}
-
-    {contact && editing && profile.notes && <form className="profile-fields" key={JSON.stringify(profile.notes)} onSubmit={event => {
-      event.preventDefault();
-      const fields = new FormData(event.currentTarget);
-      void save(() => api.setContactNotes(user.id, {
-        remark: String(fields.get("remark") ?? ""), contact_info: String(fields.get("contact_info") ?? ""),
-      }), true);
-    }}>
-      <label className="field-label">Remark
-        <input name="remark" defaultValue={profile.notes.remark} maxLength={64} readOnly={busy} placeholder="Local alias" />
-      </label>
-      <label className="field-label">Private notes
-        <textarea name="contact_info" defaultValue={profile.notes.contact_info} maxLength={300} rows={2} readOnly={busy} placeholder="Visible only to you" />
-      </label>
-      <div className="dialog-actions">
-        <button className="button subtle" type="button" disabled={busy} onClick={() => setEditing(false)}>Cancel</button>
-        <button className="button primary" disabled={busy}>{busy ? "Saving…" : "Save"}</button>
-      </div>
-    </form>}
-
-    {asking && profile.relation === "stranger" && <form className="profile-fields" onSubmit={event => {
-      event.preventDefault();
-      const greeting = String(new FormData(event.currentTarget).get("greeting") ?? "");
-      void save(() => api.addContact(user.id, greeting));
-    }}>
-      <label className="field-label">Greeting <small className="muted">Sent after approval</small>
-        <textarea name="greeting" rows={2} maxLength={200} autoFocus placeholder="Optional introduction" />
-      </label>
-      <div className="dialog-actions">
-        <button className="button subtle" type="button" disabled={busy} onClick={() => setAsking(false)}>Cancel</button>
-        <button className="button primary" disabled={busy}>{busy ? "Sending…" : "Send request"}</button>
-      </div>
-    </form>}
-
-    {profile.relation === "incoming" && <p className="muted profile-status-note">Pending incoming request in Contacts.</p>}
-    {profile.relation === "outgoing" && <p className="muted profile-status-note" role="status">Contact request sent.</p>}
-    {failure && <p className="inline-error" role="alert">{failure}</p>}
-  </div>;
+  return <button className="profile-row" disabled={disabled} onClick={choose} data-profile-entry={entry}>
+    <span>{label}</span><span className="profile-value">{children}</span><ChevronRight size={17} aria-hidden />
+  </button>;
 }
 
-export function ProfileView({ user, relationVersion, close, refresh, saved, message, code }: {
-  user: User; relationVersion: string; close: () => void; refresh: () => Promise<void>;
-  saved: () => void; message: () => Promise<void>; code: () => void;
+export function AssistantContact({ id, name, remark, save, message, close }: {
+  id: string; name: string; remark: string; save: (remark: string) => void; message: () => void; close: () => void;
 }) {
-  return <Dialog title={relationVersion === "own" ? "Your profile" : "Profile"} className="profile-dialog" close={close}>
-    <ProfileContent {...{ user, relationVersion, refresh, saved, message, code }} closeAfterSave />
-  </Dialog>;
+  const [editing, setEditing] = useState(false);
+  const [failure, setFailure] = useState("");
+  const back = () => {
+    if (editing) { setEditing(false); setFailure(""); }
+    else close();
+  };
+  const title = editing ? t("Remark", "备注名") : t("Profile", "个人资料");
+  return <section className="profile-page contact-profile" data-contact-detail={id} aria-label={title}
+    onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); back(); } }}>
+    <header className="profile-header">
+      <button className="icon-button" type="button" onClick={back} aria-label={actions.back}><ChevronLeft size={25} /></button>
+      <h1>{title}</h1>
+    </header>
+    <div className="profile-content">
+      {editing ? <form className="profile-fields" onSubmit={event => {
+        event.preventDefault();
+        try {
+          save(String(new FormData(event.currentTarget).get("remark") ?? "").trim());
+          back();
+        } catch (error) { setFailure(errorMessage(error)); }
+      }}>
+        <FloatingField label={t("Remark", "备注名")} name="remark" maxLength={64} defaultValue={remark} autoFocus />
+        <div className="dialog-actions">
+          <button className="button subtle" type="button" onClick={back}>{actions.cancel}</button>
+          <button className="button primary" type="submit">{actions.save}</button>
+        </div>
+      </form> : <>
+        <div className="profile-person">
+          <span className="avatar large ai-builtin-avatar"><Bot size={24} aria-hidden /></span><div><h2>{name}</h2></div>
+        </div>
+        <div className="profile-rows"><Row label={t("Remark", "备注")} choose={() => setEditing(true)}>{remark}</Row></div>
+        <button className="button primary profile-direct" type="button" onClick={message}><MessageCircle size={18} /> {t("Message", "发消息")}</button>
+      </>}
+      {failure && <p className="inline-error" role="alert">{failure}</p>}
+    </div>
+  </section>;
+}
+
+export function ProfileView({ session, user, relationVersion, reconnecting, close, refresh, edited, message,
+  popup, point, active = true, onContactUnavailable, cache, directoryVersion }: {
+  session: Session; user: User; relationVersion: string; reconnecting: boolean;
+  close: () => void; refresh: () => Promise<void>; edited: (id: string, patch: Partial<Profile>) => void;
+  popup?: boolean; point?: { x: number; y: number }; message?: () => Promise<void>;
+  active?: boolean; onContactUnavailable?: (id: string) => void;
+  cache: ProfileCache; directoryVersion: string;
+}) {
+  const labels = profileLabels();
+  const { remarks, avatars } = useContext(People);
+  const openMenu = useMenu();
+  const menuAnchor = useMenuAnchor();
+  const more = useRef<HTMLButtonElement>(null);
+  const own = user.id === session.user.id;
+  const [temporaryCache] = useState(() => new ProfileCache());
+  const shared = own || relationVersion === "contact";
+  const source = shared ? cache : temporaryCache;
+  const cacheKey = user.id + "/" + (own ? "own" : relationVersion);
+  const current = useSyncExternalStore(source.subscribe, () => source.get(cacheKey));
+  const [page, setPage] = useState<Page>();
+  const [photo, setPhoto] = useState<ArrayBuffer>();
+  const [picking, setPicking] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState("");
+  const [loadError, setLoadError] = useState("");
+  const [saved, setSaved] = useState(false);
+  const [retry, setRetry] = useState(0);
+  const wasReconnecting = useRef(reconnecting);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  const outsidePress = useRef(false);
+  const returnEntry = useRef<Page | "details">(undefined);
+  const directoryDetail = !!onContactUnavailable && !popup;
+  const profile = current && current.expires_at > Date.now() ? current.profile : undefined;
+  const contact = profile?.relation === "contact";
+  const contactLayout = contact || (shared && !own && !profile && relationVersion === "contact");
+
+  useEffect(() => {
+    const reconnected = wasReconnecting.current && !reconnecting;
+    wasReconnecting.current = reconnecting;
+    if (!active) {
+      setPage(undefined);
+      setSaveError("");
+      setSaved(false);
+      return;
+    }
+    let mounted = true;
+    async function read(force = false) {
+      try {
+        await source.load(cacheKey, directoryVersion,
+          () => shared ? api.cachedProfile(user.id) : Promise.resolve(null),
+          () => api.profile(user.id), force);
+        if (!mounted) return;
+        const current = source.get(cacheKey);
+        if (onContactUnavailable && current && current.profile.relation !== "contact") onContactUnavailable(user.id);
+        setLoadError("");
+      } catch (error) {
+        if (!mounted) return;
+        const status = typeof error === "object" && error && "status" in error ? error.status : undefined;
+        if (status === 401 || status === 403 || status === 404) onContactUnavailable?.(user.id);
+        setLoadError(errorMessage(error));
+      }
+    }
+    void read(reconnected || retry > 0);
+    const interval = window.setInterval(() => void read(), 60_000);
+    return () => { mounted = false; window.clearInterval(interval); };
+  }, [user.id, source, cacheKey, directoryVersion, retry, reconnecting, active, onContactUnavailable, shared]);
+
+  useEffect(() => {
+    if (!current) return;
+    const timer = window.setTimeout(() => {
+      setRetry(value => value + 1);
+    }, Math.max(0, current.expires_at - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [current]);
+
+  useEffect(() => {
+    if (!popup && !directoryDetail && page === undefined) backButton.current?.focus({ preventScroll: true });
+  }, [page, popup, directoryDetail]);
+
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
+  useLayoutEffect(() => {
+    if (!popup) return;
+    const entry = returnEntry.current;
+    returnEntry.current = undefined;
+    if (entry) {
+      const trigger = dialog.current?.querySelector<HTMLButtonElement>(`[data-profile-entry="${entry}"]:enabled`);
+      (trigger ?? backButton.current)?.focus();
+    }
+  }, [page, popup]);
+
+  useLayoutEffect(() => {
+    const element = dialog.current;
+    if (!point || !element) return;
+    const position = () => placeDialog(element, point.x, point.y, true);
+    position();
+    const observer = new ResizeObserver(position);
+    observer.observe(element);
+    window.addEventListener("resize", position);
+    return () => { observer.disconnect(); window.removeEventListener("resize", position); };
+  }, [point]);
+
+  function show(next: Page | undefined) {
+    if (popup && next === undefined) returnEntry.current = page;
+    if (directoryDetail && next === undefined) requestAnimationFrame(() => backButton.current?.focus({ preventScroll: true }));
+    setSaveError("");
+    setSaved(false);
+    setPhoto(undefined);
+    setPage(next);
+  }
+
+  function back() {
+    if (busy || picking) return;
+    if (page) show(undefined);
+    else close();
+  }
+  useMobileBack(back, 10);
+
+  async function pick(field: ImageField) {
+    const trigger = document.activeElement;
+    setPicking(true);
+    setSaveError("");
+    try {
+      const image = await api.pickImage(true);
+      if (image.byteLength) {
+        setPhoto(image);
+        setPage(field);
+        return;
+      }
+    } catch (error) {
+      setSaveError(errorMessage(error));
+    } finally {
+      setPicking(false);
+    }
+    if (popup && trigger instanceof HTMLElement) requestAnimationFrame(() => trigger.focus());
+  }
+
+  async function save(action: () => Promise<Partial<Profile>>) {
+    if (busy) return;
+    setBusy(true);
+    setSaveError("");
+    try {
+      const patch = await action();
+      source.patch(user.id, patch);
+      edited(user.id, patch);
+      show(undefined);
+      setSaved(true);
+      void refresh();
+    } catch (error) {
+      setSaveError(errorMessage(error));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const fields = new FormData(event.currentTarget);
+    const value = String(fields.get("value") ?? "").trim();
+    void save(async () => {
+      if (page === "display_name") {
+        await api.setDisplayName(value);
+        return { display_name: value || null };
+      }
+      if (page === "bio") {
+        await api.setBio(value);
+        return { bio: value };
+      }
+      if (page === "notes") {
+        const notes = { remark: value, contact_info: String(fields.get("details") ?? "").trim() };
+        await api.setContactNotes(user.id, notes);
+        return { notes };
+      }
+      await api.addContact(user.id, value);
+      return { relation: "outgoing" };
+    });
+  }
+
+  const workspaceImages = useContext(WorkspaceImages);
+  const coverVersion = profile?.cover;
+  const cachedCover = workspaceImages && shared && coverVersion;
+  const { url: coverImage } = useWorkspaceImage(cachedCover ? `cover/${user.id}/${coverVersion}` : undefined,
+    user.id, coverVersion ?? undefined, current?.expires_at, retry, active);
+  const cover = cachedCover ? coverImage : coverVersion ? api.profileImageUrl(user.id, coverVersion) : undefined;
+  const avatar = avatars[user.id] ?? profile?.avatar;
+  useLayoutEffect(() => {
+    if (!workspaceImages || !shared) return;
+    const prefix = `cover/${user.id}/`;
+    workspaceImages.cache.retain(key => !key.startsWith(prefix) || key === prefix + coverVersion);
+  }, [workspaceImages?.cache, shared, user.id, coverVersion]);
+
+  if (!active) return null;
+
+  const name = remarks[user.id] || profile?.notes?.remark || profile?.display_name || displayName(user, remarks);
+  const photoPage = page === "avatar" || page === "cover";
+  const editor = page && (own || (page === "notes" || page === "remove" ? contact : profile?.relation === "stranger"));
+  const title = editor ? labels[page] : own ? t("Personal information", "个人信息") : t("Profile", "个人资料");
+  const saveLabel = busy ? actions.saving : saveError ? actions.retry : page === "greeting" ? t("Send", "发送") : actions.save;
+  const qrName = labels.qr;
+  const card = (popup || (mobile && !phone && own)) && !page;
+  const quickCard = popup && card;
+
+  const content = <section className={"profile-page" + (own ? "" : " contact-profile")}
+    data-contact-detail={directoryDetail ? user.id : undefined} aria-label={popup ? undefined : title} onKeyDown={event => {
+    if (!popup && event.key === "Escape") { event.stopPropagation(); back(); }
+  }}>
+    <header className={"profile-header" + (quickCard ? " profile-card-header" : "")}>
+      {!quickCard && <button className="icon-button" type="button" ref={backButton} onClick={back} disabled={busy || picking}
+        aria-label={actions.back}><ChevronLeft size={25} /></button>}
+      <h1 id={heading} className={quickCard ? "sr-only" : undefined}>{title}</h1>
+      {!quickCard && contactLayout && !editor && <button className="icon-button" type="button" ref={more} disabled={busy || !contact}
+        aria-label={t("Contact actions", "联系人操作")} aria-haspopup="menu" aria-expanded={!!menuAnchor && menuAnchor === more.current}
+        onClick={event => openMenu(event.currentTarget, [
+          { label: labels.remove, icon: <UserRoundMinus size={18} />, action: () => show("remove") },
+        ])}><MoreHorizontal size={23} /></button>}
+    </header>
+    <div className="profile-content">
+      {editor && photoPage && photo && <ProfileImageEditor key={page} source={photo} kind={page}
+        disabled={busy} saveLabel={saveLabel} cancel={back} save={crop => {
+          void save(async () => ({ [page]: await api.setProfileImage(page, await crop()) }));
+        }} />}
+      {editor && page === "qr" && <QrContent code={{ kind: "contact", name: qrName, value: session.user.handle }} server={session.server} />}
+      {editor && page === "remove" && <>
+        <p>{t("Remove this person from your contacts?", "删除这位联系人？")}</p>
+        <div className="dialog-actions">
+          <button className="button subtle" disabled={busy} onClick={back}>{actions.cancel}</button>
+          <button className="button danger" disabled={busy} onClick={async () => {
+            setBusy(true);
+            setSaveError("");
+            try {
+              await api.removeContact(user.id);
+              if (onContactUnavailable) onContactUnavailable(user.id);
+              else close();
+              void refresh();
+            } catch (error) { setSaveError(errorMessage(error)); setBusy(false); }
+          }}>{saveError ? actions.retry : labels.remove}</button>
+        </div>
+      </>}
+      {editor && !photoPage && page !== "qr" && page !== "remove" && <form className="profile-fields" key={page} onSubmit={submit}>
+        {page === "bio" || page === "greeting"
+            ? <FloatingField multiline label={labels[page]} name="value" maxLength={page === "bio" ? 300 : 200} rows={4} readOnly={busy} autoFocus
+              defaultValue={page === "bio" ? profile?.bio ?? "" : ""} />
+            : <FloatingField label={page === "notes" ? t("Remark", "备注名") : labels[page]} name="value" maxLength={64} readOnly={busy} autoFocus
+              defaultValue={page === "notes" ? profile?.notes?.remark ?? "" : profile?.display_name ?? ""} />}
+        {page === "notes" && <>
+          <FloatingField multiline label={t("Contact details", "联系资料")} name="details" rows={3} maxLength={300} readOnly={busy} defaultValue={profile?.notes?.contact_info ?? ""} />
+          <small>{t("Only you can see these details.", "仅自己可见。")}</small>
+        </>}
+        <div className="dialog-actions">
+          <button type="button" className="button subtle" onClick={back} disabled={busy}>{actions.cancel}</button>
+          <button className="button primary" disabled={busy}>{saveLabel}</button>
+        </div>
+      </form>}
+      {!editor && <>
+        {card ? <>
+          {coverVersion && <div className="profile-cover">{cover && <img src={cover} alt="" />}</div>}
+          <PersonAvatar user={user} version={avatar} large />
+          <dl className="quick-profile-fields">
+            {[
+              [t("Nickname", "昵称"), profile?.display_name],
+              [t("Username", "账号"), user.handle],
+              [t("Remark", "备注"), contact && relationVersion === "contact" ? profile?.notes?.remark : ""],
+              [t("Phone", "电话"), ""],
+              [t("Signature", "个性签名"), profile?.bio],
+              [t("Added via", "添加方式"), ""],
+              [t("Date added", "添加日期"), ""],
+            ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+          </dl>
+          {profile?.relation === "outgoing" && <p role="status">{t("Contact request sent.", "好友请求已发送。")}</p>}
+        </> : own ? <div className="profile-rows">
+          <Row label={labels.avatar} entry="avatar" choose={() => void pick("avatar")} disabled={!profile || picking}>
+            <PersonAvatar user={user} version={avatar} large />
+          </Row>
+          <Row label={labels.display_name} entry="display_name" choose={() => show("display_name")} disabled={!profile}>{name}</Row>
+          <div className="profile-row profile-static"><span>{t("Username", "账号")}</span><span className="profile-value">@{user.handle}</span></div>
+          <Row label={labels.cover} entry="cover" choose={() => void pick("cover")} disabled={!profile || picking}>
+            {cover && <img className="profile-cover-thumb" src={cover} alt="" />}
+          </Row>
+          <Row label={labels.bio} entry="bio" choose={() => show("bio")} disabled={!profile}>{profile?.bio}</Row>
+          {phone && <Row label={qrName} entry="qr" choose={() => show("qr")}><QrCode size={21} /></Row>}
+        </div> : <>
+          <div className="profile-person"><PersonAvatar user={user} version={avatar} large />
+            <div><h2>{name}</h2><small className="muted">@{user.handle}</small></div>
+          </div>
+          {coverVersion && <div className="profile-cover">{cover && <img src={cover} alt="" />}</div>}
+          {profile?.bio && <p className="profile-bio">{profile.bio}</p>}
+          {contactLayout && <div className="profile-rows"><Row label={labels.notes} disabled={!contact} choose={() => show("notes")}>{profile?.notes?.remark}</Row></div>}
+          {contactLayout && message && <button className="button primary profile-direct" disabled={busy || !contact} onClick={async () => {
+            setBusy(true);
+            setSaveError("");
+            try { await message(); }
+            catch (error) { setSaveError(errorMessage(error)); }
+            finally { setBusy(false); }
+          }}><MessageCircle size={18} /> {t("Message", "发消息")}</button>}
+          {profile?.relation === "stranger" && <button className="button primary profile-direct" onClick={() => show("greeting")}>
+            {t("Add contact", "添加联系人")}
+          </button>}
+          {profile?.relation === "incoming" && <p className="muted">{t("Respond to this request in Contacts.", "在联系人中处理此请求。")}</p>}
+          {profile?.relation === "outgoing" && <p className="muted" role="status">{t("Contact request sent.", "好友请求已发送。")}</p>}
+        </>}
+        <div className="profile-status" role="status">
+          {loadError ? <><span>{loadError}</span><button className="text-button" onClick={() => setRetry(value => value + 1)}>{actions.retry}</button></>
+            : saved ? actions.saved : !profile ? t("Loading profile…", "正在读取资料…") : null}
+        </div>
+      </>}
+      {saveError && <p className="inline-error" role="alert">{saveError}</p>}
+    </div>
+  </section>;
+  if (!popup) return content;
+  return <dialog className="profile-popup" ref={dialog} aria-labelledby={heading}
+    onCancel={event => { event.preventDefault(); back(); }}
+    onPointerDown={event => {
+      const { left, top, right, bottom } = event.currentTarget.getBoundingClientRect();
+      outsidePress.current = event.target === event.currentTarget
+        && (event.clientX < left || event.clientX >= right || event.clientY < top || event.clientY >= bottom);
+    }}
+    onClick={event => {
+      if (outsidePress.current && event.target === event.currentTarget) back();
+      outsidePress.current = false;
+    }}>
+    {content}
+  </dialog>;
 }

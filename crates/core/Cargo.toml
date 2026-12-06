@@ -7,21 +7,25 @@ license.workspace = true
 
 [features]
 client = [
-  "dep:anyhow", "dep:reqwest", "dep:serde_json", "dep:sha2", "dep:sqlx",
+  "dep:anyhow", "dep:base64", "dep:flate2", "dep:quick-xml", "dep:reqwest", "dep:serde_json", "dep:sha2", "dep:sqlx",
   "dep:rustls", "dep:tempfile", "dep:thiserror", "dep:tokio", "dep:walkdir", "dep:windows-sys", "dep:zeroize", "dep:zip",
+  "dep:jni", "dep:ndk-context",
 ]
+desktop-secrets = ["client"]
 private-chat = [
-  "dep:anyhow", "dep:hickory-resolver", "dep:if-addrs", "dep:ipnet", "dep:mdns-sd",
+  "dep:anyhow", "dep:hickory-resolver", "dep:if-addrs", "dep:ipnet", "dep:libc", "dep:mdns-sd",
   "dep:quinn", "dep:rcgen", "dep:ring", "dep:serde_json", "dep:sha2",
   "dep:tokio", "dep:x509-parser", "tokio/net", "tokio/time",
 ]
 
 [dependencies]
 anyhow = { workspace = true, optional = true }
+base64 = { version = "0.22", optional = true }
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"], optional = true }
 hickory-resolver = { version = "0.25", default-features = false, features = ["tokio", "system-config"], optional = true }
 if-addrs = { version = "0.15", optional = true }
 ipnet = { version = "2", optional = true }
-mdns-sd = { version = "0.21", default-features = false, features = ["async"], optional = true }
+quick-xml = { version = "0.42", optional = true }
 quinn = { version = "0.11", default-features = false, features = ["runtime-tokio", "rustls-ring"], optional = true }
 rcgen = { version = "0.14", default-features = false, features = ["ring"], optional = true }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json"], optional = true }
@@ -38,7 +42,17 @@ uuid.workspace = true
 walkdir = { version = "2", optional = true }
 x509-parser = { version = "0.18", optional = true }
 zeroize = { version = "1", optional = true }
-zip = { version = "4.6", default-features = false, optional = true }
+zip = { version = "4.6", default-features = false, features = ["deflate-flate2-zlib-rs"], optional = true }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography"], optional = true }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_Storage_FileSystem"], optional = true }
+
+[target.'cfg(not(target_os = "ios"))'.dependencies]
+mdns-sd = { version = "0.21", default-features = false, features = ["async"], optional = true }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+libc = { version = "0.2", optional = true }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni = { version = "0.21", optional = true }
+ndk-context = { version = "0.1", optional = true }

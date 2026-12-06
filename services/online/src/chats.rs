@@ -20,12 +20,13 @@ struct ChatRow {
     title: Option<String>,
     members: DbJson<Vec<User>>,
     created_at: i64,
+    joined_after: i64,
 }
 
 pub(crate) async fn directory(db: &mut PgConnection, account: Uuid) -> Result<Directory> {
     let contacts = sqlx::query_as::<_, (Uuid, String, String)>(
         "SELECT a.id, a.handle, c.remark FROM contacts c JOIN accounts a ON a.id = c.contact_id
-         WHERE c.owner_id = $1 ORDER BY a.handle",
+         WHERE c.owner_id = $1 AND a.revoked_at IS NULL ORDER BY a.handle",
     )
     .bind(account)
     .fetch_all(&mut *db)
@@ -35,13 +36,13 @@ pub(crate) async fn directory(db: &mut PgConnection, account: Uuid) -> Result<Di
                 CASE WHEN r.greeting_expires_at > statement_timestamp() THEN r.greeting ELSE '' END
          FROM contact_requests r
          JOIN accounts a ON a.id = CASE WHEN r.recipient_id = $1 THEN r.requester_id ELSE r.recipient_id END
-         WHERE r.requester_id = $1 OR r.recipient_id = $1 ORDER BY a.handle",
+         WHERE (r.requester_id = $1 OR r.recipient_id = $1) AND a.revoked_at IS NULL ORDER BY a.handle",
     )
     .bind(account)
     .fetch_all(&mut *db)
     .await?;
     let conversations = sqlx::query_as::<_, ChatRow>(
-        "SELECT c.id, c.title, roster.members, c.created_at
+        "SELECT c.id, c.title, roster.members, c.created_at, own.joined_after
          FROM members own JOIN conversations c ON own.conversation_id = c.id
          JOIN LATERAL (
              SELECT jsonb_agg(jsonb_build_object('id', a.id, 'handle', a.handle) ORDER BY a.handle) AS members
@@ -67,7 +68,14 @@ pub(crate) async fn directory(db: &mut PgConnection, account: Uuid) -> Result<Di
     let avatars = sqlx::query_as::<_, (Uuid, Uuid)>(
         "SELECT account_id, version FROM profile_images WHERE kind = 'avatar' AND account_id = ANY($1)",
     ).bind(&people).fetch_all(&mut *db).await?;
+    let names = sqlx::query_as::<_, (Uuid, String)>(
+        "SELECT id, display_name FROM accounts WHERE id = ANY($1) AND display_name <> ''",
+    )
+    .bind(&people)
+    .fetch_all(&mut *db)
+    .await?;
     Ok(Directory {
+        names: names.into_iter().collect(),
         contacts: contacts
             .iter()
             .map(|(id, handle, _)| User {
@@ -98,12 +106,17 @@ pub(crate) async fn directory(db: &mut PgConnection, account: Uuid) -> Result<Di
                 id: row.id,
                 title: row.title,
                 members: row.members.0,
+                joined_after: Some(row.joined_after),
                 activity_at: row.created_at,
                 preview: None,
+                preview_attachment_kind: None,
                 preview_seq: None,
                 latest_seq: 0,
                 unread: 0,
                 read_through: 0,
+                pinned: false,
+                manual_unread: false,
+                muted: false,
             })
             .collect(),
     })
@@ -252,7 +265,7 @@ pub(crate) async fn send(
 ) -> Result<Json<Publication>> {
     let text = input.text.trim();
     if text.is_empty() || text.len() > MAX_MESSAGE_BYTES || text.contains('\0') {
-        return Err(Error::bad("Enter a message up to 8 KiB."));
+        return Err(Error::bad("Enter a message up to 64 KiB without NUL characters."));
     }
     let mut tx = app.db.begin().await?;
     lock_message_feed(&mut tx).await?;
@@ -433,9 +446,11 @@ pub(crate) async fn recall(
     auth.require(&mut tx).await?;
     let (already, in_time): (bool, bool) = sqlx::query_as(
         "SELECT recall_seq IS NOT NULL,
-                created_at + $4 >= (extract(epoch FROM clock_timestamp()) * 1000)::BIGINT
+                (CASE WHEN ai_provider IS NULL THEN created_at
+                      ELSE (extract(epoch FROM published_at) * 1000)::BIGINT END) + $4
+                    >= (extract(epoch FROM clock_timestamp()) * 1000)::BIGINT
          FROM m1_visible_messages WHERE seq = $1 AND conversation_id = $2
-           AND account_id = $3 AND sender_id = $3 AND ai_provider IS NULL",
+           AND account_id = $3 AND sender_id = $3",
     )
     .bind(seq)
     .bind(id)
@@ -453,7 +468,7 @@ pub(crate) async fn recall(
         ));
     }
     let event: i64 = sqlx::query_scalar(
-        "UPDATE messages SET recall_seq = nextval(pg_get_serial_sequence('messages', 'seq')), text = NULL
+        "UPDATE messages SET recall_seq = nextval(pg_get_serial_sequence('messages', 'seq')), text = NULL, attachment_fingerprint = NULL
          WHERE seq = $1 RETURNING recall_seq",
     ).bind(seq).fetch_one(&mut *tx).await?;
     sqlx::query(
@@ -482,6 +497,8 @@ pub(crate) async fn publish_ai_reply(
         || input.readers.is_empty()
         || input.readers.len() >= MAX_GROUP_MEMBERS
         || input.readers.contains(&auth.user_id)
+        || input.sources.len() > 64
+        || input.sources.iter().any(|source| source.number == 0 || source.number > 64 || source.seq <= 0)
     {
         return Err(Error::bad(
             "Choose chat members and an AI reply up to 24 KiB.",
@@ -535,6 +552,17 @@ pub(crate) async fn publish_ai_reply(
     .bind(&readers)
     .execute(&mut *tx)
     .await?;
+    for source in input.sources {
+        sqlx::query(
+            "INSERT INTO ai_reply_sources (reply_seq, number, source_seq, attachment_id)
+             SELECT $1, $2, m.seq, $3 FROM m1_visible_messages m
+             WHERE m.seq = $4 AND m.account_id = $5 AND m.recall_seq IS NULL
+               AND coalesce(m.expires_at > statement_timestamp(), true)
+               AND ($3::uuid IS NULL AND m.text IS NOT NULL OR m.attachment_id = $3)
+             ON CONFLICT DO NOTHING",
+        ).bind(seq).bind(source.number as i32).bind(source.attachment_id).bind(source.seq).bind(auth.user_id)
+            .execute(&mut *tx).await?;
+    }
     sync::dispatch(&mut tx, seq).await?;
     let publication = sync::publication(&mut tx, seq).await?;
     tx.commit().await?;

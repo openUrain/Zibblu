@@ -1,17 +1,19 @@
 use super::{Api, Client, OnlineError};
-use crate::{Device, DeviceLogin, DeviceSession, Session, valid_handle};
+use crate::{Device, DeviceSession, Session, valid_handle};
 use anyhow::{Context, Result, ensure};
-use reqwest::{Method, StatusCode};
+use reqwest::{Method, RequestBuilder, StatusCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
     fs,
-    io::{ErrorKind, Read, Write},
     path::{Path, PathBuf},
     sync::Arc,
 };
 use uuid::Uuid;
 use zeroize::{Zeroize, Zeroizing};
+
+#[cfg(not(any(target_os = "ios", target_os = "android", all(target_os = "linux", feature = "desktop-secrets"))))]
+use std::io::{ErrorKind, Read, Write};
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct Installation {
@@ -32,7 +34,7 @@ fn protect(bytes: &[u8], encrypt: bool, scope: &[u8]) -> Result<Vec<u8>> {
     crate::dpapi::transform(bytes, scope, encrypt)
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "ios", target_os = "android", all(target_os = "linux", feature = "desktop-secrets"))))]
 fn protect(bytes: &[u8], _: bool, _: &[u8]) -> Result<Vec<u8>> {
     Ok(bytes.to_vec())
 }
@@ -45,6 +47,7 @@ impl Installation {
         }
     }
 
+    #[cfg(not(any(target_os = "ios", target_os = "android", all(target_os = "linux", feature = "desktop-secrets"))))]
     fn load(path: &Path, scope: &[u8]) -> Result<Option<Self>> {
         let file = match fs::File::open(path) {
             Ok(file) => file,
@@ -58,6 +61,7 @@ impl Installation {
         Ok(Some(serde_json::from_slice(&plain)?))
     }
 
+    #[cfg(not(any(target_os = "ios", target_os = "android", all(target_os = "linux", feature = "desktop-secrets"))))]
     fn save(&self, path: &Path, scope: &[u8]) -> Result<()> {
         let plain = Zeroizing::new(serde_json::to_vec(self)?);
         let sealed = Zeroizing::new(protect(&plain, true, scope)?);
@@ -67,6 +71,40 @@ impl Installation {
         file.as_file().sync_all()?;
         file.persist(path)?;
         Ok(())
+    }
+
+    #[cfg(target_os = "ios")]
+    fn load(_: &Path, scope: &[u8]) -> Result<Option<Self>> {
+        let account = format!("installation/{:x}", Sha256::digest(scope));
+        crate::keychain::read_secret(&account, 4096)?
+            .map(|plain| serde_json::from_slice(&plain).map_err(Into::into))
+            .transpose()
+    }
+
+    #[cfg(target_os = "ios")]
+    fn save(&self, _: &Path, scope: &[u8]) -> Result<()> {
+        let account = format!("installation/{:x}", Sha256::digest(scope));
+        let plain = Zeroizing::new(serde_json::to_vec(self)?);
+        crate::keychain::store_secret(&account, &plain)
+    }
+
+    #[cfg(any(target_os = "android", all(target_os = "linux", feature = "desktop-secrets")))]
+    fn secret_account(path: &Path, scope: &[u8]) -> Result<String> {
+        let directory = path.parent().context("Missing device directory")?;
+        Ok(crate::platform_secrets::account_at(directory, &format!("installation/{:x}", Sha256::digest(scope))))
+    }
+
+    #[cfg(any(target_os = "android", all(target_os = "linux", feature = "desktop-secrets")))]
+    fn load(path: &Path, scope: &[u8]) -> Result<Option<Self>> {
+        crate::platform_secrets::read_secret(&Self::secret_account(path, scope)?, 4096)?
+            .map(|plain| serde_json::from_slice(&plain).map_err(Into::into))
+            .transpose()
+    }
+
+    #[cfg(any(target_os = "android", all(target_os = "linux", feature = "desktop-secrets")))]
+    fn save(&self, path: &Path, scope: &[u8]) -> Result<()> {
+        let plain = Zeroizing::new(serde_json::to_vec(self)?);
+        crate::platform_secrets::store_secret(&Self::secret_account(path, scope)?, &plain)
     }
 }
 
@@ -79,10 +117,12 @@ impl Client {
     pub(super) async fn sign_in(
         data: &Path,
         mut api: Api,
-        credentials: crate::Credentials,
-        register: bool,
+        handle: &str,
+        retry_retired: bool,
+        expected_account: Option<Uuid>,
+        request: impl Fn(&Api, &str) -> RequestBuilder,
     ) -> Result<Arc<Self>> {
-        let handle = credentials.handle.trim().to_ascii_lowercase();
+        let handle = handle.trim().to_ascii_lowercase();
         ensure!(valid_handle(&handle), "Enter a valid account handle");
         let id = Sha256::digest(format!("{}\n{handle}", api.base));
         let mut scope = SCOPE.to_vec();
@@ -113,36 +153,18 @@ impl Client {
                 fresh
             }
         };
-        let route = if register {
-            "/v2/register"
-        } else {
-            "/v2/login"
-        };
-        let mut login = DeviceLogin {
-            credentials,
-            device_key: installation.key.clone(),
-        };
-        let request = api.request(Method::POST, route).json(&login);
-        let session = match api.json::<Session>(request).await {
+        let session = match api.json::<Session>(request(&api, &installation.key)).await {
             Err(OnlineError::Rejected {
                 status: StatusCode::GONE,
                 ..
-            }) if !register => {
+            }) if retry_retired => {
                 installation = Installation::new();
                 installation.save(&path, &scope)?;
-                login.device_key.zeroize();
-                login.device_key.clone_from(&installation.key);
-                let request = api.request(Method::POST, route).json(&login);
-                login.device_key.zeroize();
-                login.credentials.password.zeroize();
-                api.json(request).await?
+                api.json(request(&api, &installation.key)).await?
             }
-            result => {
-                login.device_key.zeroize();
-                login.credentials.password.zeroize();
-                result?
-            }
+            result => result?,
         };
+        ensure!(expected_account.is_none_or(|account| session.user.id == account), "The account approved for this sign-in changed");
         api.token = Some(session.token);
         let client = Self::open(
             data,

@@ -1,12 +1,32 @@
 mod ai_context;
+mod ai_prompts;
+mod chat_prefs;
 mod device;
 mod local_sync;
+mod media_store;
 mod outbox;
+mod preview_cache;
+mod profile_cache;
+mod recovery;
 mod staging;
+mod storage_stats;
 mod transfer;
 
-pub use ai_context::AiScope;
-pub use transfer::{Direction, Transfer, TransferStatus};
+pub use ai_context::{AiContextMessage, AiScope, AiSearch, AuthorizedAiAttachment};
+pub use ai_prompts::{AiLocalPrompt, AiLocalReply, AiLocalSource, ZIBBLU_ASSISTANT};
+pub use chat_prefs::{ConversationPrefState, sort_conversations};
+pub use media_store::{
+    CacheCleanupReport, ConsistencyReport, MediaDescriptor, MediaVariant, PublicResourceKind,
+    TempFileGuard,
+};
+pub use profile_cache::CachedProfile;
+pub use preview_cache::{IMAGE_THUMBNAIL, VideoStreamChunk, VideoStreamInfo};
+pub use staging::{
+    FileIdentity, FolderEntrySnapshot, SourceChangedError, SourceSnapshot,
+    capture_source_snapshot, open_verified_local_file, verify_file_sample, verify_open_handle,
+};
+pub use storage_stats::{ConversationStorage, StorageStats};
+pub use transfer::{Direction, OriginalDownloadStatus, Transfer, TransferStatus, ViewerForwardItem};
 
 use crate::protocol::*;
 use anyhow::{Context, Result, bail, ensure};
@@ -68,15 +88,24 @@ fn network_error_message(error: &reqwest::Error) -> &'static str {
 
 pub struct Client {
     pub user: User,
+    device_id: Uuid,
     api: Api,
     db: SqlitePool,
     staging: PathBuf,
     managed_files: PathBuf,
+    media_root: PathBuf,
+    active_tmp: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    media_locks: [Mutex<()>; 16],
+    video_stream_locks: [Mutex<()>; 16],
     history_revision: AtomicI64,
     device_re_registered: bool,
     sync_gate: Mutex<()>,
+    profile_gate: Mutex<()>,
+    outbox_gate: Mutex<()>,
     prepare_gate: Mutex<()>,
+    forward_batch_gate: Mutex<()>,
     workers: Mutex<HashMap<JobKey, Active>>,
+    original_video_jobs: Mutex<HashMap<Uuid, transfer::OriginalVideoJob>>,
     closed: AtomicBool,
     server_clock_offset: AtomicI64,
     _profile_lock: File,
@@ -91,7 +120,10 @@ pub struct Page {
 #[derive(Serialize)]
 pub struct SyncUpdate {
     pub directory: Directory,
+    #[cfg(full_client)]
+    pub assistant_chat: crate::Conversation,
     pub recalled: Vec<i64>,
+    pub deleted: Vec<i64>,
     pub server_now: i64,
     pub last_seq: i64,
     pub revision: i64,
@@ -108,6 +140,8 @@ pub struct FileFilter {
     pub name: Option<String>,
     #[serde(default)]
     pub oldest_first: bool,
+    #[serde(default)]
+    pub include_transfer_rows: bool,
 }
 
 impl Client {
@@ -117,7 +151,54 @@ impl Client {
         credentials: Credentials,
         register: bool,
     ) -> Result<Arc<Self>> {
-        Self::sign_in(data_dir, Api::new(address)?, credentials, register).await
+        Self::login_on(data_dir, address, credentials, register, ClientPlatform::Windows).await
+    }
+
+    pub async fn login_on(
+        data_dir: &Path,
+        address: &str,
+        credentials: Credentials,
+        register: bool,
+        platform: ClientPlatform,
+    ) -> Result<Arc<Self>> {
+        let password = zeroize::Zeroizing::new(credentials.password);
+        let route = if register { "/v2/register" } else { "/v2/login" };
+        Self::sign_in(data_dir, Api::new(address)?, &credentials.handle, !register, None, |api, device_key| {
+            #[derive(Serialize)]
+            struct Login<'a> {
+                handle: &'a str,
+                password: &'a str,
+                device_key: &'a str,
+                platform: ClientPlatform,
+            }
+            api.request(Method::POST, route).json(&Login { handle: &credentials.handle, password: &password, device_key, platform })
+        }).await
+    }
+
+    pub async fn start_qr_sign_in(address: &str, platform: ClientPlatform) -> Result<(String, QrLoginChallenge)> {
+        let api = Api::new(address)?;
+        let challenge = api.json(api.request(Method::POST, "/v2/qr-login").json(&platform)).await?;
+        Ok((api.base.to_string(), challenge))
+    }
+
+    pub async fn qr_sign_in_user(address: &str, id: Uuid, key: &str) -> Result<Option<User>> {
+        let api = Api::new(address)?;
+        Ok(api.json(api.request(Method::POST, &format!("/v2/qr-login/{id}/status")).json(&serde_json::json!({"key": key}))).await?)
+    }
+
+    pub async fn login_with_qr(data_dir: &Path, address: &str, user: &User, id: Uuid, key: &str) -> Result<Arc<Self>> {
+        let route = format!("/v2/qr-login/{id}/redeem");
+        Self::sign_in(data_dir, Api::new(address)?, &user.handle, true, Some(user.id), |api, device_key| {
+            api.request(Method::POST, &route).json(&serde_json::json!({"key": key, "device_key": device_key}))
+        }).await
+    }
+
+    pub async fn approve_qr_sign_in(&self, address: &str, id: Uuid, key: &str) -> Result<()> {
+        self.ensure_open()?;
+        ensure!(Api::new(address)?.base == self.api.base, "Show a sign-in code for the server used on this phone");
+        self.api.send(self.api.request(Method::POST, &format!("/v2/qr-login/{id}/approve"))
+            .json(&serde_json::json!({"key": key}))).await?;
+        Ok(())
     }
 
     pub async fn restore(
@@ -164,9 +245,17 @@ impl Client {
         let profile = Self::profile_at(data_dir, &api, session.user.id);
         let staging = profile.join("transfers");
         let managed_files = profile.join("files");
-        std::fs::create_dir_all(&staging).context("Could not create the local profile")?;
-        std::fs::create_dir_all(&managed_files)
+        let media_root = profile.join("media").join(session.device_id.to_string());
+        std::fs::create_dir_all(media_store::fs_path(&staging))
+            .context("Could not create the local profile")?;
+        std::fs::create_dir_all(media_store::fs_path(&managed_files))
             .context("Could not create the local file directory")?;
+        std::fs::create_dir_all(media_store::fs_path(&media_root.join("conversations")))
+            .context("Could not create the conversation media directory")?;
+        std::fs::create_dir_all(media_store::fs_path(&media_root.join("public")))
+            .context("Could not create the public cache directory")?;
+        std::fs::create_dir_all(media_store::fs_path(&media_root.join("tmp")))
+            .context("Could not create the media temp directory")?;
         let lock = OpenOptions::new()
             .write(true)
             .create(true)
@@ -186,22 +275,39 @@ impl Client {
             )
             .await
             .context("Could not open the local chat history")?;
-        let device_re_registered = Self::initialize_history(&db, &session, restore).await?;
-        Ok(Arc::new(Self {
+        let (device_re_registered, previous_device_id) =
+            Self::initialize_history(&db, &session, restore).await?;
+        let client = Arc::new(Self {
             user: session.user,
+            device_id: session.device_id,
             api,
             db,
             staging,
             managed_files,
+            media_root,
+            active_tmp: Arc::new(std::sync::Mutex::new(std::collections::HashSet::new())),
+            media_locks: std::array::from_fn(|_| Mutex::new(())),
+            video_stream_locks: std::array::from_fn(|_| Mutex::new(())),
             history_revision: AtomicI64::new(1),
             device_re_registered,
             _profile_lock: lock,
             sync_gate: Mutex::new(()),
+            profile_gate: Mutex::new(()),
+            outbox_gate: Mutex::new(()),
             prepare_gate: Mutex::new(()),
+            forward_batch_gate: Mutex::new(()),
             workers: Mutex::new(HashMap::new()),
+            original_video_jobs: Mutex::new(HashMap::new()),
             closed: AtomicBool::new(false),
             server_clock_offset: AtomicI64::new(0),
-        }))
+        });
+        client
+            .migrate_legacy_media_if_needed(previous_device_id)
+            .await?;
+        client.recover_media_reclaims().await?;
+        client.migrate_hidden_history().await?;
+        client.restore_upload_times().await?;
+        Ok(client)
     }
 
     pub fn server(&self) -> &str {
@@ -261,11 +367,51 @@ impl Client {
     }
 
     pub async fn files(&self, filter: FileFilter, before: Option<i64>) -> Result<Page> {
-        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-            "SELECT payload FROM timeline WHERE attachment_id IS NOT NULL AND seq NOT IN (SELECT seq FROM hidden_messages)",
-        );
+        let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new("");
+        if filter.include_transfer_rows {
+            // The local upload rowid keeps the pagination key stable when publication assigns a message sequence.
+            query.push(
+                "WITH file_rows AS (
+                   SELECT i.seq, i.conversation_id, i.attachment_id, i.payload,
+                          coalesce(json_extract(t.payload, '$.created_at'), json_extract(i.payload, '$.created_at')) AS sort_at,
+                          coalesce(-t.rowid, i.seq) AS sort_key
+                   FROM timeline i LEFT JOIN transfers t ON t.id = i.attachment_id AND t.direction = 'upload'
+                   WHERE i.attachment_id IS NOT NULL AND i.seq NOT IN (SELECT seq FROM hidden_messages)
+                   UNION ALL
+                   SELECT -t.rowid, json_extract(t.payload, '$.conversation_id'), t.id,
+                          json_object('seq', -t.rowid, 'conversation_id', json_extract(t.payload, '$.conversation_id'),
+                              'sender', coalesce(json_extract(t.payload, '$.sharer'), json(",
+            ).push_bind(serde_json::to_string(&self.user)?).push(
+                ")), 'created_at', coalesce(json_extract(t.payload, '$.created_at'), 0),
+                          'attachment', json_extract(t.payload, '$.attachment')),
+                          coalesce(json_extract(t.payload, '$.created_at'), 0), -t.rowid
+                   FROM transfers t WHERE json_extract(t.payload, '$.status') <> 'complete'
+                     AND NOT EXISTS (SELECT 1 FROM inbox i WHERE i.attachment_id = t.id)
+                     AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.attachment_id = t.id)
+                     AND ((t.direction = 'upload'
+                        AND NOT EXISTS (SELECT 1 FROM local_suppressed_sends s WHERE s.kind = 'upload' AND s.id = t.id)
+                        AND NOT EXISTS (SELECT 1 FROM local_deleted_messages d WHERE d.attachment_id = t.id))
+                       OR (t.direction = 'download' AND EXISTS (SELECT 1 FROM local_deleted_messages d WHERE d.attachment_id = t.id)))
+                   UNION ALL
+                   SELECT -t.rowid, i.conversation_id, i.attachment_id, json_set(i.payload, '$.seq', -t.rowid),
+                          json_extract(i.payload, '$.created_at'), -t.rowid
+                   FROM transfers t JOIN inbox i ON i.attachment_id = t.id
+                   JOIN hidden_messages h ON h.seq = i.seq
+                   WHERE t.direction = 'download' AND json_extract(t.payload, '$.status') <> 'complete'
+                 ) SELECT payload FROM file_rows WHERE 1",
+            );
+        } else {
+            query.push("SELECT payload FROM timeline WHERE attachment_id IS NOT NULL AND seq NOT IN (SELECT seq FROM hidden_messages)");
+        }
         if let Some(before) = before {
-            push_before(&mut query, before, filter.oldest_first);
+            if filter.include_transfer_rows {
+                query.push(" AND (sort_at, sort_key) ")
+                    .push(if filter.oldest_first { ">" } else { "<" })
+                    .push(" (SELECT sort_at, sort_key FROM file_rows WHERE seq = ")
+                    .push_bind(before).push(" OR sort_key = ").push_bind(before).push(" LIMIT 1)");
+            } else {
+                push_before(&mut query, before, filter.oldest_first);
+            }
         }
         if let Some(id) = filter.conversation_id {
             query
@@ -299,7 +445,9 @@ impl Client {
                 .push(")) > 0");
         }
         query
-            .push(if filter.oldest_first {
+            .push(if filter.include_transfer_rows {
+                if filter.oldest_first { " ORDER BY sort_at, sort_key LIMIT " } else { " ORDER BY sort_at DESC, sort_key DESC LIMIT " }
+            } else if filter.oldest_first {
                 " ORDER BY json_extract(payload, '$.created_at'), seq LIMIT "
             } else {
                 " ORDER BY json_extract(payload, '$.created_at') DESC, seq DESC LIMIT "
@@ -334,12 +482,14 @@ impl Client {
     }
 
     pub async fn remove_contact(&self, user_id: Uuid) -> Result<()> {
+        let _profile = self.profile_gate.lock().await;
         self.api
             .send(
                 self.api
                     .request(Method::DELETE, &format!("/v1/contacts/{user_id}")),
             )
             .await?;
+        self.forget_profile(user_id).await;
         Ok(())
     }
 
@@ -364,21 +514,60 @@ impl Client {
     }
 
     pub async fn profile(&self, id: Uuid) -> Result<Profile> {
-        Ok(self.api.profile(id).await?)
+        self.ensure_open()?;
+        let _profile = self.profile_gate.lock().await;
+        match self.api.profile(id).await {
+            Ok(profile) => {
+                ensure!(
+                    profile.user.id == id
+                        && matches!(profile.relation, ProfileRelation::Own) == (id == self.user.id),
+                    OnlineError::InvalidResponse
+                );
+                self.remember_profile(&profile).await;
+                Ok(profile)
+            }
+            Err(error) => {
+                if matches!(&error, OnlineError::Rejected { status, .. }
+                    if matches!(*status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN | StatusCode::NOT_FOUND))
+                {
+                    self.forget_profile(id).await;
+                }
+                Err(error.into())
+            }
+        }
+    }
+
+    pub async fn set_display_name(&self, name: String) -> Result<()> {
+        let _profile = self.profile_gate.lock().await;
+        let name = name.trim();
+        self.api
+            .send(self.api.request(Method::PUT, "/v1/profiles/me/name").json(&name))
+            .await?;
+        self.remember_profile_edit(
+            self.user.id, "display_name", (!name.is_empty()).then_some(name), Some("names"),
+        ).await;
+        Ok(())
     }
 
     pub async fn set_bio(&self, bio: String) -> Result<()> {
+        let _profile = self.profile_gate.lock().await;
         self.api
             .send(
                 self.api
                     .request(Method::PUT, "/v1/profiles/me/bio")
-                    .json(&ProfileBio { bio }),
+                    .json(&ProfileBio { bio: bio.trim().to_owned() }),
             )
             .await?;
+        self.remember_profile_edit(self.user.id, "bio", bio.trim(), None).await;
         Ok(())
     }
 
     pub async fn set_contact_notes(&self, id: Uuid, notes: ContactNotes) -> Result<()> {
+        let _profile = self.profile_gate.lock().await;
+        let notes = ContactNotes {
+            remark: notes.remark.trim().to_owned(),
+            contact_info: notes.contact_info.trim().to_owned(),
+        };
         self.api
             .send(
                 self.api
@@ -386,36 +575,74 @@ impl Client {
                     .json(&notes),
             )
             .await?;
+        self.remember_profile_edit(id, "notes", &notes, None).await;
         Ok(())
     }
 
-    pub async fn set_profile_image(&self, kind: ProfileImage, bytes: Vec<u8>) -> Result<()> {
+    pub async fn set_profile_image(&self, kind: ProfileImage, bytes: Vec<u8>) -> Result<Uuid> {
+        let _profile = self.profile_gate.lock().await;
         ensure!(
             bytes.len() <= MAX_PROFILE_IMAGE_BYTES,
             "Profile images can be up to 2 MiB"
         );
-        self.api
-            .send(
+        let version: Uuid = self.api
+            .json(
                 self.api
                     .request(
                         Method::PUT,
                         &format!("/v1/profiles/me/images/{}", kind.as_str()),
                     )
                     .header(reqwest::header::CONTENT_TYPE, "image/png")
-                    .body(bytes),
+                    .body(bytes.clone()),
             )
             .await?;
-        Ok(())
+        self.remember_profile_edit(
+            self.user.id, kind.as_str(), version,
+            matches!(kind, ProfileImage::Avatar).then_some("avatars"),
+        ).await;
+        self.remember_profile_image(self.user.id, version, &bytes).await;
+        Ok(version)
     }
 
     pub async fn profile_image(&self, id: Uuid, version: Uuid) -> Result<Vec<u8>> {
-        let response = self
+        self.profile_image_verified(id, version, |bytes| {
+            ensure!(
+                bytes.starts_with(b"\x89PNG\r\n\x1a\n"),
+                OnlineError::InvalidResponse
+            );
+            Ok(())
+        })
+        .await
+    }
+
+    pub async fn profile_image_verified<F>(
+        &self,
+        id: Uuid,
+        version: Uuid,
+        validate: F,
+    ) -> Result<Vec<u8>>
+    where
+        F: FnOnce(&[u8]) -> Result<()>,
+    {
+        self.ensure_open()?;
+        let response = match self
             .api
             .send(
                 self.api
                     .request(Method::GET, &format!("/v1/profiles/{id}/images/{version}")),
             )
-            .await?;
+            .await
+        {
+            Ok(response) => response,
+            Err(error) => {
+                if matches!(&error, OnlineError::Rejected { status, .. }
+                    if matches!(*status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN))
+                {
+                    self.forget_profile_image(id, version).await;
+                }
+                return Err(error.into());
+            }
+        };
         ensure!(
             response
                 .headers()
@@ -423,7 +650,10 @@ impl Client {
                 .is_some_and(|value| value == "image/png"),
             OnlineError::InvalidResponse
         );
-        Ok(read_limited(response, MAX_PROFILE_IMAGE_BYTES).await?)
+        let bytes = read_limited(response, MAX_PROFILE_IMAGE_BYTES).await?;
+        validate(&bytes)?;
+        self.remember_profile_image(id, version, &bytes).await;
+        Ok(bytes)
     }
 
     pub async fn set_read_receipts(&self, enabled: bool) -> Result<()> {
@@ -511,21 +741,15 @@ impl Client {
     }
 
     pub async fn hide_message(&self, conversation: Uuid, seq: i64) -> Result<()> {
-        let found = sqlx::query(
-            "INSERT OR IGNORE INTO hidden_messages (seq, attachment_id)
-             SELECT seq, attachment_id FROM inbox WHERE seq = ? AND conversation_id = ?",
-        )
-        .bind(seq)
-        .bind(conversation.to_string())
-        .execute(&self.db)
-        .await?;
-        if found.rows_affected() == 0 {
-            let hidden: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM hidden_messages h JOIN inbox i USING(seq) WHERE h.seq = ? AND i.conversation_id = ?)")
-                .bind(seq).bind(conversation.to_string()).fetch_one(&self.db).await?;
-            ensure!(hidden, "This message is unavailable");
-        }
-        self.history_changed();
-        Ok(())
+        self.delete_received_history(conversation, Some(seq), false).await
+    }
+
+    pub async fn clear_received_history(&self, conversation: Uuid) -> Result<()> {
+        self.delete_received_history(conversation, None, false).await
+    }
+
+    pub async fn delete_conversation(&self, conversation: Uuid) -> Result<()> {
+        self.delete_received_history(conversation, None, true).await
     }
 
     pub async fn quoted_message(&self, conversation: Uuid, seq: i64) -> Result<Option<Message>> {
@@ -549,6 +773,30 @@ impl Client {
     }
 
     pub async fn create_conversation(&self, request: ConversationRequest) -> Result<Uuid> {
+        self.ensure_open()?;
+        if let ConversationRequest::Direct { contact_id } = &request {
+            let directory = self.membership_directory().await?;
+            if directory.contacts.iter().any(|user| user.id == *contact_id)
+                && let Some(chat) = directory.conversations.iter().find(|chat| chat.title.is_none()
+                    && chat.members.iter().any(|user| user.id == *contact_id)
+                    && chat.members.iter().any(|user| user.id == self.user.id))
+            {
+                let reopened = sqlx::query("DELETE FROM local_deleted_chats WHERE conversation_id = ?")
+                    .bind(chat.id.to_string()).execute(&self.db).await?.rows_affected();
+                let unhidden = sqlx::query(
+                    "UPDATE conversation_prefs SET hidden_at_seq = NULL
+                     WHERE conversation_id = ? AND hidden_at_seq IS NOT NULL",
+                )
+                .bind(chat.id.to_string())
+                .execute(&self.db)
+                .await?
+                .rows_affected();
+                if reopened != 0 || unhidden != 0 {
+                    self.history_changed();
+                    return Ok(chat.id);
+                }
+            }
+        }
         let result: ConversationCreated = self
             .api
             .json(
@@ -557,6 +805,16 @@ impl Client {
                     .json(&request),
             )
             .await?;
+        sqlx::query("DELETE FROM local_deleted_chats WHERE conversation_id = ?")
+            .bind(result.id.to_string()).execute(&self.db).await?;
+        sqlx::query(
+            "UPDATE conversation_prefs SET hidden_at_seq = NULL
+             WHERE conversation_id = ? AND hidden_at_seq IS NOT NULL",
+        )
+        .bind(result.id.to_string())
+        .execute(&self.db)
+        .await?;
+        self.history_changed();
         Ok(result.id)
     }
 

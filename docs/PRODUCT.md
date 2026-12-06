@@ -1,48 +1,69 @@
 # Product specification
 
 **Product:** Zibblu — *Chat freely. Share privately.*  
-**Stage:** M1 normal chat and files, M2 private LAN text chat, and M3 scoped AI assistants on Windows.
+**Release baseline (2026-11-20):** Windows has reached public GitHub Release **v0.1.6**. The repository also publishes an **unsigned iPhone test preview**; it is not App Store distribution, and physical-device acceptance must be reported separately. This document describes product behavior, not a guarantee that every platform feature has passed live-device testing. Confirm current downloadable assets from [releases](https://github.com/openUrain/Zibblu/releases) and [README](../README.md).
 
-**Goal:** Familiar everyday messaging, powerful file utilities, a truly separate LAN-only private mode and explicitly scoped AI assistance.
+**Goal:** Give organizations a choice of server for everyday chats and file sharing. Give participants a separate, consent-based mode for private text on a reachable LAN.
+
+## Enterprise Self-Hosting
+
+Organizations can [deploy the v2 online service and PostgreSQL on their own infrastructure](ONLINE_DEPLOYMENT.md#enterprise-self-hosting). Windows clients select that service’s HTTPS origin under **Advanced** at sign-in. Ordinary messages and attachments between accounts on the same self-hosted service go through that service, without routing through the official Zibblu server.
+
+The selected server handles accounts, contacts, groups, devices and delivery. It can read ordinary chat payloads during online availability because ordinary chats have no end-to-end encryption. Long-term received history is stored in the client’s per-server, per-account SQLite profile. Private LAN text uses its own direct connection. An explicitly authorized remote AI request sends the reviewed context to the selected provider. [Security boundaries](SECURITY.md)
 
 ## Interface
 
-**Authoritative cross-platform UI/UX design:** [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) (Owner-approved, 2026-11-14). The following are **target design rules**, not a claim that all v0.1.1 screens already comply.
+The [current cross-platform design system](DESIGN_SYSTEM.md) preserves Zibblu-specific behavior and branding; **Always UI** supplies the latest UI design, numeric-preset and review workflow. [Issue #54](https://github.com/openUrain/Zibblu/issues/54) is historical evidence; [Issue #59](https://github.com/openUrain/Zibblu/issues/59) tracks subsequent Windows refinements.
 
-- Chat behavior, chat-list hierarchy, profile and settings organization follow **WeChat**. File operation capabilities and media viewer follow **QQ**. Visual polish is **iMessage-first** with subtle **Snapchat** playfulness; overall presentation is Apple-like restraint.
-- Main desktop navigation has three panes (nav / conversation list / content). **Chats · Contacts · Files** are direct entries. The top-left logo opens your profile. The bottom-left menu contains Settings, About, Feedback availability and Sign out. Phone uses four bottom tabs **Chats · Contacts · Files · Me**. Tablet uses a two-pane adaptive layout.
-- Chat: retain **current message bubble visuals unchanged**. Use WeChat-style chat list and contextual operations (desktop right-click; mobile long-press). Composer uses WeChat functionality and iMessage visual treatment. Show only necessary message states.
-- Files: the **Files view only lists ordinary attachments that cannot be directly previewed inside chat and must be downloaded**. Pictures and videos stay in **per-conversation chat/media history and media search**, with in-chat previews when supported. Ordinary file messages use **WeChat-style cards** with **progress directly in chat**. File actions and batch management follow QQ; the media viewer supports QQ-style navigation and save operations where available.
-- Profile: concise WeChat-like summary, extended info at a second level. Settings: desktop split-panel, phone hierarchical lists.
-- Normal app/chat uses a lightly lavender-tinted **light theme**. M2 private chat **keeps its existing separate dark theme**, same core controls and explicit LAN-only indicators. AI stays inside normal chat as an opt-in `@name` flow with conspicuous per-request authorization.
-- Shared semantic tokens, system fonts, linear icons with filled selected state, small radii, mostly flat surfaces (glass only on temporary overlays), balanced density and natural moderate motion. Never use excessive decoration, crowded controls or inconsistent cross-platform interactions.
-- The first visible message has a local 24-hour time label. A new label appears when consecutive messages cross a local date boundary or are more than 10 minutes apart.
+- Windows, iPhone and iPad each follow WeChat on that platform for navigation, chat, profile and settings. Zibblu uses its own imagery and Lavender accents.
+- Desktop has three panes for navigation, conversation list and content. **Chats · Contacts · Files** are direct entries. The signed-in user's avatar opens their profile. The bottom-left menu contains Settings, About, Feedback availability and Sign out. iPhone uses **Chats · Contacts · Files · Me**. iPad uses list and detail panes when the window fits and pushes detail onto the navigation stack in narrow windows.
+- Desktop shows a selected contact beside the searchable contact list. Use **Add contact** to look up an account on the server. Opening a chat from the list focuses the composer. Enter sends and Shift+Enter inserts a new line. On Windows, the composer starts at one line, grows up to six lines, and scrolls internally for longer drafts.
+- **Settings → General → App language** chooses Simplified Chinese or English for the client, including notices and AI terms. The preference stays on this installation. Windows Setup displays the AI terms in the selected installer language. Both translations of the same version share one acceptance record.
+- Chat shows the live group roster count in the group heading. Actions open by right-click on desktop and long press on touch. Only the active input area and related scroll region adjust to the keyboard.
+- Files lists ordinary attachments that require a download. Chat previews and conversation media history contain pictures and videos. Transfer progress, save and retry stay with the chat attachment. System pickers and export sheets handle file access.
+- On Windows, the signed-in user's avatar opens a compact profile card beside the navigation rail. The card keeps the current conversation or contact visible behind it. Editors and the personal QR code return to the layer that opened them. iPhone and iPad use their profile navigation. Select and crop a photo before confirming. Display names are editable while the sign-in handle stays stable. Profile, image and contact data render from the signed-in account's cache first and update in the background.
+- Normal app/chat uses a lightly lavender-tinted **light theme**. M2 private chat **keeps its existing separate dark theme**, same core controls and explicit LAN-only indicators. Windows AI is available from an ordinary chat by `@name` or through the built-in assistant. Both flows disclose their request scope.
+- Preserve the existing semantic tokens, platform-native fonts, Zibblu original icons, Lavender identity, small-radius and approved floating-label inputs. Use Always UI `creative/design/improve` and independent `check` as specified by [DESIGN_SYSTEM](DESIGN_SYSTEM.md); follow the required references, existing-token-first numeric presets and evidence-based visual discipline rather than copying an obsolete universal visual recipe.
+- The first visible message has a local time label. A new label appears when consecutive messages cross a local date boundary or are more than 10 minutes apart. Chat timelines, the chat list and Files use the app language for yesterday, the day before yesterday, weekdays in the current Monday-start week and calendar dates. Today uses `HH:mm`.
 
 
 ## 01 — Chat & Files (normal mode)
 
-普通聊天以当前 Windows 设备的本地历史为准。已登录时断网可以查阅本机历史，普通文本和已暂存的附件会排队。重连后使用原发送键继续。新设备只接收有效的账号积压及之后的投递。离线文字默认可投递 72 小时，错过期限时显示过期占位。文件下载期限由部署配置决定，保存并验证的本机文件可继续打开和另存。[D-018](DECISIONS.md#d-018--m1-local-first-与临时文件投递)
+普通聊天以当前 Windows 设备的本地历史为准。已登录时断网可以查阅本机历史，普通文本和已暂存的附件会排队。重连后使用原发送键继续。新设备只接收有效的账号积压及之后的投递。离线文字默认可投递 72 小时，错过期限时显示过期占位。文件下载期限由部署配置决定，保存并验证的本机文件可继续打开和另存。普通附件可直接转发至最多九个会话，各目标从首次发送成功起获得独立下载期限。自然过期且本机保有完整校验原片时可重新上传转发；已撤回或无权限的源不可通过此方式转发。[D-018](DECISIONS.md#d-018--m1-local-first-与临时文件投递)
 
-On Windows, the standalone client defaults to **Zibblu Online** on a fresh profile. Sign in or create an account directly. **Advanced** allows a custom server, and the app remembers the selected server. The Local-First test release opens a separate profile from earlier versions and requires a v2 service. The client uses local SQLite. PostgreSQL runs with the server.
+On Windows, the standalone client defaults to **Zibblu Online** on a fresh profile. Sign in or create an account directly. **Advanced** allows a custom server, and the app remembers the selected server. The v0.1.4 client opens a separate profile from earlier versions and requires a v2 service. The client uses local SQLite. PostgreSQL runs with the server.
 
 On Windows, a normal app exit leaves the last successful sign-in available. On the next start, select the saved account card to ask its server to restore the session, or choose **Use another account** for password sign-in. The card uses the last locally saved avatar or an initial. A network failure allows a retry. An expired or revoked session returns to password sign-in. **Sign out** removes the saved sign-in from this device. Settings lists the account’s active devices and can retire another installation.
 
+In **Settings → Account and devices → Recovery email**, enter your current password and verify the code sent to the address. The current password is also required to change or remove that address. If you forget your password, select **Forgot password?** on the sign-in page for your account’s server and enter your username or verified email. After verifying the code, set a new password and sign in again on your devices.
+
+iPhone and iPad use the same sign-in and sync flows. Choose a file from the system document picker and profile images from the system photo picker. Downloads stay in the app sandbox until you choose **Share** to export a verified file. To share a directory, zip it and choose the archive in Files.
+
 Registration asks for the new password twice. On Windows, the main window starts centered in the work area of its initial display. The first close asks whether to exit or hide to the system tray. Settings lets you change this local preference. Minimize still uses the taskbar. The tray can show the same window or exit the app. Launching again with the same data directory restores its window. Separate directories can run independent clients.
+
+On Windows, a left click on the tray icon restores and activates the main window. The tray icon marks unread ordinary conversations, including muted conversations. Storage settings show capacity by volume and keep cache cleanup limited to eligible Zibblu files.
 
 **User flow:** sign in → find a username → send a contact request → wait for approval → send messages or start a group → share files and find them in Files.
 
 Initial functional scope:
 - Direct and basic group chat, local message history and offline delivery through the online service.
+- Normal chat text supports up to 64 KiB of UTF-8 per message with a compatible online service. The composer keeps over-limit text available for editing and shows the limit.
 - Usernames keep their registered capitalization. Sign-in and contact lookup are case-insensitive.
 - Contact requests can include a greeting that becomes a normal message upon approval. Profiles show a handle and avatar to signed-in accounts, with the cover and bio available to approved contacts. Private address-book remarks take precedence across the app.
-- The chat list shows unread counts. With receipts enabled by both accounts, the latest outgoing message in an open direct chat shows one check after a recipient device saves it, then two checks after the recipient views it in the foreground. Changing either preference clears eligibility for messages sent before that change. Group chats and earlier messages have no checkmarks. A message can be copied, quoted or hidden on this device. Drafts are kept per conversation in memory for the current sign-in.
+- The chat list shows unread counts. With receipts enabled by both accounts, the latest outgoing message in an open direct chat shows one check after a recipient device saves it, then two checks after the recipient views it in the foreground. Changing either preference clears eligibility for messages sent before that change. Group chats and earlier messages have no checkmarks. A message can be copied, quoted or deleted on this device. Chat details offer clearing history locally without removing the contact or leaving the group; deleting a conversation locally stays in the chat list's context menu. Already queued sends continue; an independent download survives single-message deletion, while deleting the conversation stops unfinished downloads. New messages or opening the contact can restore the chat without restoring deleted history. Drafts are kept per conversation in memory for the current sign-in.
 - The sender can recall an ordinary message or shared attachment within five minutes. Participants receive a recall notice in the timeline.
 - Sending files/folders with persistent transfer progress, pause/resume and SHA-256 verification. Folders are shared as ZIP downloads. An expired online copy shows a resend prompt when the device has no verified copy.
-- Paste a clipboard image into the composer and send it as an attachment. Open inline images and videos in the chat's media viewer to browse and save them. If a format cannot be previewed or decoded, download it from the chat or viewer.
-- The conversation drawer opens the peer's profile in a direct chat or shows members and the invite QR code in a group. It also opens text search, media history and the separate list of shared files for that conversation. The sidebar Files view searches ordinary attachments across chats, with newest first as the default and Transfers available for maintenance.
+- On Windows, the composer’s **+** menu opens the file and folder pickers. Copy up to eight files or folders in File Explorer and paste into the composer, then confirm the filenames and destination chat before sharing. Use Ctrl+V or the composer's **Paste** action to add a clipboard image. The separate image viewer sizes its window to the selected image within the display's work area and fits the image proportionally. Scroll at a point to zoom, drag an enlarged image to pan, and double-click to switch between fit and original size. Videos open in the chat media viewer. If a format cannot be previewed or decoded, save the original attachment. The online service may provide a separate frame cover and a smaller streaming MP4 preview for supported videos. Neither replaces the original downloadable attachment; preview availability depends on processing, authorization and the original's online retention window.
+- On Windows, the conversation drawer opens below the chat header and overlays only the right side of the conversation. It opens the peer's profile in a direct chat or shows the synced members and invite QR code in a group. **Search chat** contains text search and the photos and videos gallery. **Shared files** lists attachments in the current conversation. The drawer stays open while viewing its secondary screens, retaining the selected conversation and draft. The sidebar Files view searches ordinary attachments across chats, with newest first as the default. File transfer progress and recovery actions appear beside the corresponding file. Open a saved file using its Windows default app. Manage unfinished media downloads in the conversation's gallery.
 - Standard online routing is **separate** from private mode; ordinary messages can involve the server.
 
 Avoid in v1: voice/video, social feeds, bots, automatic cloud-drive sync, complex admin dashboards, mobile before desktop stabilization.
+
+### Message formatting
+
+Compose messages as plain text. Sent messages and assistant replies display Markdown, tables, code and LaTeX. Use single dollars or `\(…\)` for inline math and double dollars or `\[…\]` for display math. Copying a message keeps its original formatting syntax. The code block's copy button copies its contents.
+
+Remote images appear as links. On Windows, hover over an HTTPS image link for 500 ms or press Shift+Enter on the focused link to preview the whole image. The link identifies the third-party request. Activating a link opens it in the system browser.
 
 ### Desktop image formats
 
@@ -52,7 +73,7 @@ Avoid in v1: voice/video, social feeds, bots, automatic cloud-drive sync, comple
 | GIF, WebP, animated PNG (APNG) | Confirm to save the first frame as a static PNG | Preview with animation where present and save the original |
 | AVIF, HEIC/HEIF and other unsupported images | Choose a supported format | Download the original without an inline preview |
 
-Image inputs for profiles, clipboard pastes and inline previews are capped at 16 MiB, 8192 pixels per side and 16 million pixels total. Animation preview also has frame and decoded pixel limits. Profile images are resized proportionally to fit 1024 × 1024 pixels and 2 MiB. Images that cannot be previewed stay in chat media history when their file type is recognized. Chat attachments can still be sent and saved under the ordinary file size limit.
+Image inputs for profiles, clipboard pastes and inline previews are capped at 16 MiB and 8192 pixels per side. Static PNG previews allow up to 16,777,216 pixels, including 4096 × 4096 images. Other inputs allow up to 16 million pixels. Animation preview also has frame and decoded pixel limits. Profile images are resized proportionally to fit 1024 × 1024 pixels and 2 MiB. Images that cannot be previewed stay in chat media history when their file type is recognized. Chat attachments can still be sent and saved under the ordinary file size limit.
 
 ## 02 — Private Chat (opt-in LAN-only mode)
 
@@ -60,40 +81,45 @@ Image inputs for profiles, clipboard pastes and inline previews are capped at 16
 
 Rules:
 - Devices need direct UDP on the same subnet or between explicitly approved subnets inside a managed site. The app verifies account-bound device certificates before showing an invitation.
-- **Nearby devices** in the top bar lists discoverable Zibblu instances after sign-in. A selected device can receive a private invitation without a shared conversation or contact relationship. The selected device must authenticate and accept before chatting. In an active session, open a participant's profile to send a separate contact request.
+- **Nearby** lists discoverable Zibblu instances after sign-in. On Windows, open it from the chat list’s search-side plus menu or the top bar. A selected device can receive a private invitation without a shared conversation or contact relationship. The selected device must authenticate and accept before chatting. In an active session, open a participant's profile to send a separate contact request.
 - A direct invitation shows the sender and **Accept** and **Decline**. A group invitation also shows the invitees. Accepted accounts can join as they respond, and a late account or device sees new text only.
 - Invitations cover the app window. Windows shows a compact lower-right prompt while the main window is minimized to the taskbar. Accepting brings the private chat forward. Declining keeps the main window minimized. While hidden to the tray, pending invitations stay in the app.
 - No server relay, online forwarding or unnoticed switch back to normal mode. Connection failure means private mode is unavailable.
 - No private messages or attachments written to normal chat history. MVP private mode supports **text**; private file transfer requires a separate later decision.
 - Switching views keeps the private session available alongside ordinary chats. Ending the session or quitting the host closes the channel and clears the in-memory conversation.
-- No cloud AI, push-notification excerpts, search indexing, previews, analytics payloads or logging of private content.
+- On Windows, an established private session for a direct chat takes over that chat's list entry. Several contacts can have independent active sessions. Temporary LAN loss pauses sends, and the same two approved devices can restore the session while both retain it in memory. Ending the session returns to ordinary chat history.
+- On iPhone, invitations appear inside the foreground app. Going to the background or losing the current Wi-Fi path ends the local private session. Nearby discovery resumes when Wi-Fi is available in the app again.
+- Private content stays out of cloud AI, notifications, search indexing, out-of-session previews, analytics and logs.
 - The app cannot retract screenshots, recipient copies or guarantee removal of OS memory/swap remnants. UX copy must not claim absolute erasure.
 
 ## 03 — AI Assistants (explicit read-only)
 
-**User flow:** configure OpenAI, DeepSeek or Grok with a model, API key and custom assistant name → type `@name` in a normal chat → choose prompt only, selected text messages or a bounded recent range → optionally select individual text files → review the exact disclosure and send → receive answer.
+**Windows flow:** review and accept the current AI terms in setup, AI settings or About Zibblu. Configure a provider and custom assistant name, then submit an `@name` question in an ordinary chat. Relevant messages and attachments from the current ordinary conversation are available for read-only retrieval by default. A named other conversation requires explicit approval in a local card for that task. The timeline shows a local prompt, cancellable progress and the response with links to eligible sources.
+
+**Zibblu Assistant on Windows:** open it from Chats or Contacts and write a question directly. In Contacts, edit the assistant’s private remark. Its display name follows the same alphabetical or pinyin grouping as other contacts. The assistant keeps one conversation per server and account, sharing the ordinary chat layout and composer. For models with adjustable thinking effort, the slider beside Send offers Instant, Medium and High, with Medium selected initially. Its model and effort are independent of in-chat mentions. After accepting the current AI terms version, actively submitting a question runs that single request directly without repeating confirmation cards. When the user explicitly attaches ordinary chats to a question, retrieval for that task is restricted to relevant messages and attachments from those chats. The local timeline retains previous replies for review.
+
+The reviewed selection flow authorizes prompt-only, chosen messages, a bounded recent range, or selected files as disclosed before sending. The installed Windows app retains acceptance of the current AI terms locally. A new version requires acceptance before contacting a provider.
 
 Rules:
 - No background access. Each request has a **fresh, one-time** authorization; it never inherits prior scopes.
-- Read only the chosen message snapshot and any individually selected files. Never give the provider arbitrary filesystem paths.
+- Read only the chosen message snapshot (with bound supported attachments: JPG/PNG/WebP, PDF, DOCX, TXT/Markdown, XLSX/CSV) and any individually selected files. Never give the provider arbitrary filesystem paths, and never expand scope to adjacent unselected messages.
 - Assistant responses cannot overwrite message history or modify/delete local files. No execution, plugin actions, continuous agents or write tools.
-- Remote-provider use must disclose that selected content is sent outside Zibblu. Keep credentials in secure local storage rather than source control.
+- Remote-provider use must disclose that selected content and attachments are sent outside Zibblu. Keep credentials in secure local storage rather than source control.
 - Private mode excludes cloud AI. A future on-device AI option needs a separate privacy review.
-- Context is capped at 60 text messages and 256 KiB per request. The scope selector displays the exact outbound snapshot and destination before sending.
+- Context is capped at 60 messages and bounded sequential chunking within the single authorized request when large documents require splitting. The scope selector displays the exact outbound snapshot, attachments, and destination before sending.
 - Assistant mention names match case-insensitively and must be unique across configured providers.
-- Replies appear chronologically in the conversation with a provider logo. The invoking user can use **Visible to** to share a reviewed reply with selected conversation members. Unshared replies stay in the current sign-in.
+- Submitted `@name` prompts appear beside the sender's avatar, marked **Only visible to you**. Prompts and completed replies reappear in the account's local timeline after restart. The in-chat generation placeholder can be cancelled. **Visible to** shares the selected reply with chosen members. Local prompts and replies can be deleted separately. A shared reply is an ordinary message that its sender can recall within the existing time window.
 - Settings supports testing the API key and listing model IDs through the provider's HTTPS API. Enter a model ID manually when model discovery is unavailable. An advanced base URL can point to a compatible HTTPS Responses API.
 
 ## Brand
 
 Name: **Zibblu**. Tagline: **Chat freely. Share privately.**  
-Personality: **Apple-like restraint, warm and precise, lightly playful without visual clutter.**
+Personality: **Warm, precise and familiar in everyday use.**
 
-- **Main hue:** Lavender. **Exact HEX is not yet Owner-approved**; candidate prototypes are listed in [DESIGN_SYSTEM.md](DESIGN_SYSTEM.md) and must be reviewed for accessible contrast before being frozen.
+- **Main hue:** Lavender. Reuse currently implemented brand tokens; do not revive old prototype HEX values or invent a new palette without Owner approval and accessible contrast checks. See [DESIGN_SYSTEM](DESIGN_SYSTEM.md).
 - **Normal mode:** light surfaces with very subtle lavender tint, flat presentation and restrained accents.
 - **Private LAN mode:** preserve independent dark theme; use explicit text/icon security states instead of relying on color as a privacy claim.
-- **Reference hierarchy:** WeChat for chat/profiles/settings; QQ for files and media controls; iMessage for visual effects, Snapchat for small touches of personality.
-- **Exceptions:** existing message bubbles remain unchanged; the file/media separation and in-chat progress are non-negotiable without a new Owner decision.
+- **Interface reference:** Windows WeChat, iPhone WeChat and iPad WeChat for their respective platforms. Keep file and media organization and transfer progress as described above.
 
 
 ## Success definition

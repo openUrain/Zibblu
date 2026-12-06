@@ -87,6 +87,8 @@ pub(crate) async fn page(
             "This cursor is not the confirmed position for this device.",
         ));
     }
+    // Keep new pages below the clients' 16 MiB JSON limit even with six-byte escapes.
+    const PAGE_EVENTS: usize = 32;
     let (page_id, next, more) = match (current.page_id, current.page_next, current.page_more) {
         (Some(id), Some(next), Some(more)) => (id, next, more),
         _ => {
@@ -97,19 +99,19 @@ pub(crate) async fn page(
             .bind(auth.device_id)
             .bind(current.acked_after)
             .bind(current.committed_through)
-            .bind(SYNC_PAGE_SIZE as i64 + 1)
+            .bind(PAGE_EVENTS as i64 + 1)
             .fetch_all(&mut *tx)
             .await?;
-            let more = scanned.len() > SYNC_PAGE_SIZE;
+            let more = scanned.len() > PAGE_EVENTS;
             let next = if more {
-                scanned[SYNC_PAGE_SIZE - 1]
+                scanned[PAGE_EVENTS - 1]
             } else {
                 current.committed_through
             };
             (Uuid::new_v4(), next, more)
         }
     };
-    let events = events(
+    let (events, own_attachment_keys) = events(
         &mut tx,
         &auth,
         current.acked_after,
@@ -137,6 +139,7 @@ pub(crate) async fn page(
     Ok(Json(SyncPage {
         directory,
         events,
+        own_attachment_keys,
         server_time,
         page_id,
         has_more: more,
@@ -149,8 +152,8 @@ async fn events(
     after: i64,
     next: i64,
     offered: Option<&[i64]>,
-) -> Result<Vec<SyncEvent>> {
-    let rows: Vec<(i64, i64, Option<DbJson<Message>>)> = sqlx::query_as(
+) -> Result<(Vec<SyncEvent>, std::collections::HashMap<i64, Uuid>)> {
+    let rows: Vec<(i64, i64, Option<DbJson<Message>>, Option<Uuid>)> = sqlx::query_as(
         "SELECT e.event_seq, m.seq,
            CASE WHEN e.event_seq = m.seq THEN jsonb_build_object(
                'seq', m.seq, 'conversation_id', m.conversation_id,
@@ -159,6 +162,22 @@ async fn events(
                'nonce', CASE WHEN m.sender_id = $2 THEN m.nonce END,
                'expires_at', (extract(epoch FROM m.expires_at) * 1000)::BIGINT,
                'ai_provider', m.ai_provider,
+               'published_at', CASE WHEN m.ai_provider IS NOT NULL
+                   THEN (extract(epoch FROM m.published_at) * 1000)::BIGINT END,
+               'ai_sources', CASE WHEN live.payload AND m.ai_provider IS NOT NULL THEN coalesce((
+                   SELECT jsonb_agg(jsonb_build_object(
+                       'number', r.number, 'seq', s.seq, 'conversation_id', s.conversation_id,
+                       'created_at', s.created_at, 'attachment_id', r.attachment_id,
+                       'label', coalesce(sf.name, sa.handle)
+                   ) ORDER BY r.number)
+                   FROM ai_reply_sources r JOIN m1_visible_messages s
+                     ON s.seq = r.source_seq AND s.account_id = $2
+                   JOIN accounts sa ON sa.id = s.sender_id
+                   LEFT JOIN attachments sf ON sf.id = r.attachment_id AND sf.id = s.attachment_id
+                   WHERE r.reply_seq = m.seq AND s.recall_seq IS NULL
+                     AND coalesce(s.expires_at > statement_timestamp(), true)
+                     AND (r.attachment_id IS NULL AND s.text IS NOT NULL OR sf.id IS NOT NULL)
+               ), '[]'::jsonb) ELSE '[]'::jsonb END,
                'reply_to', CASE WHEN live.payload THEN quote.seq END,
                'text', CASE WHEN live.payload THEN m.text END,
                'attachment', CASE WHEN live.payload AND f.id IS NOT NULL THEN jsonb_build_object(
@@ -166,7 +185,8 @@ async fn events(
                ) END,
                'expired', CASE WHEN m.recall_seq IS NULL AND NOT live.payload
                    THEN CASE WHEN m.attachment_id IS NULL THEN 'text' ELSE 'file' END END
-           ) END
+           ) END,
+           CASE WHEN e.event_seq = m.seq AND m.sender_id = $2 THEN m.attachment_id END
          FROM m1_device_events e JOIN m1_visible_messages m ON m.seq = e.message_seq AND m.account_id = $2
          JOIN accounts a ON a.id = m.sender_id
          LEFT JOIN attachments f ON f.id = m.attachment_id
@@ -180,13 +200,17 @@ async fn events(
            AND e.metadata_state = 'pending'
          ORDER BY e.event_seq",
     ).bind(auth.device_id).bind(auth.user_id).bind(after).bind(next).bind(offered).fetch_all(db).await?;
-    Ok(rows
-        .into_iter()
-        .map(|(seq, message_seq, payload)| match payload {
+    let mut own_attachment_keys = std::collections::HashMap::new();
+    let events = rows.into_iter().map(|(seq, message_seq, payload, attachment_key)| {
+        if let Some(id) = attachment_key {
+            own_attachment_keys.insert(message_seq, id);
+        }
+        match payload {
             Some(message) => SyncEvent::Published(message.0),
             None => SyncEvent::Recalled(MessageRecall { seq, message_seq }),
-        })
-        .collect())
+        }
+    }).collect();
+    Ok((events, own_attachment_keys))
 }
 
 pub(crate) async fn ack(
@@ -259,6 +283,7 @@ pub(crate) async fn ack(
     .bind(app.retention.device_idle_secs)
     .execute(&mut *tx)
     .await?;
+    crate::devices::renew_mobile_session(&mut tx, &auth).await?;
     tx.commit().await?;
     Ok(Json(SyncPosition { cursor: page }))
 }

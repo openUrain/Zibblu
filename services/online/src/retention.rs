@@ -71,7 +71,9 @@ pub async fn sweep(db: &PgPool) -> anyhow::Result<()> {
          WITH removed AS (
              DELETE FROM attachments WHERE id IN (
                  SELECT f.id FROM attachments f LEFT JOIN messages m ON m.attachment_id = f.id
-                 WHERE f.expires_at <= clock_timestamp() OR m.recall_seq IS NOT NULL
+                 WHERE (f.expires_at <= clock_timestamp() OR m.recall_seq IS NOT NULL
+                        OR (f.complete AND m.seq IS NULL))
+                   AND NOT EXISTS (SELECT 1 FROM attachments alias WHERE alias.payload_id = f.id)
                  ORDER BY f.expires_at, f.id LIMIT 16 FOR UPDATE OF f SKIP LOCKED
              ) RETURNING id, owner_id, conversation_id, complete
          ) INSERT INTO m1_expired_uploads (id, owner_id, conversation_id, forget_at)
@@ -91,6 +93,15 @@ pub async fn sweep(db: &PgPool) -> anyhow::Result<()> {
              SELECT s.token_hash FROM sessions s JOIN m1_devices d ON d.id = s.device_id
              WHERE d.retired_at IS NOT NULL OR s.expires_at <= clock_timestamp()
              ORDER BY s.expires_at LIMIT 100
+         );
+         DELETE FROM qr_sign_ins WHERE expires_at <= clock_timestamp();
+         DELETE FROM account_recovery_limits WHERE key IN (
+             SELECT key FROM account_recovery_limits WHERE expires_at <= clock_timestamp()
+             ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED
+         );
+         DELETE FROM account_recovery_codes WHERE (account_id, purpose) IN (
+             SELECT account_id, purpose FROM account_recovery_codes WHERE expires_at <= clock_timestamp()
+             ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED
          );
          WITH closing AS (
              SELECT e.device_id, e.event_seq, v.recall_seq IS NOT NULL OR v.seq IS NULL AS revoked

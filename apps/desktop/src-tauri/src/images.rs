@@ -13,6 +13,8 @@ use zibblu_core::{MAX_PASTED_IMAGE_BYTES, MAX_PROFILE_IMAGE_BYTES};
 
 const MAX_EDGE: u32 = 8192;
 const MAX_PIXELS: u64 = 16_000_000;
+const MAX_STATIC_PNG_PREVIEW_PIXELS: u64 = 4096 * 4096;
+const MAX_REMOTE_PIXELS: u64 = 4_000_000;
 const MAX_ANIMATION_PIXELS: u64 = 64_000_000;
 const MAX_FRAMES: u64 = 240;
 const MAX_DECODER_BYTES: u64 = 128 * 1024 * 1024;
@@ -30,17 +32,25 @@ fn limits() -> Limits {
 }
 
 fn check_dimensions(width: u32, height: u32) -> Result<u64> {
+    check_pixel_limit(width, height, MAX_PIXELS)
+}
+
+fn check_pixel_limit(width: u32, height: u32, max_pixels: u64) -> Result<u64> {
     let pixels = u64::from(width) * u64::from(height);
     ensure!(
-        width > 0 && height > 0 && width <= MAX_EDGE && height <= MAX_EDGE && pixels <= MAX_PIXELS,
-        "Images can be up to 8192 pixels per side and 16 megapixels in total."
+        width > 0 && height > 0 && width <= MAX_EDGE && height <= MAX_EDGE && pixels <= max_pixels,
+        "Images can be up to {MAX_EDGE} pixels per side and {max_pixels} pixels in total."
     );
     Ok(pixels)
 }
 
 fn check_decoder(decoder: &mut impl ImageDecoder) -> Result<u64> {
+    check_decoder_limit(decoder, MAX_PIXELS)
+}
+
+fn check_decoder_limit(decoder: &mut impl ImageDecoder, max_pixels: u64) -> Result<u64> {
     let (width, height) = decoder.dimensions();
-    let pixels = check_dimensions(width, height)?;
+    let pixels = check_pixel_limit(width, height, max_pixels)?;
     ensure!(
         decoder.total_bytes() <= MAX_DECODER_BYTES,
         "This image needs too much memory to decode."
@@ -97,11 +107,11 @@ fn webp_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
     ))
 }
 
-fn check_vp8(bytes: &[u8], expected: Option<(u32, u32)>) -> Result<()> {
+fn check_vp8(bytes: &[u8], expected: Option<(u32, u32)>, max_pixels: u64) -> Result<()> {
     let header = bytes.get(6..10).context(DAMAGED)?;
     let width = u32::from(u16::from_le_bytes([header[0], header[1]]) & 0x3fff);
     let height = u32::from(u16::from_le_bytes([header[2], header[3]]) & 0x3fff);
-    check_dimensions(width, height)?;
+    check_pixel_limit(width, height, max_pixels)?;
     ensure!(
         expected.is_none_or(|size| size == (width, height)),
         "{DAMAGED}"
@@ -109,7 +119,7 @@ fn check_vp8(bytes: &[u8], expected: Option<(u32, u32)>) -> Result<()> {
     Ok(())
 }
 
-fn check_webp(bytes: &[u8]) -> Result<()> {
+fn check_webp(bytes: &[u8], max_pixels: u64) -> Result<()> {
     // Bound RIFF chunks and VP8 dimensions before the codec allocates for metadata or pixels.
     let (riff, mut chunks) = bytes.split_at_checked(12).context(DAMAGED)?;
     let size = u64::from(u32::from_le_bytes(riff[4..8].try_into().unwrap()));
@@ -125,23 +135,23 @@ fn check_webp(bytes: &[u8]) -> Result<()> {
                     "{DAMAGED}"
                 );
                 let (width, height) = webp_dimensions(&data[4..])?;
-                remaining_frames = frame_limit(check_dimensions(width, height)?);
+                remaining_frames = frame_limit(check_pixel_limit(width, height, max_pixels)?);
                 canvas = Some((width, height));
             }
-            b"VP8 " => check_vp8(data, canvas)?,
+            b"VP8 " => check_vp8(data, canvas, max_pixels)?,
             b"ANMF" => {
                 ensure!(remaining_frames > 0, "{TOO_MANY_FRAMES}");
                 remaining_frames -= 1;
                 let (header, frame) = data.split_at_checked(16).context(DAMAGED)?;
                 let size = webp_dimensions(&header[6..])?;
-                check_dimensions(size.0, size.1)?;
+                check_pixel_limit(size.0, size.1, max_pixels)?;
                 let (mut tag, mut data, mut tail) = riff_chunk(frame)?;
                 if tag == b"ALPH" {
                     (tag, data, tail) = riff_chunk(tail)?;
                     ensure!(tag == b"VP8 ", "{DAMAGED}");
                 }
                 match tag {
-                    b"VP8 " => check_vp8(data, Some(size))?,
+                    b"VP8 " => check_vp8(data, Some(size), max_pixels)?,
                     b"VP8L" => {}
                     _ => anyhow::bail!("{DAMAGED}"),
                 }
@@ -163,15 +173,41 @@ fn still(mut decoder: impl ImageDecoder) -> Result<DynamicImage> {
     Ok(image)
 }
 
-fn decode(format: ImageFormat, bytes: &[u8]) -> Result<DynamicImage> {
+pub(crate) fn remote_thumbnail(format: ImageFormat, bytes: &[u8]) -> Result<Vec<u8>> {
+    fn thumbnail(mut decoder: impl ImageDecoder) -> Result<Vec<u8>> {
+        check_decoder_limit(&mut decoder, MAX_REMOTE_PIXELS)?;
+        let image = still(decoder)?;
+        encode_png(&image.thumbnail(640, 480).into_rgba8())
+    }
+
+    let source = Cursor::new(bytes);
+    match format {
+        ImageFormat::Png => {
+            let decoder = PngDecoder::with_limits(source, limits())?;
+            ensure!(!decoder.is_apng()?, "Animated previews are unavailable");
+            thumbnail(decoder)
+        }
+        ImageFormat::Jpeg => thumbnail(image::codecs::jpeg::JpegDecoder::new(source)?),
+        ImageFormat::WebP => {
+            check_webp(bytes, MAX_REMOTE_PIXELS)?;
+            let decoder = WebPDecoder::new(source)?;
+            ensure!(!decoder.has_animation(), "Animated previews are unavailable");
+            thumbnail(decoder)
+        }
+        _ => Err(anyhow!("Unsupported preview format")),
+    }
+}
+
+fn decode(format: ImageFormat, bytes: &[u8], preview: bool) -> Result<DynamicImage> {
     let source = Cursor::new(bytes);
     match format {
         ImageFormat::Png => {
             let mut decoder = PngDecoder::with_limits(source, limits())?;
-            let pixels = check_decoder(&mut decoder)?;
             if decoder.is_apng()? {
+                let pixels = check_decoder(&mut decoder)?;
                 animation(decoder.apng()?.into_frames(), pixels)
             } else {
+                check_decoder_limit(&mut decoder, if preview { MAX_STATIC_PNG_PREVIEW_PIXELS } else { MAX_PIXELS })?;
                 still(decoder)
             }
         }
@@ -182,7 +218,7 @@ fn decode(format: ImageFormat, bytes: &[u8]) -> Result<DynamicImage> {
             animation(decoder.into_frames(), pixels)
         }
         ImageFormat::WebP => {
-            check_webp(bytes)?;
+            check_webp(bytes, MAX_PIXELS)?;
             let mut decoder = WebPDecoder::new(source)?;
             let pixels = check_decoder(&mut decoder)?;
             if decoder.has_animation() {
@@ -202,6 +238,10 @@ fn decode(format: ImageFormat, bytes: &[u8]) -> Result<DynamicImage> {
 }
 
 fn read(bytes: &[u8]) -> Result<(ImageFormat, DynamicImage)> {
+    decode_image(bytes, false)
+}
+
+fn decode_image(bytes: &[u8], preview: bool) -> Result<(ImageFormat, DynamicImage)> {
     ensure!(
         bytes.len() <= MAX_PASTED_IMAGE_BYTES,
         "Images can be up to 16 MiB."
@@ -220,7 +260,7 @@ fn read(bytes: &[u8]) -> Result<(ImageFormat, DynamicImage)> {
         })
         .with_context(|| format!("Choose a {FORMATS} image."))?;
     let decoded =
-        decode(format, bytes).map_err(|error| match error.downcast_ref::<ImageError>() {
+        decode(format, bytes, preview).map_err(|error| match error.downcast_ref::<ImageError>() {
             Some(ImageError::Limits(_)) => anyhow!("This image exceeds the size or memory limit."),
             Some(_) => anyhow!("{DAMAGED}"),
             None => error,
@@ -231,6 +271,57 @@ fn read(bytes: &[u8]) -> Result<(ImageFormat, DynamicImage)> {
 pub(crate) fn verified_mime(bytes: &[u8]) -> Result<&'static str> {
     let (format, _) = read(bytes)?;
     Ok(format.to_mime_type())
+}
+
+pub(crate) fn preview_image(bytes: &[u8]) -> Result<(&'static str, Vec<u8>)> {
+    let (format, image) = decode_image(bytes, true)?;
+    let thumbnail = encode_png(&image.thumbnail(320, 320).into_rgba8())?;
+    Ok((format.to_mime_type(), thumbnail))
+}
+
+pub(crate) fn preview_dimensions(bytes: &[u8]) -> Result<(u32, u32)> {
+    let (_, image) = decode_image(bytes, true)?;
+    Ok((image.width(), image.height()))
+}
+
+#[cfg(test)]
+#[test]
+fn preview_dimensions_follow_exif_rotation() -> Result<()> {
+    let mut jpeg = Vec::new();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg)
+        .encode(&[0; 30 * 20 * 3], 30, 20, image::ExtendedColorType::Rgb8)?;
+    let exif = b"\xff\xe1\0\x22Exif\0\0MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01\0\x06\0\0\0\0\0\0";
+    jpeg.splice(2..2, exif.iter().copied());
+    assert_eq!(preview_dimensions(&jpeg)?, (20, 30));
+    let (_, thumbnail) = preview_image(&jpeg)?;
+    let decoded = image::load_from_memory(&thumbnail)?;
+    assert_eq!((decoded.width(), decoded.height()), (213, 320));
+    Ok(())
+}
+
+#[cfg(windows)]
+pub(crate) fn clipboard_formats(bytes: &[u8]) -> Result<(Vec<u8>, Vec<u8>)> {
+    let (format, image) = decode_image(bytes, true)?;
+    let rgba = image.into_rgba8();
+    let png = if format == ImageFormat::Png { bytes.to_vec() } else { encode_png(&rgba)? };
+    let mut bmp = Cursor::new(Vec::new());
+    DynamicImage::from(rgba).write_to(&mut bmp, ImageFormat::Bmp)?;
+    // CF_DIB starts at the bitmap information header, after the BMP file header.
+    Ok((png, bmp.into_inner().split_off(14)))
+}
+
+#[cfg(windows)]
+pub(crate) fn clipboard_png(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut decoder = image::codecs::bmp::BmpDecoder::new_without_file_header(Cursor::new(bytes))
+        .context(DAMAGED)?;
+    check_decoder(&mut decoder)?;
+    let pixels = still(decoder)?.into_rgba8();
+    let png = encode_png(&pixels)?;
+    ensure!(
+        png.len() <= MAX_PASTED_IMAGE_BYTES,
+        "Pasted images can be up to 16 MiB."
+    );
+    Ok(png)
 }
 
 pub(crate) fn check_stored_profile(bytes: &[u8]) -> Result<()> {
@@ -287,6 +378,42 @@ pub(crate) fn profile_png(bytes: &[u8]) -> Result<Vec<u8>> {
 mod tests {
     use super::*;
     use image::{Frame, RgbImage, RgbaImage, codecs::gif::GifEncoder};
+
+    #[test]
+    fn remote_webp_checks_frame_size_before_decoding() -> Result<()> {
+        let mut header = [0; 10];
+        header[6..8].copy_from_slice(&2000u16.to_le_bytes());
+        header[8..10].copy_from_slice(&2000u16.to_le_bytes());
+        check_vp8(&header, Some((2000, 2000)), MAX_REMOTE_PIXELS)?;
+        assert!(check_vp8(&header, Some((1999, 2000)), MAX_REMOTE_PIXELS).is_err());
+        header[6..8].copy_from_slice(&2001u16.to_le_bytes());
+        assert!(check_vp8(&header, None, MAX_REMOTE_PIXELS).is_err());
+        check_vp8(&header, None, MAX_PIXELS)?;
+
+        let mut webp = Cursor::new(Vec::new());
+        DynamicImage::from(RgbImage::new(32, 20)).write_to(&mut webp, ImageFormat::WebP)?;
+        let preview = remote_thumbnail(ImageFormat::WebP, webp.get_ref())?;
+        let (format, thumbnail) = read(&preview)?;
+        assert_eq!(format, ImageFormat::Png);
+        assert!(thumbnail.width() <= 640 && thumbnail.height() <= 480);
+        assert_eq!(thumbnail.width() * 20, thumbnail.height() * 32);
+        Ok(())
+    }
+
+    #[test]
+    fn static_four_k_square_png_preview_preserves_alpha() -> Result<()> {
+        let mut png = Cursor::new(Vec::new());
+        let mut pixels = RgbaImage::from_pixel(4096, 4096, image::Rgba([80, 20, 180, 124]));
+        pixels.put_pixel(0, 0, image::Rgba([0, 0, 0, 0]));
+        DynamicImage::from(pixels).write_to(&mut png, ImageFormat::Png)?;
+        assert!(verified_mime(png.get_ref()).is_err());
+        let (mime, thumbnail) = preview_image(png.get_ref())?;
+        assert_eq!(mime, "image/png");
+        let (_, resized) = read(&thumbnail)?;
+        assert_eq!((resized.width(), resized.height()), (320, 320));
+        assert_eq!(resized.into_rgba8().get_pixel(160, 160).0[3], 124);
+        Ok(())
+    }
 
     #[test]
     fn allowed_formats_decode_and_convert_to_png() -> Result<()> {

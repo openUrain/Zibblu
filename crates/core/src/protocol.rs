@@ -6,7 +6,8 @@ pub const CHUNK_SIZE: u64 = 1024 * 1024;
 pub const MAX_ATTACHMENT_SIZE: u64 = 256 * CHUNK_SIZE;
 pub const MAX_PASTED_IMAGE_BYTES: usize = 16 * CHUNK_SIZE as usize;
 pub const SYNC_PAGE_SIZE: usize = 100;
-pub const MAX_MESSAGE_BYTES: usize = 8_192;
+pub const MAX_MESSAGE_BYTES: usize = 64 * 1024;
+pub const MAX_AI_PROMPT_BYTES: usize = 8 * 1024;
 pub const MAX_AI_REPLY_BYTES: usize = 24 * 1024;
 pub const RECALL_WINDOW_MS: i64 = 5 * 60 * 1000;
 pub const MAX_GROUP_MEMBERS: usize = 16;
@@ -30,6 +31,51 @@ pub struct Credentials {
 pub struct DeviceLogin {
     #[serde(flatten)]
     pub credentials: Credentials,
+    pub device_key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<ClientPlatform>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ClientPlatform {
+    Windows,
+    Linux,
+    Android,
+    Ios,
+}
+
+impl ClientPlatform {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Windows => "windows",
+            Self::Linux => "linux",
+            Self::Android => "android",
+            Self::Ios => "ios",
+        }
+    }
+
+    pub const fn is_mobile(self) -> bool {
+        matches!(self, Self::Android | Self::Ios)
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct QrLoginChallenge {
+    pub id: Uuid,
+    pub approve_key: String,
+    pub poll_key: String,
+    pub expires_in: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct QrLoginProof {
+    pub key: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct QrLoginRedeem {
+    pub key: String,
     pub device_key: String,
 }
 
@@ -109,6 +155,8 @@ pub enum ProfileRelation {
 #[derive(Serialize, Deserialize)]
 pub struct Profile {
     pub user: User,
+    #[serde(default)]
+    pub display_name: Option<String>,
     pub relation: ProfileRelation,
     pub avatar: Option<Uuid>,
     pub cover: Option<Uuid>,
@@ -181,8 +229,12 @@ pub struct Conversation {
     pub id: Uuid,
     pub title: Option<String>,
     pub members: Vec<User>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub joined_after: Option<i64>,
     pub activity_at: i64,
     pub preview: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_attachment_kind: Option<AttachmentKind>,
     #[serde(default)]
     pub preview_seq: Option<i64>,
     #[serde(default)]
@@ -191,6 +243,12 @@ pub struct Conversation {
     pub unread: i64,
     #[serde(default)]
     pub read_through: i64,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub manual_unread: bool,
+    #[serde(default)]
+    pub muted: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -238,6 +296,10 @@ pub struct Message {
     pub attachment: Option<Attachment>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ai_provider: Option<AiProvider>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ai_sources: Vec<PublishedAiSource>,
     #[serde(default)]
     pub recalled: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -300,6 +362,24 @@ pub struct PublishAiReply {
     pub text: String,
     pub created_at: i64,
     pub readers: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<AiSourceRef>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AiSourceRef {
+    pub number: usize,
+    pub seq: i64,
+    pub attachment_id: Option<Uuid>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PublishedAiSource {
+    #[serde(flatten)]
+    pub source: AiSourceRef,
+    pub conversation_id: Uuid,
+    pub label: String,
+    pub created_at: i64,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -408,22 +488,32 @@ pub struct UploadProgress {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Directory {
+    #[serde(default, serialize_with = "serialize_directory_map")]
+    pub names: std::collections::HashMap<Uuid, String>,
     pub contacts: Vec<User>,
     pub conversations: Vec<Conversation>,
     #[serde(default)]
     pub pending_contacts: Vec<PendingContact>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "serialize_directory_map")]
     pub remarks: HashMap<Uuid, String>,
-    #[serde(default)]
+    #[serde(default, serialize_with = "serialize_directory_map")]
     pub avatars: HashMap<Uuid, Uuid>,
     #[serde(default)]
     pub read_receipts: bool,
+}
+
+fn serialize_directory_map<S: serde::Serializer, V: Serialize>(
+    map: &HashMap<Uuid, V>, serializer: S,
+) -> Result<S::Ok, S::Error> {
+    map.iter().collect::<std::collections::BTreeMap<_, _>>().serialize(serializer)
 }
 
 #[derive(Serialize, Deserialize)]
 pub struct SyncPage {
     pub directory: Directory,
     pub events: Vec<SyncEvent>,
+    #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
+    pub own_attachment_keys: std::collections::HashMap<i64, Uuid>,
     pub server_time: i64,
     pub page_id: Uuid,
     pub has_more: bool,
@@ -458,4 +548,58 @@ pub fn valid_handle(handle: &str) -> bool {
         && handle
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardTarget {
+    pub conversation_id: Uuid,
+    pub attachment_id: Uuid,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardRequest {
+    pub batch_id: Uuid,
+    pub targets: Vec<ForwardTarget>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub skip_attachment_ids: Vec<Uuid>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct ForwardResult {
+    pub target: ForwardTarget,
+    pub status: u16,
+    pub publication: Option<Publication>,
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_error: Option<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ForwardUploadRequest {
+    pub request: ForwardRequest,
+    pub original: Attachment,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct ForwardUploadProgress {
+    pub id: Uuid,
+    pub progress: UploadProgress,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoResourceMeta {
+    pub id: String,
+    pub status: String,
+    pub mime: String,
+    #[serde(default)]
+    pub size: Option<u64>,
+    #[serde(default)]
+    pub sha256: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VideoMediaMetadata {
+    pub attachment_id: Uuid,
+    pub cover: VideoResourceMeta,
+    pub preview: VideoResourceMeta,
 }

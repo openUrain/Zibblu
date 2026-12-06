@@ -2,9 +2,13 @@ mod accounts;
 mod chats;
 mod devices;
 mod files;
+mod forward;
 mod group_invites;
 mod lan_credentials;
+pub mod media;
 mod profiles;
+mod qr_sign_in;
+mod recovery;
 pub mod retention;
 mod sync;
 
@@ -22,7 +26,7 @@ use sqlx::{PgConnection, PgPool};
 use std::{sync::Arc, time::Duration};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
-use zibblu_core::{CHUNK_SIZE, MAX_PROFILE_IMAGE_BYTES};
+use zibblu_core::{CHUNK_SIZE, MAX_MESSAGE_BYTES, MAX_PROFILE_IMAGE_BYTES};
 
 #[derive(Clone)]
 struct App {
@@ -30,15 +34,24 @@ struct App {
     password_work: Arc<Semaphore>,
     lan_authority: Arc<lan_credentials::Authority>,
     retention: retention::Retention,
+    recovery: Option<recovery::Recovery>,
 }
 
 pub async fn router(db: PgPool) -> anyhow::Result<Router> {
-    router_with_retention(db, retention::Retention::default()).await
+    build_router(db, retention::Retention::default(), None).await
 }
 
 pub async fn router_with_retention(
     db: PgPool,
     retention: retention::Retention,
+) -> anyhow::Result<Router> {
+    build_router(db, retention, recovery::Recovery::from_env()?).await
+}
+
+async fn build_router(
+    db: PgPool,
+    retention: retention::Retention,
+    recovery: Option<recovery::Recovery>,
 ) -> anyhow::Result<Router> {
     sqlx::migrate!().run(&db).await?;
     let lan_authority = Arc::new(lan_credentials::Authority::load(&db).await?);
@@ -48,6 +61,16 @@ pub async fn router_with_retention(
         .route("/v1/sync", get(upgrade_required))
         .route("/v2/register", post(accounts::register))
         .route("/v2/login", post(accounts::login))
+        .route("/v1/account/recovery-email", get(recovery::email).delete(recovery::unbind))
+        .route("/v1/account/recovery-email/code", post(recovery::send_binding_code))
+        .route("/v1/account/recovery-email/verify", post(recovery::bind))
+        .route("/v1/password-reset/code", post(recovery::send_reset_code))
+        .route("/v1/password-reset/verify", post(recovery::verify_reset_code))
+        .route("/v1/password-reset", post(recovery::reset_password))
+        .route("/v2/qr-login", post(qr_sign_in::start))
+        .route("/v2/qr-login/{id}/approve", post(qr_sign_in::approve))
+        .route("/v2/qr-login/{id}/status", post(qr_sign_in::status))
+        .route("/v2/qr-login/{id}/redeem", post(qr_sign_in::redeem))
         .route(
             "/v2/session",
             get(devices::identity).delete(accounts::logout),
@@ -63,6 +86,7 @@ pub async fn router_with_retention(
         )
         .route("/v1/profiles/{id}", get(profiles::profile))
         .route("/v1/profiles/me/bio", put(profiles::set_bio))
+        .route("/v1/profiles/me/name", put(profiles::set_name))
         .route("/v1/profiles/{id}/images/{version}", get(profiles::image))
         .route(
             "/v1/contacts/{id}/decision",
@@ -76,7 +100,6 @@ pub async fn router_with_retention(
         .route("/v1/conversations/{id}/invite", post(group_invites::issue))
         .route("/v1/group-invites/preview", post(group_invites::preview))
         .route("/v1/group-invites/join", post(group_invites::join))
-        .route("/v1/conversations/{id}/messages", post(chats::send))
         .route("/v1/conversations/{id}/read", post(chats::read))
         .route("/v1/read-receipts", put(chats::set_read_receipts))
         .route(
@@ -92,7 +115,14 @@ pub async fn router_with_retention(
         .route("/v1/files/{id}/complete", post(files::complete))
         .route("/v2/files/{id}/download", post(files::start_download))
         .route("/v2/files/{id}/ack", post(files::ack_content))
+        .route("/v2/files/{id}/forward", post(forward::publish))
+        .route("/v2/files/{id}/forward-upload", post(forward::begin_upload))
+        .route("/v2/files/{id}/media", get(media::metadata))
+        .route("/v2/files/{id}/media/{kind}", get(media::read))
         .layer(DefaultBodyLimit::max(64 * 1024));
+    let text_publish = Router::new()
+        .route("/v1/conversations/{id}/messages", post(chats::send))
+        .layer(DefaultBodyLimit::max(MAX_MESSAGE_BYTES * 6 + 1024));
     let chunks = Router::new()
         .route(
             "/v1/files/{id}/chunks/{offset}",
@@ -103,6 +133,7 @@ pub async fn router_with_retention(
         .route("/v1/profiles/me/images/{kind}", put(profiles::set_image))
         .layer(DefaultBodyLimit::max(MAX_PROFILE_IMAGE_BYTES));
     Ok(json_routes
+        .merge(text_publish)
         .merge(chunks)
         .merge(profile_upload)
         .route("/healthz", get(health))
@@ -120,6 +151,7 @@ pub async fn router_with_retention(
             password_work: Arc::new(Semaphore::new(4)),
             lan_authority,
             retention,
+            recovery,
         }))
 }
 
@@ -144,10 +176,11 @@ struct Auth {
     token_hash: Vec<u8>,
     expires_at: i64,
     device_id: Uuid,
+    platform: String,
 }
 
 const ACTIVE_SESSION: &str =
-    "SELECT s.account_id, floor(extract(epoch FROM s.expires_at))::BIGINT, s.device_id
+    "SELECT s.account_id, floor(extract(epoch FROM s.expires_at))::BIGINT, s.device_id, s.platform
      FROM sessions s JOIN accounts a ON a.id = s.account_id
      JOIN m1_devices d ON d.id = s.device_id JOIN m1_feed f ON f.epoch = d.epoch
      WHERE s.token_hash = $1 AND s.expires_at > clock_timestamp()
@@ -155,7 +188,7 @@ const ACTIVE_SESSION: &str =
 
 impl Auth {
     async fn require(&self, db: &mut PgConnection) -> Result<()> {
-        sqlx::query_as::<_, (Uuid, i64, Uuid)>(ACTIVE_SESSION)
+        sqlx::query_as::<_, (Uuid, i64, Uuid, String)>(ACTIVE_SESSION)
             .bind(&self.token_hash)
             .fetch_optional(db)
             .await?
@@ -176,7 +209,7 @@ impl FromRequestParts<App> for Auth {
             .filter(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
             .ok_or_else(Error::unauthorized)?;
         let token_hash = Sha256::digest(token.as_bytes()).to_vec();
-        let (user_id, expires_at, device_id) = sqlx::query_as(ACTIVE_SESSION)
+        let (user_id, expires_at, device_id, platform) = sqlx::query_as(ACTIVE_SESSION)
             .bind(&token_hash)
             .fetch_optional(&app.db)
             .await?
@@ -186,6 +219,7 @@ impl FromRequestParts<App> for Auth {
             token_hash,
             expires_at,
             device_id,
+            platform,
         })
     }
 }

@@ -15,7 +15,7 @@ Small, durable decisions only. Add a dated entry when an actual choice changes; 
 | D-009 | M2 uses short-lived account-bound device certificates, signed per-account approval, and a temporary room coordinated by the initiating device. Managed sites can opt in to routed private subnets. | Invitations and QR joins work across devices without sending private content through the account service. | Accepted |
 | D-010 | Normal group QR admission grants access from the message sequence recorded at join. | New members see post-join messages and attachments. | Accepted |
 | D-011 | M3 sends a one-use snapshot directly to a configured provider. Replies start in local memory; sharing requires a separate explicit normal-chat post. | The authorization covers a single inference request and the user controls group visibility. | Accepted |
-| D-012 | Cross-platform design authority is `docs/DESIGN_SYSTEM.md`: Apple-like restraint, **Lavender** hue, iMessage-led polish and subtle Snapchat playfulness. Exact brand HEX pending visual approval. | One coherent identity across Windows, mobile and tablet without relying on another brand's assets. | Accepted |
+| D-012 | `docs/DESIGN_SYSTEM.md` defines the corresponding Windows, iPhone and iPad WeChat interfaces as the interaction baseline under Issue #54. Zibblu keeps its original assets and **Lavender** identity. Exact brand HEX pending visual approval. | Platform-specific layouts and system behaviors make everyday tasks familiar. | Accepted |
 | D-013 | **Chat and profile/settings reference WeChat**; keep existing Zibblu message bubbles. Desktop uses three panes; phone four bottom tabs; tablet two panes; maintain native platform fonts and gestures. | Preserve familiar interaction logic while avoiding destructive bubble redesign or pixel-identical platform copies. | Accepted |
 | D-014 | **Files view lists only non-inline-previewable/download-required ordinary attachments.** Photos/videos live in chat media history. File cards and in-chat transfer progress follow WeChat; management and media viewer capabilities follow QQ. | Separate media discovery from downloadable documents; combine QQ efficiency with a quiet chat surface. | Accepted |
 | D-015 | Normal UI is **light with subtle Lavender tint**; M2 private mode remains independently dark. Mostly flat, small-radius controls; glass only for overlays, line icons with filled selected state, natural restrained motion. | Maintain usability, legibility and consistent appearance without overdecorating. | Accepted |
@@ -37,6 +37,24 @@ Small, durable decisions only. Add a dated entry when an actual choice changes; 
 服务端在暂存期限内可读 M1 内容，HTTPS 提供传输保护。E2EE 需要独立协议审查及设备密钥生命周期设计。WAL、备份和代理缓存的实际保存期限属于上线披露的一部分。[安全边界](SECURITY.md)
 
 [Issue #46](https://github.com/openUrain/Zibblu/issues/46) 在隔离的 Windows 和 Docker 环境实现 [v2 投递协议](ARCHITECTURE.md#m1-local-first-rfc)，采用新库和新本地资料结构。离线文字默认可投递 72 小时，文件、上传、设备和清理任务由各自的部署参数控制。候选生产期限、生产清理及任何旧数据重置须由 Owner 单独批准。
+
+## D-019 · Always UI 成为现行 UI 设计方法
+
+**2026-11-20 · Owner 明确确认。** Zibblu 后续 UI 设计、局部优化与审查使用 [Always UI](https://github.com/handFOOLed/always-ui)（`creative` / `design` / `improve` 和独立 `check`），强制先读各模式要求的 reference、优先复用已有设计 Token，缺失时从分类 `value-presets.md` 选数值，不凭个人偏好创造视觉预设。原 `interaction-design-rules` Skill 已删除，不再调用。
+
+此决定**取代早期 2026-11-14 问卷中作为默认审美处方的 Apple/iMessage 等表述**，也取代跨文件复制维护的泛用 UI 规则；不废除 D-012—D-017 中明确的产品/平台行为及安全承诺（Lavender 品牌、各平台微信交互基线、正常/私密聊天主题与文件媒体分界、权限、无障碍、已经批准的组件）。`creative` 仍需 Owner 对所改区域明确授权。现行契约见 [DESIGN_SYSTEM](DESIGN_SYSTEM.md)，来源和安装见 [SKILLS](SKILLS.md)。
+
+## D-020 · 在线视频衍生资源
+
+普通聊天视频的原片保留独立下载及校验语义。封面、压缩预览是原片的有期限独立资源，由现有在线服务异步处理，不引入额外消息或队列服务。衍生资源继承访问它的独立附件授权与期限，物理原片及衍生资源由转发引用共同保留；预览不比原片小或生成失败时保留原片下载。使用增量表和原有 PostgreSQL 分块存储、配额与 feed 锁，兼容旧客户端。客户端播放及缓存使用现有授权接口，见 [ARCHITECTURE](ARCHITECTURE.md#视频衍生资源)。
+
+## D-021 · Windows 私密聊天与 AI 自主检索
+
+[Issue #154](https://github.com/openUrain/Zibblu/issues/154) 确认同一联系人在 Windows 私密会话期间使用单一入口，不同联系人可独立并行。已同意的设备可在 LAN 暂时恢复时重新认证会话。分享引用以接收者的当前访问权限为准。
+
+[Issue #157](https://github.com/openUrain/Zibblu/issues/157) 确认方案 A。Windows AI 默认提供只读自主检索，由安装流程或应用内入口披露外发范围并取得当前条款版本的同意。普通聊天中主动提交 `@名称` 默认仅授权当前普通会话，跨普通会话仍须对具体会话授予本次权限。
+
+[Issue #160](https://github.com/openUrain/Zibblu/issues/160) 升级 Windows AI 条款至第 2 版：对已接受第 2 版条款的用户，在内置「Zibblu 助手」中主动提交问题不再重复弹出单次发送确认或跨普通会话授权卡片；如需检索普通聊天，须在当次提问输入区显式关联目标普通会话，由后端固定本次任务的会话范围（不通过提问文本子串自动扩权，且发送后清空避免跨任务复用）；未接受最新条款仍由后端阻断外发，普通聊天 `@名称` 跨会话单次授权、账号与成员权限校验及 M2 私密会话隔离保持不变。
 
 ## Open decisions
 

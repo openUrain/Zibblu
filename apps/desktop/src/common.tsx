@@ -1,20 +1,28 @@
-import { Check, UsersRound, X } from "lucide-react";
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { Check, ChevronLeft, Circle, CircleCheck, UsersRound, X } from "lucide-react";
+import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef, KeyboardEventHandler, ReactNode } from "react";
 import { api, errorMessage } from "./api";
 import type { Conversation, Directory, Message, Page, User } from "./api";
+import { useMobileBack } from "./ios";
+import { mobile } from "./platform";
+import { actions, appLanguage, t } from "./locale";
+import { messageTimeLabel as formatMessageTime } from "./message-time";
+import { useWorkspaceImage, WorkspaceImages } from "./workspace-image";
 
-export const People = createContext<Pick<Directory, "remarks" | "avatars"> & { open?: (user: User) => void }>({ remarks: {}, avatars: {} });
+export const People = createContext<Pick<Directory, "remarks" | "avatars"> & { online?: boolean; open?: (user: User) => void }>({ remarks: {}, avatars: {} });
 
 export function displayName(user: User, remarks: Directory["remarks"]) {
   return remarks[user.id] || user.handle;
 }
 
 export function PersonAvatar({ user, large, version }: { user: User; large?: boolean; version?: string | null }) {
-  const { remarks, avatars } = useContext(People);
+  const { remarks, avatars, online } = useContext(People);
+  const resources = useContext(WorkspaceImages);
   const name = displayName(user, remarks);
   const image = version === undefined ? avatars[user.id] : version;
-  return <Avatar name={name} large={large} src={image ? api.profileImageUrl(user.id, image) : undefined} />;
+  const cached = resources && image && image === avatars[user.id] ? { id: user.id, version: image } : undefined;
+  return <Avatar name={name} large={large} online={online}
+    cached={cached} src={!cached && image ? api.profileImageUrl(user.id, image) : undefined} />;
 }
 
 export function Brand() {
@@ -22,14 +30,28 @@ export function Brand() {
     width={42} height={42} alt="Zibblu" />;
 }
 
-export function Avatar({ name, group = false, large = false, src }: { name: string; group?: boolean; large?: boolean; src?: string }) {
+export function Avatar({ name, group = false, large = false, src, online, cached }: {
+  name: string; group?: boolean; large?: boolean; src?: string; online?: boolean; cached?: { id: string; version: string };
+}) {
+  const node = useRef<HTMLSpanElement>(null);
+  const resources = useContext(WorkspaceImages);
+  const [visible, setVisible] = useState(false);
+  const key = cached && `avatar/${cached.id}/${cached.version}`;
+  useEffect(() => {
+    if (!key || !node.current) return;
+    const observer = new IntersectionObserver(([entry]) => setVisible(entry.isIntersecting));
+    observer.observe(node.current);
+    return () => observer.disconnect();
+  }, [key]);
+  const { url } = useWorkspaceImage(key, cached?.id ?? "", cached?.version, resources?.avatarExpires, Number(online), visible);
+  src = url ?? src;
   const tones = ["violet", "mint", "peach", "blue", "rose"];
   const tone = Array.from(name).reduce((sum, character) => sum + (character.codePointAt(0) ?? 0), 0) % tones.length;
   const initial = Array.from(name)[0]?.toUpperCase() ?? "?";
-  const [failed, setFailed] = useState<string>();
-  return <span aria-hidden="true" className={"avatar " + tones[tone] + (large ? " avatar-large" : "")}>
-    {group ? <UsersRound size={large ? 23 : 18} /> : src && failed !== src
-      ? <img src={src} alt="" loading="lazy" onError={() => setFailed(src)} /> : initial}
+  const [failed, setFailed] = useState<{ src: string; online?: boolean }>();
+  return <span ref={node} aria-hidden="true" className={"avatar " + tones[tone] + (large ? " avatar-large" : "")}>
+    {group ? <UsersRound size={large ? 23 : 18} /> : src && (failed?.src !== src || failed.online !== online)
+      ? <img src={src} alt="" loading="lazy" onError={() => setFailed({ src, online })} /> : initial}
   </span>;
 }
 
@@ -38,7 +60,10 @@ export function chatName(chat: Conversation, ownId: string, remarks: Directory["
   return chat.title ?? (peer ? displayName(peer, remarks) : "Direct chat");
 }
 
-export { dateTimeLabel, messageTimeLabel, startsTimeGroup } from "./message-time";
+export { startsTimeGroup } from "./message-time";
+
+export const messageTimeLabel = (value: number) => formatMessageTime(value, new Date(), appLanguage());
+export const dateTimeLabel = messageTimeLabel;
 
 export function bytes(value: number): string {
   if (value < 1024) return value + " B";
@@ -52,77 +77,86 @@ export function Blank({ icon, title, children }: { icon: ReactNode; title: strin
   </div>;
 }
 
-export type SegmentOption<T extends string> = {
-  value: T;
-  label: ReactNode;
-  icon?: ReactNode;
-  badge?: ReactNode;
-  disabled?: boolean;
-};
-
-export function SegmentedControl<T extends string>({ label, value, options, onChange, disabled = false, className = "" }: {
-  label: string;
-  value?: T;
-  options: readonly SegmentOption<T>[];
-  onChange: (value: T) => void;
-  disabled?: boolean;
-  className?: string;
-}) {
-  const group = useId();
-  return <fieldset className={`segmented ${className}`.trim()} disabled={disabled}>
-    <legend className="sr-only">{label}</legend>
-    {options.map(option => {
-      const active = value === option.value;
-      return <label key={option.value} className={"segmented-item" + (active ? " active" : "")}>
-        <input type="radio" name={group} checked={active} disabled={disabled || option.disabled}
-          onChange={() => onChange(option.value)} />
-        {option.icon}
-        <span>{option.label}</span>
-        {option.badge}
-      </label>;
-    })}
-  </fieldset>;
-}
-
 export function Choice({ children, className = "", type = "checkbox", ...input }: {
   children: ReactNode; className?: string; type?: "checkbox" | "radio";
 } & Pick<ComponentPropsWithoutRef<"input">, "checked" | "disabled" | "name" | "onChange">) {
-  return <label className={`choice ${type === "radio" ? "choice-radio" : "choice-check"} ${className}`.trim()}>
+  const Indicator = input.checked ? CircleCheck : Circle;
+  return <label className={`choice ${className}`}>
     <input type={type} {...input} />
     {children}
-    <span className={"choice-box" + (input.checked ? " checked" : "")} aria-hidden="true">
-      {input.checked && (type === "radio" ? <span className="choice-dot" /> : <Check size={12} strokeWidth={2.75} />)}
-    </span>
+    {mobile ? input.checked && <Check className="choice-indicator" size={22} aria-hidden="true" />
+      : <Indicator className="choice-indicator" size={16} aria-hidden="true" />}
   </label>;
 }
 
-export function Dialog({ title, close, children, className, onKeyDown, closeDisabled }: {
+export function placeDialog(dialog: HTMLDialogElement, x: number, y: number, flip = false) {
+  const bounds = document.querySelector(".shell")?.getBoundingClientRect()
+    ?? new DOMRect(0, 0, innerWidth, innerHeight);
+  const { width, height } = dialog.getBoundingClientRect();
+  const left = flip && x + width > bounds.right ? x - width : x;
+  const top = flip && y + height > bounds.bottom ? y - height : y;
+  dialog.style.margin = "0";
+  dialog.style.inset = "auto";
+  dialog.style.left = Math.max(bounds.left, Math.min(left, bounds.right - width)) + "px";
+  dialog.style.top = Math.max(bounds.top, Math.min(top, bounds.bottom - height)) + "px";
+}
+
+export function Dialog({ title, close, children, className, onKeyDown, closeDisabled, mobilePage, visible = true, inactive = false, modal = true }: {
   title: string; close: () => void; children: ReactNode; className?: string;
-  onKeyDown?: KeyboardEventHandler<HTMLDialogElement>; closeDisabled?: boolean;
+  onKeyDown?: KeyboardEventHandler<HTMLDialogElement>; closeDisabled?: boolean; mobilePage?: boolean;
+  visible?: boolean; inactive?: boolean; modal?: boolean;
 }) {
   const element = useRef<HTMLDialogElement>(null);
+  const drag = useRef<{ x: number; y: number }>(undefined);
+  const movable = modal && !(mobile && mobilePage);
   useLayoutEffect(() => {
     const dialog = element.current;
-    dialog?.showModal();
+    if (!movable || !dialog || !visible) return;
+    const clamp = () => {
+      if (!dialog.style.left) return;
+      const rect = dialog.getBoundingClientRect();
+      placeDialog(dialog, rect.left, rect.top);
+    };
+    window.addEventListener("resize", clamp);
+    return () => window.removeEventListener("resize", clamp);
+  }, [movable, visible]);
+  useLayoutEffect(() => {
+    const dialog = element.current;
+    if (!dialog || !visible) return;
+    if (modal) dialog.showModal();
+    else dialog.show();
     return () => dialog?.close();
-  }, []);
-  return <dialog ref={element} className={className} onCancel={event => { event.preventDefault(); if (!closeDisabled) close(); }}
+  }, [visible, modal]);
+  useMobileBack(visible ? () => { if (!closeDisabled) close(); } : undefined, 20);
+  const page = mobile && mobilePage;
+  return <dialog ref={element} inert={!visible || inactive} className={(className ?? "") + (movable ? " formal-dialog" : "") + (page ? " dialog-page" : "")}
+    onCancel={event => { event.preventDefault(); if (!closeDisabled) close(); }}
     onKeyDown={onKeyDown} aria-label={title}>
-    <div className="dialog-head"><h2>{title}</h2>
-      <button className="icon-button" aria-label="Close dialog" onClick={close} disabled={closeDisabled}><X size={19} /></button>
+    <div className="dialog-head" onPointerDown={event => {
+      if (!movable || event.button !== 0 || !element.current || (event.target as Element).closest("button")) return;
+      const bounds = element.current.getBoundingClientRect();
+      drag.current = { x: event.clientX - bounds.left, y: event.clientY - bounds.top };
+      event.currentTarget.setPointerCapture(event.pointerId);
+    }} onPointerMove={event => {
+      if (drag.current && element.current) placeDialog(element.current, event.clientX - drag.current.x, event.clientY - drag.current.y);
+    }} onLostPointerCapture={() => { drag.current = undefined; }}>
+      {!page && <h2>{title}</h2>}
+      <button className="icon-button" type="button" aria-label={page ? actions.back : t("Close dialog", "关闭")}
+        onClick={close} disabled={closeDisabled}>{page ? <ChevronLeft size={25} /> : <X size={19} />}</button>
+      {page && <h2>{title}</h2>}
     </div>
-    {children}
+    {page ? <div className="dialog-page-body">{children}</div> : children}
   </dialog>;
 }
 
 export function usePage(read: (before?: number) => Promise<Page>, revision: number,
   recalled: ReadonlySet<number>, showRecalled = false, latestAiSeq?: number,
-  hidden?: ReadonlySet<number>, oldestFirst = false) {
-  const [page, setPage] = useState<Page>();
+  hidden?: ReadonlySet<number>, oldestFirst = false, seed?: Page, save?: (page: Page) => void) {
+  const [page, setPage] = useState(seed);
   const [failure, setFailure] = useState("");
   const [loading, setLoading] = useState(false);
   const expanding = useRef(false);
-  const newest = useRef<number | undefined>(undefined);
+  const newest = useRef(seed ? Math.max(0, ...seed.items.map(item => item.seq)) : undefined);
   const [oldestExpanded, setOldestExpanded] = useState<Message>();
   const reviewedAiSeq = useRef(latestAiSeq);
   const [loadedRevision, setLoadedRevision] = useState<number>();
@@ -148,6 +182,7 @@ export function usePage(read: (before?: number) => Promise<Page>, revision: numb
     }
     refresh().then(next => {
       if (!current) return;
+      save?.(next);
       setFailure("");
       setLoadedRevision(revision);
       reviewedAiSeq.current = latestAiSeq;
@@ -167,7 +202,7 @@ export function usePage(read: (before?: number) => Promise<Page>, revision: numb
       });
     }).catch(error => { if (current) setFailure(errorMessage(error)); });
     return () => { current = false; };
-  }, [read, revision, recalled, showRecalled, latestAiSeq, oldestExpanded, hidden, oldestFirst]);
+  }, [read, revision, recalled, showRecalled, latestAiSeq, oldestExpanded, hidden, oldestFirst, save]);
 
   async function older() {
     const last = page?.items.at(-1);

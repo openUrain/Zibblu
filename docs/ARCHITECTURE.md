@@ -17,7 +17,7 @@ The three modules share UI primitives and contact identity but **do not share im
 
 ## Initial implementation decisions
 
-- Desktop: Tauri 2, React, TypeScript. Start on Windows; cross-platform only when core flows are working.
+- Clients: Tauri 2, React, TypeScript. Linux reuses the Windows desktop surfaces. Android reuses the mobile navigation and adapts the layout to the available window width.
 - Core: Rust + Tokio for transport, file streams and privacy-critical checks.
 - Normal chat: SQLite locally; minimum online Rust service and PostgreSQL where remote messaging actually needs them.
 - Private LAN: mDNS/DNS-SD discovery and Quinn peer-to-peer transport, with per-session verification by both participants.
@@ -35,12 +35,20 @@ Use fewer packages if implementation proves simpler.
 
 ## M1 delivery and storage
 
-Windows 普通聊天使用 [M1 Local-First 协议](#m1-local-first-rfc)。客户端在 SQLite 维护长期记录和出站队列，在线服务使用 PostgreSQL 维护账号、权限和有期限的投递载荷。
+普通聊天使用 [M1 Local-First 协议](#m1-local-first-rfc)。客户端在 SQLite 维护长期记录和出站队列，在线服务使用 PostgreSQL 维护账号、权限和有期限的投递载荷。
 
 - Axum 默认只监听环回。Docker 内监听 `0.0.0.0:7841`，宿主机仅发布环回端口。远程连接经 HTTPS 代理。[在线部署](ONLINE_DEPLOYMENT.md)
 - 联系人须双方批准。普通单聊发送要求有效的联系人关系。删除联系人终止后续发送，原普通会话的本地记录仍可查看。群聊退出终止该成员的在线访问，重新加入产生新的历史截止点。
-- Windows 按规范化服务地址和账号隔离资料。登录令牌和安装设备凭据分别通过用户范围 DPAPI 保护。恢复时先向原服务校验账号和绑定设备，再打开对应的 SQLite。退出清除本次登录记录；同一设备重新验证账号后可以继续待发任务。
+- 客户端按规范化服务地址和账号隔离资料。Windows 使用 DPAPI，Linux 使用桌面 Secret Service，Android 使用 Android Keystore，iOS 使用 Keychain。恢复时先向原服务校验账号和设备，再打开对应的 SQLite。同一设备重新验证账号后可以继续待发任务。
+- `sessions` 按账号和平台维持唯一登录。确定设备可用后，服务端在同一事务中替换相同平台的令牌。手机在重启应用后自动恢复登录，活动会话滚动续期。电脑可通过密码登录，或生成两分钟内有效的二维码，由已登录手机授权后在电脑上确认账号。
 - 文件采用固定 UUID、块偏移和 SHA-256。上传前把文件复制到应用管理的暂存目录。接收端核验后才发布保存文件并记录内容 ACK。已核验的本地副本支持离线预览和再次保存。
+- 聊天列表切换先用当前登录内最近八个会话的最新历史页，随后从原有 SQLite 读取。客户端媒体按服务器、账号、设备和会话隔离存储在 `profiles-v2/<hash>/media/<device-id>/conversations/<conversation-id>/{images,video_covers,video_previews,videos,attachments}`，不同会话禁止物理去重或硬链接；同一会话内相同 SHA-256 与资源变体共享一份物理文件并由 SQLite `media_files` / `media_refs` 维护精确引用，最后一个有效引用解除后才物理回收。图片、视频封面、压缩预览、原视频与普通附件按变体区分，压缩预览不冒充原始文件。下载、预览落盘与外部另存为均经临时文件、长度和可信 SHA-256 校验后原子提交；进程重启和会话切换直接复用已核验磁盘缓存，服务器附件 TTL 到期不删除已核验的本地缓存，但读取仍遵守撤回、隐藏和群成员截止点边界。启动后台执行非阻塞一致性检查：缺失或损坏文件仅标记不可用并在访问时按需重取，不明归属文件移入 `quarantine/` 保护。
+- Windows 在登录会话内共享已解码的缩略图、目录头像和已授权封面。按会话、消息序号、附件 ID 和摘要区分缩略图，按账号对象及资源版本区分资料图片。离开视口的图片按最近访问次序保留在 128 项、24 MiB 的内存预算内，持久来源始终以磁盘会话目录和公共缓存为准。撤回、隐藏、会话可见范围变化、未缓存附件到期和退出登录会让对应内存缓存失效。
+- 联系人列表先读同步目录的 SQLite 副本，详情和快捷卡共享 SQLite 资料快照及正在进行的校验。头像与资料封面存放在独立的公共缓存域 `media/<device-id>/public/{avatars,covers}`，由 `public_cache_files` / `public_cache_refs` 管理：新版先下载校验再原子切换引用，获取失败时保留旧版，旧版无引用后自动回收；联系人关系撤销时立即清理封面。通用「清理缓存」仅清理确认过期或无引用的公共缓存以及非活动临时文件，绝不删除任何聊天媒体、有效 outbox（`transfers/`）或撤回/隐藏墓碑；用户「另存为」始终生成独立副本。快照有效期为 24 小时，有效快照可在已登录后的断网期间读取，Windows 冷启动仍需服务器确认账号和设备。
+- Windows 图片查看器使用独立的顶层窗口。同一进程复用一个查看窗口，由原生端绑定当前登录、打开时的普通会话及选中图片。预览复用本机媒体缓存，切图、复制和保存继续检查附件可见性及权限。
+- 文件中心将待发布上传与普通附件历史一起分页。发件设备按原任务创建时间排序，发布后仍显示服务端确认的发送时间。下载状态按附件 ID 关联。Windows 从已完成的下载记录取出保存路径，校验后交由系统默认应用打开。保存件不可用时，文件行提供保存操作。
+- 桌面端在普通文字写入 SQLite 后唤醒原生发件箱任务，任务独立于接收同步处理待发送和到期重试。发布回包和接收同步可分别确认同一 nonce，SQLite 仍以事务合并。
+- Windows 用已认证的 HTTP 同步及页 ACK 确认连接可用。连续失败时轮询有界退避，系统报告网络恢复时可提前发起一次同步。普通文字对网络错误和服务端暂时错误实行带抖动的短退避，按会话中的入队顺序自动补发。
 
 ## Data ownership and flow
 
@@ -63,23 +71,27 @@ The host device coordinates a temporary room over mutually authenticated QUIC st
 
 A nearby invitation uses the same consent exchange and stays on the selected connection. The initiator connects to an advertised address allowed by LAN policy, verifies the account-service certificate, and compares the authenticated account to the discovery tag. A shared conversation uses the existing room scope. Otherwise the scope contains exactly the two accounts and no conversation ID. The latter path requires the nearby certificate name on the target and support for standalone invitations on both clients.
 
-Ordinary private transport filters both IPv4 source and destination to a directly connected subnet and applies TTL one. An explicitly configured company site binds to an approved local interface and allows direct UDP among the specified private prefixes. The private runtime owns no M1 storage handle. The desktop rebuilds discovery and closes existing private connections when the eligible adapter set changes, including a switch between adapters with the same address. Invitation windows check the Windows notification state independently of certificate renewal.
+Ordinary private transport filters both IPv4 source and destination to a directly connected subnet and applies TTL one. An explicitly configured company site binds to an approved local interface and allows direct UDP among the specified private prefixes. The private runtime owns no M1 storage handle. An adapter change retires the old transport, even when the new adapter has the same address. Windows preserves approved two-party sessions in memory while re-establishing the transport. The host offers the original session on a newly authenticated QUIC connection. The original accepting device must still hold the session and sign that scope again before the host resumes sending. Invitation windows check the Windows notification state independently of certificate renewal.
 
 ```text
 Existing chat ──[ghost]──> Named invitation
 Private QR ──[valid scan]──> Joining
 Named invitation ──[verified account accepts]──> Joined on eligible devices
-Joined ──[switch views]──> Session continues in background
-Host ends or exits ──> Clear room state
+Joined ──[ghost]────────> Switch modes in the source conversation
+Named participant ends ──> Clear local room and return to normal chat
 ```
 
 Private data does **not** travel on the normal channel during discovery, failure, reconnection or cleanup. Explicit confirmation is required for a new private session.
 
+On Windows, an established private session for a direct conversation owns that conversation's list entry until it ends. Other views can remain open while the LAN lobby holds the private feed in memory. The unread dot reflects messages from other participants after the last visible, focused view. The Windows invitation window and the main view share one invitation decision. A closed direct room drops its transcript, unread state, drafts and connection state.
+
 ## M3 assistant requests
 
-The Windows composer opens an AI draft in the active normal conversation. The native command checks the signed-in account's normal conversation directory, queries bounded SQLite text, and reads only the individual files selected via the native picker. It freezes the resulting prompt, messages and file text into an in-memory snapshot for review. A one-use confirmation ID releases that snapshot to the selected provider adapter over HTTPS. Closing the normal composer, accepting a private invitation or signing out clears pending authorization.
+On Windows, NSIS setup and the app use the same versioned AI terms text. Interactive setup records acceptance after installation. The app checks that the local record matches the current text before provider requests. The old `agent_enabled` field is ignored on read and dropped when saving provider settings. Each explicit mention creates a local prompt and a cancellable task with read access to the active ordinary conversation. The provider issues bounded semantic calls. The core filters a local SQLite full-text index through current membership, history boundaries, recall and deletion state. Cross-conversation permission is held only by the task. Attachments use the same verified fetch, extraction and chunking as the selection flow. The selection flow sends only the reviewed immutable snapshot. Cancelling aborts in-flight work and removes the placeholder while retaining the prompt.
 
-The Responses adapter handles OpenAI, DeepSeek and Grok at their default HTTPS endpoints or an explicitly configured HTTPS base URL. Model discovery uses a separate authenticated list request without chat context. Windows DPAPI protects keys in the per-account profile. Unshared replies live in the signed-in desktop workspace. An explicit share publishes a provider-tagged message and its recipient list in one PostgreSQL transaction. The timeline uses the reply's generation time, bounded by the conversation and the server's clock. The sync feed uses publication sequence. The sync feed filters the reply by its audience. Conversation previews use the recipient’s local history.
+The Responses adapter handles OpenAI, DeepSeek and Grok at their default HTTPS endpoints or an explicitly configured HTTPS base URL. Autonomous mode requires real function-call support. Model discovery uses a separate authenticated list request without chat context. Windows DPAPI protects keys in the per-account profile. Submitted prompts and completed local replies live in the signed-in account's SQLite profile. Each reply keeps a local link to its prompt slot. Deleting the prompt clears its body independently. Deleting the reply marks the slot before removing the body so an in-flight task cannot recreate it. Completed replies and prompts contribute their own timestamps to local previews. Sharing publishes the provider-tagged reply, its audience and validated source references. The sync feed filters the reply by its audience and resolves source metadata against the recipient's current visibility. The timeline uses the reply's generation time bounded by the conversation and server clock. The recall window for the shared copy starts at publication.
+
+On Windows, the built-in assistant is a local conversation projected separately from the server membership directory. It shares the provider credentials, with model and thinking effort stored separately in the account profile. Its tasks have no implicit ordinary-chat scope. The retrieval adapter converts task-relative dates to device-local calendar boundaries and formats source timestamps with their local UTC offset before sending them to the provider.
 
 ## Boundaries worth keeping strict
 
@@ -124,7 +136,9 @@ Record decisions in [DECISIONS.md](DECISIONS.md) when one is actually made.
 
 - `GET /v2/sync?cursor=…` 使用已认证设备的当前确认游标。在事务中读取提交水位 `H`，从 `(acked_after, H]` 中扫描已分配事件。发布和撤回同序列，撤回以 `event_seq` 指向原 `message_seq`。页满时推进至最后扫描项，穷尽时推进至 `H`，包括空页。
 - 同一个设备只有一个待确认窗口，随机 `page_id` 固定。重取时按当前权限与服务端时钟投影原窗口。失权事件省略，过期或撤回降级为占位。不给其他设备或未知游标提供页面。
+- 普通文字上限为 64 KiB UTF-8。新窗口每页最多扫描 32 个事件，为 JSON 转义和元数据保留空间，兼容已有客户端的 16 MiB 响应上限。此前已发出的未确认窗口按原页继续。
 - 客户端在一个 SQLite 事务写入本页消息、撤回、目录及待发 ACK。撤回墓碑先于迟到的发布响应，已保存的正文及附件描述不会被 TTL 占位覆盖。失败则仍可从原游标重取。
+- 本机删除已落盘的消息时，在同一 SQLite 事务写入独立的 `local_deleted_messages` 精确序号墓碑、移除历史及解除消息媒体引用；墓碑不保存正文或媒体，不改变服务端权限或同步游标。发布响应和同步重放均检查墓碑，未接收的缺口序号仍可正常接收。清空历史与删除会话按文本 nonce / 上传 UUID 标记既有出站任务，隐藏其本地历史而不取消投递；已删除会话通过独立标记退出本机列表，首次真正补收或主动打开联系人时恢复同一会话身份。同步页可选 `own_attachment_keys` 仅返回当前发送账号附件的稳定 UUID，即使载荷已过期或撤回，也能与删除前出站任务关联；不改变文本 nonce 的语义。确定成功静默清理；明确永久失败原子移除任务并登记一次失败通知，临时或未知结果按原键重试。已确认的末次媒体引用释放同事务登记待回收路径，重启继续按路径锁与再引用检查清理。单条删除保留独立已发起的下载，删除整个会话取消未提交下载，不删除用户已另存的外部副本。
 - `POST /v2/sync/ack` 包含 `page_id` 与实际落盘的 `metadata_received` 序号。服务端校验窗口、名单与有效性，再记设备与账号结果。已过期载荷只确认窗口。客户端持久化服务端返回的 `cursor` 后继续下一页，丢失 ACK 或响应时补发已保存的 ACK。最近一页重复确认返回原结果。
 
 ### 文件内容确认
@@ -134,6 +148,24 @@ Record decisions in [DECISIONS.md](DECISIONS.md) when one is actually made.
 - `POST /v2/files/{id}/download` 为显式下载建立设备内容任务。安全保存目标并校验 SHA-256 后，客户端把本地文件清单和待发 ACK 同传输结果提交。`POST /v2/files/{id}/ack` 表示 `content_downloaded_and_sha256_verified`，提交摘要并复核设备、权限、成品和有效期。续传半途、预览、摘要错误和目标冲突都不计入内容 ACK。
 - 文件完整副本可从受管目录再次保存，无需请求服务器块。取消、到期和撤回处理在线与应用管理的入口，用户另存的副本由用户保管。
 
+### 视频衍生资源
+
+原片完整校验后按原协议发布；对具有 MP4/MOV、Matroska/WebM 或 AVI 容器特征的普通文件，在同一事务登记待处理的封面和预览。独立后台工作器以数据库事务 advisory lock 限制同一库的并发为一，读取原片分块到有界临时目录，以 ffprobe 检测真实视频流，再生成 JPEG 封面和 H.264/AAC MP4 预览。转码期间不持有消息 feed 锁；提交衍生资源前取得 feed 锁复核源附件与消息期限、撤回及配额。仅在仍有未过期、未撤回的附件授权引用时保留迟到结果。进程中断回滚待处理事务，重新启动可继续处理仍有效的任务。
+
+`video_resources` 以原附件 UUID 与 `cover` / `preview` 作为独立资源身份，`video_resource_chunks` 保存独立分块。每项有自己的状态、MIME（JPEG/MP4）、字节数和 SHA-256；失败项没有字节数和摘要。只有成品衍生资源占用持久化字节配额，现有单账号 2 GiB、服务 16 GiB 和原附件数量上限不变。衍生资源通过外键随物理资源根删除；各会话授权以独立附件 UUID 寻址，其读取不建立原片内容 ACK。
+
+- `GET /v2/files/{id}/media`：Bearer 鉴权，返回 `attachment_id` 与 `cover`、`preview` 两项。每项含 `id`（原 UUID/类型）、`status`、`mime`、`size`（字节或 null）、`sha256`（独立摘要或 null）。状态为 `pending`、`ready`、`unsupported`、`failed`、`not_smaller`、`quota`。没有衍生资源记录的历史附件或非视频为 `unsupported`。
+- `GET /v2/files/{id}/media/{kind}`：Bearer 鉴权读取对应资源；`HEAD` 返回完整资源的 MIME、Content-Length 与 Accept-Ranges。GET 支持单一 bytes 范围、后缀范围与无结束位置范围，成功为 206 并带 Content-Range，非法或不支持的多范围为 416 并带总长度；无 Range 为 200。每次从数据库读取最多一个原生分块并重新校验授权、撤回及期限。
+- 无认证 401；非可见、已撤回或原件不存在 404；已授权但到期 410；处理中 409；生成失败 422；不支持或预览不比原片小 415；配额不足 507。不能通过衍生资源路径获取服务器任意文件。所有响应私有且禁止缓存。
+
+### 附件转发
+
+- `POST /v2/files/{id}/forward` 接收稳定的 `batch_id` 与 1–9 个不同目标（`conversation_id`、`attachment_id`）。批次固定源、账号及目标列表；各目标在独立 feed 事务内复核源可见性、发送权限、目标权限、配额及撤回。每项返回状态、发布凭证或错误；重复请求返回已提交项的原序号和到期时间。无需客户端取得原片即可直接转发。
+- 各目标附件、消息、受众、ACK 及期限独立；到期时间由目标首次提交时的文件 TTL 配置决定。附件 `payload_id` 指向原片及衍生物的物理资源根，不形成引用链。回收先移除已失效授权，最后移除无引用且已失效的根。账号配额按有效逻辑授权（含其衍生资源）及未完成上传预留计算；仅供其他授权引用的根和已完成的专用重传根不额外占账号逻辑配额。衍生资源生成同时检查所有有效授权所有者的配额；服务字节按物理资源及上传预留计算，服务数量包含所有附件行，原有上限不变。
+- 自然到期的源可返回 410。只有已核验本地原片才可使用 `POST /v2/files/{id}/forward-upload`（原请求及原附件元数据），返回专属上传 UUID 和进度；沿用分块端点，普通上传完成接口不得发布此暂存对象。服务器保留原附件元数据指纹，不保留过期的原文件名或内容，以便匹配原片；迁移前已清理且没有可信指纹的旧附件不允许重传。再次请求转发时服务器核验上传 SHA-256、源权限和目标权限后才发布。暂存原片供同批次各目标共享。客户端使用会话独立持久缓存和消息引用；已提交结果的重试可重新收敛本地原片缓存，不重复上传，缓存失败与发布结果分别报告。
+
+- 不改变现有发布、同步、上传、原片下载或内容 ACK 的请求及响应。旧客户端继续访问原片；新客户端可单独获取衍生资源，无需先下载原片。
+
 ### 存储、回收与回滚
 
 | 组件 | 用途 |
@@ -141,12 +173,12 @@ Record decisions in [DECISIONS.md](DECISIONS.md) when one is actually made.
 | `m1_feed`、`m1_devices`、`sessions` | 提交水位、epoch、每设备游标与未确认窗口、账号和设备绑定 |
 | `messages`、`m1_recipients`、`m1_device_events` | 轻量消息头、限时正文、受众与精确投递证明、独立文件内容状态 |
 | `attachments`、`attachment_chunks`、`m1_expired_uploads` | 限时描述与分块，以及短期未发布上传终止标记 |
-| SQLite `inbox`、`outbox`、`sync_checkpoint`、`recall_tombstones`、`local_read_positions`、`local_files` | 长期历史、待发送与确认、每设备未读和已核验文件 |
+| SQLite `inbox`、`outbox`、`sync_checkpoint`、`recall_tombstones`、`local_read_positions`、`local_files`、`media_files`、`media_refs`、`public_cache_files`、`public_cache_refs` | 长期历史、待发送与确认、每设备未读、已核验会话媒体索引/引用及独立公共缓存索引 |
 
 - 可选清理任务在有界事务中回收过期文字、问候与上传分块，清理到期设备和已终结任务。读取始终先判定期限。事务失败整批回滚，下次轮询重试。
 - WAL、快照和备份有各自的保留期限；应用侧到期只说明在线访问已结束。加密和限权的恢复归档、7 天备份候选期限、介质与复制滞留核验属于上线前的运维决策。[安全边界](SECURITY.md)
 - `0007` 只允许在没有旧账号的 Zibblu 数据库应用。旧数据和旧客户端保留在旧环境。Windows 使用新资料结构；签入 v2 后历史不会自动导入。当前交付提供新资料目录初始化和通过授权重新登记，手动备份包导入、跨设备历史迁移及生产 PITR 切换演练仍待后续工作。[隔离初始化及回滚](ONLINE_DEPLOYMENT.md)
-- 普通消息及附件走 M1。M2 内容只走已认证的局域网连接。M3 提供商只接收逐次确认的本地快照，显式共享回复另行按 M1 处理。
+- 普通消息及附件走 M1。M2 内容只走已认证的局域网连接。M3 提供商只接收本次任务授权的数据，显式共享回复另行按 M1 处理。
 
 ### 本机验收
 

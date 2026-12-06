@@ -5,15 +5,22 @@ import QRCode from "qrcode";
 import { api, errorMessage } from "./api";
 import type { GroupPreview, PrivateCode, Session, User } from "./api";
 import { Avatar, Dialog, People, PersonAvatar, dateTimeLabel, displayName, messageTimeLabel } from "./common";
+import { ios } from "./ios";
+import { mobile } from "./platform";
+import { t } from "./locale";
 
 export type SharedCode = {
-  kind: "contact" | "group" | "private";
+  kind: "contact" | "group" | "private" | "login";
   value: string;
   name: string;
   expiresAt?: number;
 };
 
 export function ShareQr({ code, server, close }: { code: SharedCode; server: string; close: () => void }) {
+  return <Dialog title={code.name} close={close}><QrContent code={code} server={server} /></Dialog>;
+}
+
+export function QrContent({ code, server }: { code: SharedCode; server: string }) {
   const [image, setImage] = useState("");
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now);
@@ -24,30 +31,28 @@ export function ShareQr({ code, server, close }: { code: SharedCode; server: str
     url.searchParams.set("v", code.value);
     QRCode.toDataURL(url.toString(), { width: 320, margin: 2, errorCorrectionLevel: "M" })
       .then(value => { if (current) setImage(value); })
-      .catch(() => { if (current) setError("Could not generate this QR code."); });
+      .catch(() => { if (current) setError(t("Could not generate this QR code.", "无法生成此二维码。")); });
     const tick = code.expiresAt ? window.setTimeout(() => setNow(Date.now()), Math.max(0, code.expiresAt - Date.now())) : undefined;
     return () => { current = false; window.clearInterval(tick); };
   }, [code, server]);
   const expired = code.expiresAt !== undefined && now >= code.expiresAt;
-  return <Dialog title={code.name} close={close}>
-    <div className="qr-content">
+  return <div className="qr-content">
       {error && <p className="inline-error" role="alert">{error}</p>}
       {expired
-        ? <p role="status">This QR code expired.</p>
-        : image && <img className="qr-image" src={image} alt="Zibblu QR code" />}
+        ? <p role="status">{t("This QR code expired.", "此二维码已过期。")}</p>
+        : image && <img className="qr-image" src={image} alt={t("Zibblu QR code", "Zibblu 二维码")} />}
       {code.kind === "private" && !expired &&
-        <p>Anyone with this code on the allowed LAN can join. They receive messages sent after they join.</p>}
-      {code.expiresAt && !expired && <p className="muted">
-        Expires {code.kind === "private" ? messageTimeLabel(code.expiresAt) : dateTimeLabel(code.expiresAt)}
+        <p>{t("Anyone with this code on the allowed LAN can join. They receive messages sent after they join.", "允许的局域网内，持有此二维码的人都可以加入。对方只能收到加入后发送的消息。")}</p>}
+      {code.expiresAt && !expired && <p className="muted">{t("Expires", "到期时间")}{" "}{code.kind === "private" ? messageTimeLabel(code.expiresAt) : dateTimeLabel(code.expiresAt)}
       </p>}
-    </div>
-  </Dialog>;
+  </div>;
 }
 
 type ScanResult =
   | { kind: "contact"; user: User }
   | { kind: "group"; group: GroupPreview; code: string }
-  | { kind: "private"; code: PrivateCode };
+  | { kind: "private"; code: PrivateCode }
+  | { kind: "login"; id: string; key: string };
 
 export function ScanQr({ session, close, contactFound, groupJoined, privateJoined }: {
   session: Session; close: () => void; contactFound: (user: User) => void;
@@ -73,7 +78,13 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
       const value = url.searchParams.get("v");
       if (url.protocol !== "zibblu:" || !value) throw new Error("This is not a Zibblu QR code.");
       if (url.searchParams.get("server") !== session.server) throw new Error("This code belongs to a different Zibblu server.");
-      if (url.hostname === "contact") {
+      if (url.hostname === "login" && mobile) {
+        const [id, key, extra] = value.split(".");
+        if (extra !== undefined || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) || !/^[0-9a-f]{64}$/i.test(key)) {
+          throw new Error(t("This sign-in code is invalid.", "此登录二维码无效。"));
+        }
+        if (mounted.current) setResult({ kind: "login", id, key });
+      } else if (url.hostname === "contact") {
         const user = await api.findUser(value);
         if (user.id === session.user.id) throw new Error("This is your own contact code.");
         if (mounted.current) setResult({ kind: "contact", user });
@@ -120,7 +131,7 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
       } catch {
         if (!stopped) {
           setCamera(false);
-          setFailure("Camera unavailable. Choose a QR image or allow camera access.");
+          setFailure(t("Camera unavailable. Choose a QR image or allow camera access.", "摄像头不可用。请选择二维码图片或允许摄像头访问。"));
         }
       }
     }
@@ -133,18 +144,32 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
     };
   }, [camera]);
 
-  async function image(file: File | undefined) {
-    if (!file) return;
+  async function image() {
     setCamera(false);
     setFailure("");
+    setBusy(true);
     try {
-      const bitmap = await createImageBitmap(file);
+      const bytes = await api.pickImage(false);
+      if (!bytes.byteLength) return;
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
       try {
         const text = readImage(document.createElement("canvas"), bitmap, bitmap.width, bitmap.height);
         if (!text) throw new Error("No QR code was found in this image.");
         if (mounted.current) await decode(text);
       } finally { bitmap.close(); }
-    } catch (error) { if (mounted.current) setFailure(error instanceof Error ? error.message : errorMessage(error)); }
+    } catch (error) { if (mounted.current) setFailure(errorMessage(error)); }
+    finally { if (mounted.current) setBusy(false); }
+  }
+
+  async function startCamera() {
+    if (!ios) { setCamera(!camera); return; }
+    setFailure("");
+    setBusy(true);
+    try {
+      const code = await api.scanIosQr();
+      if (code && mounted.current) await decode(code);
+    } catch (error) { if (mounted.current) setFailure(errorMessage(error)); }
+    finally { if (mounted.current) setBusy(false); }
   }
 
   async function confirm() {
@@ -157,6 +182,9 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
       } else if (result.kind === "group") {
         const id = await api.groupJoin(result.code);
         if (mounted.current) groupJoined(id);
+      } else if (result.kind === "login") {
+        await api.approveQrSignIn(session.server, result.id, result.key);
+        if (mounted.current) close();
       } else {
         const id = await api.scanPrivate(result.code);
         if (mounted.current) privateJoined(id);
@@ -166,25 +194,25 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
     } finally { if (mounted.current) setBusy(false); }
   }
 
-  return <Dialog title="Scan a QR code" close={() => { if (!busy) close(); }}>
+  return <Dialog title={t("Scan a QR code", "扫一扫")} mobilePage closeDisabled={busy} close={close}>
     <div className="qr-content">
       {camera && <video className="qr-camera" ref={video} muted playsInline />}
       {result ? <>
         {result.kind === "contact" && <><PersonAvatar user={result.user} large /><strong>{displayName(result.user, remarks)}</strong></>}
         {result.kind === "group" && <><Avatar name={result.group.title} group large />
-          <strong>{result.group.title}</strong><p>{result.group.member_count} members · New messages only</p></>}
-        {result.kind === "private" && <p>Join this temporary private chat over the local network.</p>}
+          <strong>{result.group.title}</strong><p>{result.group.member_count}{t("members · New messages only", "位成员 · 仅接收新消息")}</p></>}
+        {result.kind === "private" && <p>{t("Join this temporary private chat over the local network.", "通过局域网加入此临时私密聊天。")}</p>}
+        {result.kind === "login" && <p>{t(`Allow the computer to sign in as ${session.user.handle}?`, `允许这台电脑以 ${session.user.handle} 的身份登录？`)}</p>}
         <button className="button primary" disabled={busy} onClick={() => void confirm()}>
-          {result.kind === "contact" ? "View profile" : "Join chat"}
+          {result.kind === "login" ? t("Approve sign-in", "确认登录") : result.kind === "contact" ? t("View profile", "查看资料") : t("Join chat", "加入聊天")}
         </button>
       </> : <div className="qr-actions">
-        <button className="button subtle" disabled={busy} onClick={() => setCamera(!camera)}>
-          <Camera size={17} /> {camera ? "Stop camera" : "Use camera"}
+        <button className="button subtle" disabled={busy} onClick={() => void startCamera()}>
+          <Camera size={21} /> {camera ? t("Stop camera", "关闭相机") : t("Use camera", "打开相机")}
         </button>
-        <label className="button subtle"><ImageUp size={17} /> Choose QR image
-          <input className="qr-file" type="file" accept="image/*" disabled={busy}
-            onChange={event => { const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; void image(file); }} />
-        </label>
+        <button className="button subtle" disabled={busy} onClick={() => void image()}>
+          <ImageUp size={21} /> {t("Choose QR image", "从图片识别")}
+        </button>
       </div>}
       {failure && <p className="inline-error" role="alert">{failure}</p>}
     </div>

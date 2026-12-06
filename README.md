@@ -1,139 +1,166 @@
-# Zibblu
+<div align="center">
 
-**Chat freely. Share privately.**
+<a href="https://zibblu.openurain.com/">
+  <img src="assets/showcase/brand-banner.svg" alt="Zibblu — Chat freely. Share privately." width="100%">
+</a>
 
-[![Zibblu CI](https://github.com/openUrain/Zibblu/actions/workflows/ci.yml/badge.svg)](https://github.com/openUrain/Zibblu/actions/workflows/ci.yml)
+<br>
 
-A modern messenger with a clean interface, serious file sharing, opt-in LAN-only private chats, and AI assistants you control.
+<h1>Zibblu</h1>
 
-> **Status:** M1 normal chat and files, M2 LAN private text chat, and M3 scoped AI assistants on Windows.
+<p><strong>A calmer place for conversations, resumable files, and private LAN sessions.</strong></p>
 
-## What makes Zibblu different?
+<p>
+  <a href="https://github.com/openUrain/Zibblu/releases/tag/v0.1.10"><img src="https://img.shields.io/badge/Release-v0.1.10-6744b4?style=flat-square" alt="Release v0.1.10"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-241b3d?style=flat-square" alt="Windows 10/11 x64">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-4e4663?style=flat-square" alt="License Apache-2.0"></a>
+</p>
 
-| Module | What it does | Core promise |
-| --- | --- | --- |
-| **01 / Chat & Files** | Everyday chats, groups, message history and reliable large-file sharing with a dedicated files view. | Familiar, simple UX with practical file tools. |
-| **02 / Private Chat** | Tap the ghost icon to invite people from a chat or start a temporary QR session on a reachable LAN. | No message payloads on Zibblu servers, no internet fallback, no persistent private history. |
-| **03 / AI Assistants** | Call a custom-named AI using `@name`; explicitly select the messages and optional files it may read. | One request, one bounded read-only authorization. No edits, background access or autonomous actions. |
+<p>
+  <a href="https://download.openurain.com/zibblu/windows/v0.1.10/Zibblu_0.1.10_x64_Client_Setup.exe"><strong>Download for Windows</strong></a>
+  &nbsp;·&nbsp;
+  <a href="https://zibblu.openurain.com/">Product Website</a>
+  &nbsp;·&nbsp;
+  <a href="docs/ONLINE_DEPLOYMENT.md#enterprise-self-hosting">Self-Hosting</a>
+  &nbsp;·&nbsp;
+  <a href="docs/SECURITY.md">Security Boundaries</a>
+  &nbsp;·&nbsp;
+  <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-### A few non-negotiables
+</div>
 
-- **Simple by default.** Keep the main chat surface quiet. Put advanced file controls in the file workspace.
-- **Private is a separate mode.** Both participants must agree. A failed LAN connection never falls back to the internet.
-- **Clear records on exit.** Private-session content is kept out of persistent app storage and cleared when the session ends; OS-level remnants, screenshots and recipient captures cannot be guaranteed removable.
-- **AI is opt-in.** It sees only user-selected context for that invocation. Cloud AI is unavailable for private chats.
-- **Build what is needed.** Finish one complete module, then run the smallest useful checks, including its critical privacy/permission failure cases.
+<br>
 
-## Intended technology
+<p align="center">
+  <a href="assets/showcase/02-desktop-chat.png">
+    <img src="assets/showcase/02-desktop-chat.png" width="96%" alt="Zibblu Windows three-pane desktop conversation showing chat list, Markdown message rendering, and floating composer">
+  </a>
+  <br>
+  <sub>Windows desktop client · Three-pane conversation workspace · Click to inspect full screenshot</sub>
+</p>
 
-M1 uses **Tauri 2 + React + TypeScript**, a **Rust/Tokio** client, per-account **SQLite** history, and one **Rust/PostgreSQL** service for authentication, message delivery, and attachments. Private sessions target **mDNS/DNS-SD discovery + authenticated QUIC** with fail-closed behavior.
+<br>
 
-## Install Zibblu on Windows
+## Built for everyday focus and clear boundaries
 
-1. On Windows 10 or 11 x64, download and run `Zibblu_0.1.2_x64_Client_Setup.exe` from the [v0.1.2 release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.2). Setup installs the desktop client for the current user. If Microsoft WebView2 is missing, setup downloads and installs it. No PostgreSQL, Rust, Docker, or local chat server is needed.
-2. Open **Zibblu** from the Start menu. **Zibblu Online** selects the official server at `https://zibblu-api.openurain.com`. Create an account or sign in. The app shows **Connected** once it has synchronized with the server.
-3. In **Contacts**, find a friend by username and send a contact request. After approval you can start a conversation and share files.
+<p align="center">
+  <img src="assets/showcase/capabilities-strip.svg" alt="Zibblu core capabilities: Everyday Chat, Reliable Files, Private LAN Mode, and Read-Only AI" width="100%">
+</p>
 
-The official service currently runs on the owner's Windows host through Cloudflare Tunnel. When that host is offline, sign-in and online chat are unavailable. Ordinary chat uses server-assisted delivery and storage without end-to-end encryption. [Security boundaries](docs/SECURITY.md)
+<table>
+  <tr>
+    <td width="50%" align="center" valign="top">
+      <a href="assets/showcase/04-compact-chat.png">
+        <img src="assets/showcase/04-compact-chat.png" alt="Zibblu compact desktop window with Markdown formatting and explicit @assistant AI context selector" width="88%">
+      </a>
+      <br>
+      <sub><strong>Compact layout &amp; read-only AI</strong> — Rich Markdown rendering with explicit per-request <code>@name</code> context selection.</sub>
+    </td>
+    <td width="50%" align="center" valign="top">
+      <a href="assets/showcase/03-private-lan.png">
+        <img src="assets/showcase/03-private-lan.png" alt="Zibblu dark Private LAN mode discovering devices on the local network" width="88%">
+      </a>
+      <br>
+      <sub><strong>Private LAN mode</strong> — Dedicated dark surface for opt-in, encrypted direct local-network text sessions.</sub>
+    </td>
+  </tr>
+</table>
 
-Use **Advanced** on the sign-in screen for a custom HTTPS origin without a path. Local development also supports `http://127.0.0.1:7841`. An upgrade keeps the last saved server, including the old loopback address. To switch to the official server, choose **Advanced → Use Zibblu Online** and sign in to an account there. The new choice is remembered after successful sign-in. Local histories stay separate by server and account. If you use an existing LAN Host or `Join-Zibblu.cmd` profile, keep using that launcher for its data directory and certificate configuration.
+### Your chats, on your terms
 
-The [v0.1.0 LAN Host release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.0) is the older self-hosted package. It bundles PostgreSQL and the chat service and creates `Zibblu-Join.zip` for LAN users.
+- **Local-first history.** Ordinary messages received by a device are stored in its local SQLite profile, keeping saved conversations readable offline.
+- **Resumable, verified file sharing.** Send files and folders, resume interrupted downloads, and verify completed transfers with SHA-256 integrity checks.
+- **Private LAN chat.** Start a separate, consent-based, mutual-TLS encrypted text session directly between verified devices on an allowed local network—with no internet relay or silent fallback.
+- **Scoped read-only AI.** Mention a configured assistant (`@name`) in an ordinary chat, review the exact messages, optional text files, and provider disclosure for that single request. Assistants cannot modify history or files, and cloud AI has no access to Private LAN sessions.
 
-## Development and self-hosting
+<br>
 
-[Deploy `zibblu-online` with Docker Compose or migrate an existing PostgreSQL deployment.](docs/ONLINE_DEPLOYMENT.md)
+## Architecture & privacy boundaries
 
-Install Rust 1.90 or newer, Node.js 22.12 or newer, PostgreSQL, and the [Tauri Windows prerequisites](https://v2.tauri.app/start/prerequisites/#windows). Use a Visual Studio x64 developer terminal to load MSVC and the Windows SDK. Create an empty PostgreSQL database owned by a dedicated Zibblu database user. From the repository root, start the service with that user's connection string.
+<p align="center">
+  <img src="assets/showcase/architecture-flow.svg" alt="Zibblu transport and privacy boundaries comparing online server-routed chats, direct Private LAN, and scoped read-only AI" width="100%">
+</p>
+
+> [!IMPORTANT]
+> **Privacy, accurately:** Ordinary chats travel through your selected online server (Zibblu Online or your self-hosted instance), which can access messages and attachments during delivery; **ordinary chats are not end-to-end encrypted**. Private LAN text uses a separate direct local-network channel with no internet fallback. Ending a private session clears app-managed in-memory text, but cannot remove screenshots or operating-system traces. See [docs/SECURITY.md](docs/SECURITY.md) for the complete threat model.
+
+<br>
+
+## Get Zibblu for Windows
+
+| Release | Platform | Direct Installer | Verification | Release Notes |
+| --- | --- | --- | --- | --- |
+| **v0.1.10** | Windows 10 / 11 · x64 | [Zibblu_0.1.10_x64_Client_Setup.exe](https://download.openurain.com/zibblu/windows/v0.1.10/Zibblu_0.1.10_x64_Client_Setup.exe) | [SHA256SUMS.txt](https://download.openurain.com/zibblu/windows/v0.1.10/SHA256SUMS.txt) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.10) |
+
+Run the installer, launch Zibblu, and sign in or create an account on **Zibblu Online**. To connect to your own compatible server, choose **Advanced** at sign-in and enter its HTTPS origin. The Windows installer is currently unsigned and may install Microsoft WebView2 when required; verify your download against the published SHA-256 checksum.
+
+<p align="center">
+  <a href="assets/showcase/01-sign-in.png">
+    <img src="assets/showcase/01-sign-in.png" alt="Zibblu Windows sign-in and account selection screen" width="760">
+  </a>
+  <br>
+  <sub>Windows sign-in · Switch accounts or connect directly to a self-hosted server</sub>
+</p>
+
+<br>
+
+## Self-hosting
+
+Deploy **Zibblu Online + PostgreSQL** with Docker Compose on infrastructure your organization manages. Clients signed in to your HTTPS server keep ordinary message and file delivery on that infrastructure without routing through the official Zibblu service.
+
+- [**Enterprise Self-Hosting Guide**](docs/ONLINE_DEPLOYMENT.md#enterprise-self-hosting)
+- [System Architecture](docs/ARCHITECTURE.md) · [Product Specification](docs/PRODUCT.md) · [Design System](docs/DESIGN_SYSTEM.md)
+
+<br>
+
+## Local development
+
+The desktop client is built with **Tauri 2 · React · TypeScript**; the core library and online service are written in **Rust**, backed by **PostgreSQL** on the server and **SQLite** on clients.
 
 ```powershell
+# From the repository root, with a local PostgreSQL database:
 $env:DATABASE_URL = 'postgres://zibblu:<password>@127.0.0.1:5432/zibblu'
 cargo run --locked -p zibblu-online
 ```
 
-In another terminal, run the desktop app.
-
 ```powershell
+# In a separate terminal:
 cd apps/desktop
 npm ci
 npm run tauri dev
 ```
 
-Open **Advanced**, enter `http://127.0.0.1:7841`, and create a test account. For remote users, terminate HTTPS at a reverse proxy in front of the loopback service and give both clients the same HTTPS origin. Configure rate limiting for login and registration before public access and keep the database reachable only by trusted services.
+Requires Rust, Node.js, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). For builds, local-network setup, and contribution rules, see the [deployment guide](docs/ONLINE_DEPLOYMENT.md), [roadmap](docs/ROADMAP.md), [workflows](.github/workflows), and [AGENTS.md](AGENTS.md).
 
-Use the paperclip, folder button, drag and drop, or paste an image into the composer. Folders arrive as ZIP archives. Use the conversation's **…** drawer for **Search chat** and **Shared files**. The sidebar **Files** workspace shows all shared files by time, with filename search and transfer controls. Save a download to an unused filename. If a transfer pauses or fails, choose **Resume** or **Retry** to continue.
+**Debian 13 desktop client**
 
-For two independent local profiles, launch the Windows executable with a different `ZIBBLU_DATA_DIR` in each process. By default, the app uses its Windows local app data directory. Launching again with the same directory brings back its existing window.
+Install the Tauri prerequisites for Debian, a desktop Secret Service such as GNOME Keyring, `libsecret-tools`, `ffmpeg`, `gstreamer1.0-libav`, and `gstreamer1.0-plugins-good`. Build the `.deb` from the repository root.
 
-### Build and check the Windows client installer
-
-From an x64 developer terminal in `apps/desktop`, run:
-
-```powershell
+```bash
+cd apps/desktop
 npm ci
-npm run tauri build -- --bundles nsis --target x86_64-pc-windows-msvc -- --locked
+npm run tauri -- build --bundles deb -- --locked
 ```
 
-The setup executable is `Zibblu_0.1.2_x64-setup.exe` under `target/x86_64-pc-windows-msvc/release/bundle/nsis` at the repository root. The release asset is named `Zibblu_0.1.2_x64_Client_Setup.exe`. The installer preserves the existing Windows installer identity and defaults to the data directory `%LOCALAPPDATA%\com.zibblu.desktop`, separate from the installed executable.
+**Android debug APK**
 
-On a clean Windows 10 or 11 system, install and sign in with a test account. Change the theme, open a normal chat and save an attachment. Minimize and restore the app from the taskbar, then close it with **X** and start it again. Sign in and check that the server, theme and chat history are still available. With the app closed, run setup again and repeat that check. Uninstall without selecting the option to delete app data, reinstall, and check that the profile is still present. Use a small display or higher DPI to check that the native file and invitation controls remain reachable.
+Install JDK 21, Android SDK 36 and NDK r29. Set `JAVA_HOME`, `ANDROID_HOME` and `NDK_HOME`, then run these commands from the repository root.
 
-The focused HTTP and SQLite acceptance test uses a disposable PostgreSQL database.
-
-```powershell
-$env:ZIBBLU_TEST_DATABASE_URL = 'postgres://zibblu:<password>@127.0.0.1:5432/zibblu_test'
-cargo test --locked -p zibblu-online --test m1 -- --nocapture
+```bash
+rustup target add aarch64-linux-android
+cd apps/desktop
+npm ci
+bash src-tauri/android/prepare.sh
+npm run tauri -- android build --debug --apk --target aarch64 -- --locked
 ```
 
-## Try a private LAN chat
+Use the phone's QR scanner to approve desktop sign-in. Both clients must use the same Zibblu server, upgraded through migration `0012_platform_sign_in.sql`.
 
-Use the same Zibblu HTTPS server on two Windows devices signed in to different test accounts. On a trusted home or office subnet, allow Zibblu through Windows Defender Firewall for the Private profile. Discovery needs mDNS (UDP 5353) or configured site DNS-SD, and private chat needs direct UDP. Open **Nearby devices** on both devices before adding contacts. Each device should appear with its identity unverified. Create a shared conversation and select the matching account to invite. Check that both devices appear again after switching between Wi-Fi and Ethernet. Move one device outside the allowed LAN and check that a new private connection fails.
-
-The **ghost** in a normal conversation also starts a private invitation and lets you choose invitees in a group. The invitation covers the Zibblu window. When that window is minimized on Windows, a compact invitation appears above the taskbar at the lower right. Accepting opens the private chat. Declining leaves the main window minimized. A valid response applies to that account's devices. Participants can switch to another conversation and return without ending the session. Minimizing keeps Zibblu running on the taskbar. Closing the main window exits Zibblu and ends local private sessions.
-
-Use **Start private QR chat** for an open, temporary session. Anyone signed in to the same server with the code and a permitted LAN connection can join during the 15-minute window. Late accounts and devices see live text from their own join point. Use **Scan a QR code** with a camera or saved image. Your contact code is in **Settings**. A normal group's header provides its join code. Creating a new normal group code replaces the prior one. Joining a normal group grants access to messages and attachments published after admission.
-
-Zibblu postpones invitations when Windows reports that notifications are unavailable, such as during screen lock or Windows presentation mode. Use **Pause private invitation pop-ups** in Settings for Do Not Disturb or screen sharing that Windows does not report to desktop apps. A named invitation without an accepted participant expires after 90 seconds.
-
-For the focused check, receive an invite with Zibblu open, then repeat with the main window minimized. Check the in-app overlay and the lower-right prompt, including decline while minimized. Use two recipient devices on the same account and a third account. Accept on one device, let the other join, and check that a private message sent before the second device joined is absent there. Invite two members from a group, accept at different times and check that a non-invited member receives nothing. Check a QR scan before and after expiration. Cancel while an invitation is paused and check for a missed item after resuming. End the session or exit the hosting app, then check that reopening restores only normal history.
-
-### Managed company networks
-
-For two internal subnets that IT routes directly within one site, set `ZIBBLU_LAN_SITE_SUBNETS` on each desktop to the approved comma-separated private IPv4 CIDRs, for example `10.20.10.0/24,10.20.20.0/24`. Keep this setting within the local site. Set `ZIBBLU_LAN_PORT` to a fixed UDP port such as `7842` to scope the bidirectional firewall rules for the approved subnets. Clients without that setting use an ephemeral port. A private QR code carries a direct endpoint. For automatic cross-subnet invitations, configure your internal DNS-SD discovery proxy and set `ZIBBLU_LAN_DISCOVERY_DOMAIN` to its service domain. The client browses `_zibblu-private._udp.<domain>.`. Both endpoints must be directly routable. Separate routers with NAT or client isolation need routing and firewall changes from IT.
-
-Verify across two approved VLANs, then repeat from a subnet or firewall segment outside the configured policy and confirm neither the invitation nor the QR establishes a private connection there. The server supplies device certificates through the existing authenticated sign-in service. Deploy the updated server before enabling private chats on upgraded clients.
-
-## Ask a read-only AI assistant
-
-In **Settings → AI assistants**, choose OpenAI, DeepSeek, or Grok. Set a mention name, model ID and your own provider API key. **Test connection** lists models when the provider supports it. The model ID remains editable. **Advanced connection settings** accepts an HTTPS API base URL. Windows protects the key in the local Zibblu account profile.
-
-Start a normal chat message with `@name` and enter a prompt. The context screen lets you use the prompt alone, pick up to 60 text messages from the current chat, or include a recent range. Add up to three individual UTF-8 text files of 32 KiB each. The combined snapshot is capped at 256 KiB. Review the exact text and destination on that screen and send over HTTPS.
-
-Replies stay in memory for your sign-in. To share one, use **Visible to** on the reply and select the chat members who should receive it. The shared reply appears in those members' timelines. Provider logos identify [OpenAI](https://openai.com/brand/), [DeepSeek](https://github.com/deepseek-ai/awesome-deepseek-integration/tree/main/docs/_logo%20svg) and [Grok](https://x.ai/legal/brand-guidelines), and belong to their respective owners.
-
-## Documentation
-
-- [Product and UX](docs/PRODUCT.md)
-- [Architecture and boundaries](docs/ARCHITECTURE.md)
-- [Security and privacy](docs/SECURITY.md)
-- [Roadmap and acceptance](docs/ROADMAP.md)
-- [Decision log](docs/DECISIONS.md)
-- [Codex working rules](AGENTS.md)
-- [Pull request template](.github/PULL_REQUEST_TEMPLATE.md) — concise human-readable implementation and review report
-- [Repository Skills](docs/SKILLS.md) — vendored Codex skills and usage boundaries
-
-## Development workflow
-
-**One module → one scoped implementation → minimal acceptance checks → PR → CI + Codex review → Owner merge.** Build no abstractions, compatibility layers, migrations or test suites without a concrete need.
-
-The [GitHub Actions CI workflow](.github/workflows/ci.yml) runs on PRs targeting `main` and pushes to `main`. It currently checks **M1 Rust/PostgreSQL integration**, **React/TypeScript build**, and **Windows Tauri Rust compilation** (after building the frontend assets). These checks do **not** verify an installer, real Windows GUI behavior, or M2 LAN-only peer communication. Record those acceptance results separately in each PR.
-
-Codex automatic review and CI are complementary: review comments are not passing test results. Before merging, the Owner checks relevant CI results, outstanding actionable review findings and the PR's known limitations. Branch protection for this private GitHub Free organization repository is currently **not enforced**; these checks are an Owner-maintained process, not a GitHub-enforced merge gate.
-
-Use the [stop-that-shit](https://github.com/lennney/stop-that-shit) contract in Codex task prompts (for example `$stop-that-shit change -- ...`). The Skill is now checked into `.agents/skills/` for repository discovery; the optional Guard and its Hooks are **not** installed or activated by this repository. See [Skills](docs/SKILLS.md).
+The [client release workflow](.github/workflows/release.yml) builds a draft GitHub Release from a version tag on `main`. It groups the Windows x64 installer, Linux amd64 Debian package, and signed Android arm64-v8a APK by filename and adds `SHA256SUMS`. See the [release setup](README.zh-CN.md#github-release-安装包) for the Android signing secrets.
 
 ---
 
-**Zibblu** · *Chat freely. Share privately.*
-
-Normal chat uses server-assisted delivery and storage. See [Security](docs/SECURITY.md) for the M1 boundary.
+<div align="center">
+  <sub>Built by <a href="https://openurain.com/">openUrain</a> &nbsp;·&nbsp; <a href="https://zibblu.openurain.com/">zibblu.openurain.com</a> &nbsp;·&nbsp; <a href="docs/SECURITY.md">Security</a> &nbsp;·&nbsp; <a href="docs/DESIGN_SYSTEM.md">Design System</a></sub>
+</div>

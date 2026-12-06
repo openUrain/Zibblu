@@ -2,6 +2,27 @@
 
 Local-First 在线服务用 PostgreSQL 17 保存账号、设备、目录、投递元数据和临时载荷。Docker 应用容器监听 `0.0.0.0:7841`，宿主机只发布环回端口。公网 HTTPS 部署须经 Owner 单独批准。开放更多注册前先完成注册和登录限流。
 
+## Enterprise Self-Hosting
+
+企业可将 `zibblu-online` 和 PostgreSQL 17 部署在自己的服务器上。使用 v0.1.4 对应源码和空 PostgreSQL 库，从仓库根目录启动 Compose。按 `deploy/docker/.env.example` 的变量名配置独立数据库密码，并由部署方管理真实凭据。
+
+```sh
+docker compose --env-file /path/to/zibblu.env -f deploy/docker/compose.yaml up -d --build
+curl --fail http://127.0.0.1:7841/healthz
+```
+
+在宿主机为环回服务配置 HTTPS 反向代理与受客户端信任的证书。让员工在登录页 **Advanced** 填写该 HTTPS 源地址（无路径），并在同一企业服务器注册或登录。公司普通聊天和附件经该服务器投递，官方 Zibblu 服务不参与这条路径。普通聊天使用 HTTPS 传输，无端到端加密，运营方可访问在线载荷。请按企业策略设置下方的投递期限、清理、备份和访问控制。
+
+## 恢复邮箱与密码重置
+
+在在线服务的安全环境中同时配置 `ZIBBLU_GMAIL_APP_PASSWORD` 和 `ZIBBLU_RECOVERY_HMAC_KEY`。两项留空时，邮箱验证与找回密码入口会提示服务不可用。已绑定邮箱仍可在验证当前密码后解绑。
+
+- `ZIBBLU_GMAIL_APP_PASSWORD` 使用 `openurain@gmail.com` 在 Google 账号中生成的应用专用密码。服务需要能够连接 `smtp.gmail.com:465`，使用该账号通过 TLS 认证后发信。凭据留在服务端，部署记录只列变量名。[Google 应用专用密码](https://support.google.com/accounts/answer/185833)
+- `ZIBBLU_RECOVERY_HMAC_KEY` 使用 32 字节随机密钥的十六进制编码，可用 `openssl rand -hex 32` 生成。服务实例使用同一个密钥，使有效期内的验证码在重启后仍能核验。更换密钥会使旧验证码失效。
+- 经 HTTPS 代理接入时，可将 `ZIBBLU_RECOVERY_PROXY_IP` 设为服务实际观察到的代理对端 IP。配置前应确保该入口只接受可信代理发来的流量，且代理覆盖 `X-Forwarded-For` 或将其观察到的访客 IP 追加为最右一项。直连请求按套接字对端 IP 限流。
+
+发信验收使用测试账号完成绑定和密码重置，核对两封邮件的实际发件地址、验证码和有效期。服务重启中断尚未送出的邮件时，可在一分钟后重发。
+
 ## Issue #46 · Win11 隔离验收
 
 在 Docker Desktop 的 Linux Engine 上执行。测试脚本使用专用 Compose 项目，发布两个独立的环回端口，自动回收仅用于生成的测试库。先确认所选项目名、端口和资料目录专用于本次测试。默认资源如下。
@@ -52,6 +73,25 @@ cargo test --locked -p zibblu-online --test m1 -- --nocapture
 docker --context desktop-linux stop zibblu-issue46-zibblu-online-1 zibblu-issue46-postgres-1
 ```
 
+## 视频处理运行时
+
+在线服务 Linux Docker 镜像包含 FFmpeg、ffprobe 和 prlimit（util-linux），Compose 使用 320 MiB 的 /tmp tmpfs，任务结束后清理临时目录，容器停止或重建后 tmpfs 消失；不写入数据库持久卷以外的媒体目录。原生 Linux 开发环境需安装同等工具，异常终止后仅清理该测试进程遗留的 tempfile 目录；非 Linux 原生服务仍可发布及下载原片，但不生成衍生物。
+
+视频任务最多同时处理一个源附件；输入不超过现有 256 MiB，探测上限为 32 个流、8 MiB 探测量和 5 秒分析，最大 3840×2160 等效像素（任一边最多 4096）、10 分钟时长。子进程地址空间 2 GiB、CPU 时间 90 秒、单次分配上限 128 MiB；暂存 30 秒、探测 10 秒、封面 20 秒、预览 120 秒。封面 JPEG 最多 640×640 和 512 KiB；预览 H.264/AAC MP4、最大 1280×720、30 fps、yuv420p、CRF 25、fast、96 kbps 音频、faststart，最多 32 MiB。任何一个资源可独立失败；若压缩版本不比原片小，不存储该预览。磁盘临时文件和数据库存储限制相互独立。
+
+生产批准值保持 `ZIBBLU_FILE_TTL_SECONDS=604800` 与 `ZIBBLU_CLEANUP_INTERVAL_SECONDS=900`，本功能不改变部署环境变量。迁移 `0009_video_resources` 仅新增两个表及索引，不重置现有 Local-First v2 数据。已有客户端可继续使用原片接口。回退到不认识迁移 0009 的旧二进制前，先停止在线应用、备份当前数据库，并在隔离副本验证 SQLx 迁移校验。确需原地回退时，在 Owner 明确批准后于同一事务执行 `DROP TABLE video_resource_chunks; DROP TABLE video_resources; DELETE FROM _sqlx_migrations WHERE version = 9;`，仅丢弃可再生成的衍生物；保留原附件、消息、其他迁移及卷。不要将旧备份恢复到当前库覆盖新消息。
+
+Linux 隔离集成验收（独立 PostgreSQL，禁止使用生产连接串）：
+
+```bash
+cargo test --locked -p zibblu-online --lib media::tests
+cargo test --locked -p zibblu-online --test m1 video_derivatives_and_retention -- --nocapture
+docker build -f deploy/docker/Dockerfile -t zibblu-online-media-test .
+docker run --rm --entrypoint /usr/bin/ffmpeg zibblu-online-media-test -version
+```
+
+Windows/iOS 播放复验：在隔离服务上传视频，使用有效测试 Bearer token 获取 `/v2/files/{id}/media`，等待 preview 为 ready；在对应平台的测试播放器以认证请求读取 MP4 并拖动至中间和尾部，核对 206、音视频及画面，随后撤回并确认新范围请求被拒绝。原片另走原附件分块接口并核对 SHA-256。勿将 token 放入公开 URL 或日志。
+
 ## 未来切换与回滚
 
 - 使用新的 Zibblu PostgreSQL 库及新客户端资料。SQLx `0007_local_first` 遇到含有旧账号的库会拒绝。旧环境及数据库供回滚。旧客户端访问 v2 部署的登录或同步入口时收到升级提示，旧数据留在原环境。
@@ -69,6 +109,8 @@ docker --context desktop-linux stop zibblu-issue46-zibblu-online-1 zibblu-issue4
 | `ZIBBLU_HTTP_PORT` | `7841`。宿主机环回 HTTP 端口 |
 
 `GET /healthz` 在应用与数据库可用时返回 `200`，查询异常或超时返回 `503`。应用收到 `SIGTERM` 停止接受新连接，Compose 提供 60 秒等待进行中的请求。
+
+排查公网断连时，在同一时间比对环回和公网 `/healthz`，再核对容器健康和 Tunnel 就绪。环回 `200` 且公网 `530 / 1033` 时，检查 Cloudflare Tunnel 的连接器状态、就绪指标和同时间段日志。[Cloudflare Tunnel 故障排查](https://developers.cloudflare.com/tunnel/troubleshooting/)
 
 ## 旧版同库搬迁记录
 
