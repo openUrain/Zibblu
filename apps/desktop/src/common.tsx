@@ -1,5 +1,5 @@
 import { Check, ChevronLeft, Circle, CircleCheck, UsersRound, X } from "lucide-react";
-import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef, KeyboardEventHandler, ReactNode } from "react";
 import { api, errorMessage } from "./api";
 import type { Conversation, Directory, Message, Page, User } from "./api";
@@ -75,6 +75,36 @@ export function Blank({ icon, title, children }: { icon: ReactNode; title: strin
   return <div className="blank"><span className="blank-icon" aria-hidden="true">{icon}</span>
     <h2>{title}</h2>{children}
   </div>;
+}
+
+export type SegmentOption<T extends string> = {
+  value: T;
+  label: ReactNode;
+  icon?: ReactNode;
+  disabled?: boolean;
+};
+
+export function SegmentedControl<T extends string>({ label, value, options, onChange, disabled = false, className = "" }: {
+  label: string;
+  value?: T;
+  options: readonly SegmentOption<T>[];
+  onChange: (value: T) => void;
+  disabled?: boolean;
+  className?: string;
+}) {
+  const group = useId();
+  return <fieldset className={`segmented ${className}`.trim()} disabled={disabled}>
+    <legend className="sr-only">{label}</legend>
+    {options.map(option => {
+      const active = value === option.value;
+      return <label key={option.value} className={"segmented-item" + (active ? " active" : "")}>
+        <input type="radio" name={group} checked={active} disabled={disabled || option.disabled}
+          onChange={() => onChange(option.value)} />
+        {option.icon}
+        <span>{option.label}</span>
+      </label>;
+    })}
+  </fieldset>;
 }
 
 export function Choice({ children, className = "", type = "checkbox", ...input }: {

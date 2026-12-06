@@ -17,7 +17,7 @@ import { actions, appLanguage, t } from "./locale";
 import { fullClient } from "./platform";
 import { RichMessage } from "./rich-message";
 import type { Attachment, Conversation, Message, User } from "./api";
-import { bytes, chatName, Choice, dateTimeLabel, Dialog, People, PersonAvatar, displayName } from "./common";
+import { bytes, chatName, Choice, dateTimeLabel, Dialog, People, PersonAvatar, SegmentedControl, displayName } from "./common";
 import { copyText, useRowMenu } from "./context-menu";
 import "./ai.css";
 
@@ -42,8 +42,9 @@ export function ProviderLogo({ provider }: { provider: AiProvider }) {
   return <span className="ai-provider-icon" title={label}><img src={"/providers/" + icon} alt={label} /></span>;
 }
 
-export function AssistantSettings({ assistants, failure, changed }: {
+export function AssistantSettings({ assistants, failure, changed, onNotice }: {
   assistants: Assistant[]; failure: string; changed: (assistants: Assistant[]) => void;
+  onNotice?: (text: string) => void;
 }) {
   const [editing, setEditing] = useState<AiProvider>();
   const terms = useAiTerms();
@@ -52,7 +53,6 @@ export function AssistantSettings({ assistants, failure, changed }: {
       <h2>{t("AI assistants", "AI 助理")}</h2>
       {fullClient && <button type="button" className="text-button ai-terms-link" onClick={terms.review}>{aiTermsLabel()}</button>}
     </div>
-    <p className="muted ai-settings-summary">{t("Configure providers for @mentions in chats and Zibblu Assistant.", "配置提供商后，可在普通聊天中 @ 提问或使用 Zibblu 助手。")}</p>
     {failure && <p className="inline-error" role="alert">{failure}</p>}
     {(Object.keys(aiProviders) as AiProvider[]).map(provider => {
       const details = aiProviders[provider];
@@ -67,9 +67,10 @@ export function AssistantSettings({ assistants, failure, changed }: {
           <ChevronRight size={16} />
         </button>
         {editing === provider && <AssistantEditor provider={provider} assistant={assistant}
-          requireTerms={terms.requireAcceptance} saved={next => {
+          requireTerms={terms.requireAcceptance} saved={(next, removed) => {
           changed(next);
           setEditing(undefined);
+          onNotice?.(removed ? t("Assistant removed", "已移除助理") : actions.saved);
         }} />}
       </div>;
     })}
@@ -78,7 +79,7 @@ export function AssistantSettings({ assistants, failure, changed }: {
 }
 
 function AssistantEditor({ provider, assistant, saved, requireTerms }: {
-  provider: AiProvider; assistant?: Assistant; saved: (assistants: Assistant[]) => void;
+  provider: AiProvider; assistant?: Assistant; saved: (assistants: Assistant[], removed?: boolean) => void;
   requireTerms: () => Promise<boolean>;
 }) {
   const [name, setName] = useState(assistant?.name ?? aiProviders[provider].name);
@@ -127,7 +128,7 @@ function AssistantEditor({ provider, assistant, saved, requireTerms }: {
   async function remove() {
     setBusy("remove");
     setFailure("");
-    try { saved(await ai.removeAssistant(provider)); }
+    try { saved(await ai.removeAssistant(provider), true); }
     catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(undefined); }
   }
@@ -185,7 +186,6 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
   const [previewFailure, setPreviewFailure] = useState("");
   const [preparing, setPreparing] = useState(true);
   const [spent, setSpent] = useState(false);
-  const scopeName = useId();
   const { remarks } = useContext(People);
   const chosenAssistant = preview?.assistant ?? assistant;
   const provider = aiProviders[chosenAssistant.provider].label;
@@ -262,16 +262,30 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
   }
 
   return <Dialog className="ai-request" title={t(`Ask @${assistant.name}`, `向 @${assistant.name} 提问`)} mobilePage closeDisabled={!!busy} close={close}>
-    <div className="ai-request-model">
+    <div className="ai-destination">
       <ProviderLogo provider={chosenAssistant.provider} />
-      <div><strong>{provider}</strong><span>{chosenAssistant.model}</span></div>
-    </div>
-      <fieldset className="ai-section">
-        <legend>{t("Message context", "消息范围")}</legend>
-        <div className="ai-segments">
-          {scopes.map(({ kind: value, labels, Icon }) => <Choice key={value} type="radio" name={scopeName} checked={kind === value}
-            onChange={() => updateSelection(() => setKind(value))} disabled={disabled}><Icon size={16} /><span>{t(labels[0], labels[1])}</span></Choice>)}
+      <div className="ai-destination-info">
+        <div className="ai-destination-title">
+          <strong>{provider}</strong>
+          <span className="ai-model-tag">{chosenAssistant.model}</span>
         </div>
+        <small title={preview?.endpoint ?? chosenAssistant.base_url ?? aiProviders[chosenAssistant.provider].base}>
+          {t("Outbound →", "将发送至 →")} {preview?.endpoint ?? chosenAssistant.base_url ?? aiProviders[chosenAssistant.provider].base}
+        </small>
+      </div>
+    </div>
+      <div className="ai-section">
+        <SegmentedControl
+          label={t("Message context", "消息范围")}
+          value={kind}
+          disabled={disabled}
+          onChange={value => updateSelection(() => setKind(value))}
+          options={scopes.map(({ kind: value, labels, Icon }) => ({
+            value,
+            label: t(labels[0], labels[1]),
+            icon: <Icon size={15} />,
+          }))}
+        />
         {kind === "recent" && <label className="ai-recent">{t("Include the latest", "包含最近")}{" "}<Selector value={limit} onChange={event => updateSelection(() => setLimit(Number(event.target.value)))} disabled={disabled}>
             {[5, 10, 20, 40, 60].map(count => <option key={count} value={count}>{t(`${count} messages`, `${count} 条消息`)}</option>)}
           </Selector>
@@ -301,7 +315,7 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
               onClick={() => void older()}>{loading ? t("Loading…", "正在加载…") : t("Load older messages", "加载更早的消息")}</button>}
           </div>
         </div>}
-      </fieldset>
+      </div>
       <div className="ai-section">
         <div className="ai-section-line">
           <small className="muted">{t("Up to 3 UTF-8 files · 32 KiB each", "最多添加 3 个 UTF-8 文件，每个不超过 32 KiB")}</small>
@@ -316,8 +330,7 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
           </li>)}
         </ul> : null}
       </div>
-      {preview && <div className="ai-snapshot">
-        <header className="ai-disclosure"><strong>{t(`Content sent to ${provider}`, `将发送给 ${provider} 的内容`)}</strong><small>{preview.endpoint}</small></header>
+      {preview && <div className="ai-snapshot" aria-label={t(`Content sent to ${provider}`, `将发送给 ${provider} 的内容`)}>
         <details open>
           <summary><MessageSquare size={15} />{t("Prompt", "问题")}</summary>
           <p>{preview.snapshot.prompt}</p>
@@ -351,12 +364,14 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
         </details>)}
       </div>}
       {!preview && preparing && <p className="muted" role="status">{t("Preparing content preview…", "正在准备内容预览…")}</p>}
-      <p className="ai-visibility-note"><LockKeyhole size={15} />{t("One-time, read-only request. Reply visible only to you.", "本次请求仅限读取，回复仅自己可见。")}</p>
-      {(failure || previewFailure) && <p className="inline-error" role="alert">{failure || previewFailure}</p>}
-      <div className="dialog-actions">
-        <button className="button subtle" onClick={close} disabled={!!busy}>{spent ? t("Close", "关闭") : t("Cancel", "取消")}</button>
-        <button className="button primary" disabled={disabled || preparing || !preview}
-          onClick={() => void send()}>{busy === "send" ? t("Sending…", "发送中…") : t(`Send to ${provider}`, `发送给 ${provider}`)} <Send size={16} /></button>
+      <div className="ai-request-footer">
+        <p className="ai-visibility-note"><LockKeyhole size={14} />{t("One-time, read-only request. Reply visible only to you.", "本次请求仅限读取，回复仅自己可见。")}</p>
+        {(failure || previewFailure) && <p className="inline-error" role="alert">{failure || previewFailure}</p>}
+        <div className="dialog-actions">
+          <button className="button subtle" onClick={close} disabled={!!busy}>{spent ? t("Close", "关闭") : t("Cancel", "取消")}</button>
+          <button className="button primary" disabled={disabled || preparing || !preview}
+            onClick={() => void send()}>{busy === "send" ? t("Sending…", "发送中…") : t(`Send to ${provider}`, `发送给 ${provider}`)} <Send size={16} /></button>
+        </div>
       </div>
   </Dialog>;
 }
