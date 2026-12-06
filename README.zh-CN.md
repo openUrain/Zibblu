@@ -11,13 +11,13 @@
 <p><strong>让日常聊天、断点续传文件与局域网私密交流，都回归从容与清晰。</strong></p>
 
 <p>
-  <a href="https://github.com/openUrain/Zibblu/releases/tag/v0.1.10"><img src="https://img.shields.io/badge/Release-v0.1.10-6744b4?style=flat-square" alt="版本 v0.1.10"></a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-241b3d?style=flat-square" alt="Windows 10/11 x64">
+  <a href="https://github.com/openUrain/Zibblu/releases/tag/v0.1.15"><img src="https://img.shields.io/badge/Release-v0.1.15-6744b4?style=flat-square" alt="版本 v0.1.15"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%20%C2%B7%20Linux%20%C2%B7%20Android%20%C2%B7%20iOS-241b3d?style=flat-square" alt="Windows、Linux、Android 与 iOS">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-4e4663?style=flat-square" alt="Apache-2.0 许可证"></a>
 </p>
 
 <p>
-  <a href="https://download.openurain.com/zibblu/windows/v0.1.10/Zibblu_0.1.10_x64_Client_Setup.exe"><strong>下载 Windows 版</strong></a>
+  <a href="#下载安装包"><strong>下载 v0.1.15</strong></a>
   &nbsp;·&nbsp;
   <a href="https://zibblu.openurain.com/">产品官网</a>
   &nbsp;·&nbsp;
@@ -87,13 +87,21 @@
 
 <br>
 
-## 下载 Windows 版
+## 下载安装包
 
-| 当前版本 | 适用平台 | 安装包直链 | 校验文件 | 发布说明 |
+| 适用平台 | 架构与说明 | 安装包直链（**v0.1.15**） | 校验文件 | 发布说明 |
 | --- | --- | --- | --- | --- |
-| **v0.1.10** | Windows 10 / 11 · x64 | [Zibblu_0.1.10_x64_Client_Setup.exe](https://download.openurain.com/zibblu/windows/v0.1.10/Zibblu_0.1.10_x64_Client_Setup.exe) | [SHA256SUMS.txt](https://download.openurain.com/zibblu/windows/v0.1.10/SHA256SUMS.txt) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.10) |
+| **Windows** | Windows 10 / 11 · x64（未签名） | [Zibblu_0.1.15_windows-x64_Setup.exe](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_windows-x64_Setup.exe) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
+| **Linux** | Debian / Ubuntu · amd64（`.deb`） | [Zibblu_0.1.15_linux-amd64.deb](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_linux-amd64.deb) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
+| **Android** | arm64-v8a（测试签名 APK） | [Zibblu_0.1.15_android-arm64-v8a-debug.apk](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_android-arm64-v8a-debug.apk) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
+| **iOS** | iOS 16.4+ · arm64（未签名 IPA） | [Zibblu_0.1.15_ios-arm64-unsigned.ipa](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_ios-arm64-unsigned.ipa) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
 
-运行安装程序并打开 Zibblu，即可使用 **Zibblu Online** 登录或注册账号；如需连接团队自建的兼容服务器，请在登录页选择 **Advanced** 并输入对应的 HTTPS 地址。安装包尚未进行代码签名，如设备缺少 Microsoft WebView2，安装程序可能会按需安装它；下载后请务必对照公布的 SHA-256 文件校验完整性。
+安装并打开 Zibblu 后，即可使用 **Zibblu Online** 登录或注册账号；如需连接团队自建的兼容服务器，请在登录页选择 **Advanced** 并输入对应的 HTTPS 地址。下载后请对照 [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) 校验文件完整性：
+
+- **Windows**：安装程序尚未代码签名；如设备缺少 Microsoft WebView2，安装程序会按需引导安装。
+- **Linux**：在 Debian / Ubuntu amd64 上执行 `sudo apt install ./Zibblu_0.1.15_linux-amd64.deb` 安装。
+- **Android**：当前版本使用临时测试密钥签名；后续切换为正式发布密钥时需先卸载再重装。
+- **iOS**：当前提供未签名 `.ipa`，需使用个人开发者证书或自签工具（如 AltStore / SideStore / Sideloadly）签名后安装。
 
 <p align="center">
   <a href="assets/showcase/01-sign-in.png">
@@ -165,9 +173,10 @@ npm run tauri -- android build --debug --apk --target aarch64 -- --locked
 | --- | --- |
 | Windows x64 | `Zibblu_<版本>_windows-x64_Setup.exe` |
 | Linux amd64 | `Zibblu_<版本>_linux-amd64.deb` |
-| Android arm64-v8a | `Zibblu_<版本>_android-arm64-v8a.apk` |
+| Android arm64-v8a | `Zibblu_<版本>_android-arm64-v8a.apk`（未配置签名 Secrets 时为 `-debug.apk`） |
+| iOS arm64 | `Zibblu_<版本>_ios-arm64-unsigned.ipa` |
 
-Android 安装包使用仓库的 `ANDROID_RELEASE_KEYSTORE_BASE64`、`ANDROID_RELEASE_KEY_ALIAS`、`ANDROID_RELEASE_STORE_PASSWORD` 和 `ANDROID_RELEASE_KEY_PASSWORD` Actions Secrets 签名。后续版本使用同一签名证书，用户才能覆盖升级。
+Android 安装包优先使用仓库的 `ANDROID_RELEASE_KEYSTORE_BASE64`、`ANDROID_RELEASE_KEY_ALIAS`、`ANDROID_RELEASE_STORE_PASSWORD` 和 `ANDROID_RELEASE_KEY_PASSWORD` Actions Secrets 正式签名；未配置时自动回退为临时测试密钥并输出 `-debug.apk`。后续版本使用同一正式签名证书，用户才能覆盖升级。
 
 ---
 
