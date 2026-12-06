@@ -326,8 +326,8 @@ function SharedHistory({ conversation, kind, oldestFirst, name, revision, recall
   const uploads = new Map(transfers.filter(job => job.direction === "upload" && job.status !== "complete").map(job => [job.attachment.id, job]));
   if (failure) return <p className="inline-error" role="alert">{failure}</p>;
   if (!page) return <p className="muted loading" role="status">{t("Loading shared files…", "正在加载共享文件…")}</p>;
-  if (page.items.length === 0) return <Blank icon={<FolderOpen size={27} />} title={t("No shared files found", "未找到共享文件")}>
-    <p>{kind || name ? t("Try changing the filters.", "试试调整筛选条件。") : t("Files and folders shared in chats will appear here.", "聊天中分享的文件和文件夹会显示在这里。")}</p>
+  if (page.items.length === 0) return <Blank icon={<FolderOpen size={27} />} title={kind || name ? t("No matching files", "未找到匹配文件") : t("No shared files yet", "暂无共享文件")}>
+    {(kind || name) && <p>{t("Try changing the filters.", "试试调整筛选条件。")}</p>}
   </Blank>;
   // A publication may replace a local pending row while an older page is being appended.
   const items = [...new Map(page.items.map(item => [item.attachment!.id, item])).values()];

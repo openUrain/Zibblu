@@ -191,7 +191,6 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
         }}>{t("Use another account", "使用其他账号")}</button>
       </div> : <div>
         <h2>{register ? t("Create an account", "创建账号") : t("Sign in to Zibblu", "登录 Zibblu")}</h2>
-        <p className="muted">{register ? t("Choose a username friends can use to find you.", "设置一个用户名，方便好友找到你。") : t("Use your Zibblu username and password.", "使用 Zibblu 用户名和密码登录。")}</p>
         <form onSubmit={submit}>
           <div className="signin-server">
             <Globe2 size={18} aria-hidden="true" />
@@ -235,26 +234,29 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
             {busy ? t("Connecting…", "正在连接…") : register ? t("Create account", "创建账号") : t("Sign in", "登录")} <ArrowRight size={17} />
           </button>
         </form>
-        <div className="signin-switch">{register ? t("Already have an account?", "已有账号？") : t("New to Zibblu?", "首次使用 Zibblu？")}{" "}
-          <button className="text-button" onClick={() => { setRegister(!register); resetPassword(); }} disabled={busy}>
-            {register ? t("Sign in", "登录") : t("Create an account", "创建账号")}
+        <div className="signin-footer-links">
+          <button className="text-button" type="button" onClick={() => { setRegister(!register); resetPassword(); }} disabled={busy}>
+            {register ? t("Sign in", "已有账号？去登录") : t("Create an account", "创建账号")}
           </button>
+          {!register && <button className="text-button" type="button" disabled={busy} onClick={() => setResetOpen(true)}>
+            {t("Forgot password?", "忘记密码？")}
+          </button>}
+          {saved && <button className="text-button" type="button" disabled={busy} onClick={() => {
+            chooseServer(saved.server);
+            setRegister(false);
+            setAdvanced(false);
+            setUseSaved(true);
+          }}>{t("Saved account", "返回已保存账号")}</button>}
         </div>
-        {saved && <div className="signin-switch"><button className="text-button" disabled={busy} onClick={() => {
-          chooseServer(saved.server);
-          setRegister(false);
-          setAdvanced(false);
-          setUseSaved(true);
-        }}>{t("Back to saved account", "返回已保存的账号")}</button></div>}
       </div>}
-      {!register && <div className="signin-switch">
+      {account && !register && <div className="signin-footer-links">
         <button className="text-button" type="button" disabled={busy} onClick={() => setResetOpen(true)}>
           {t("Forgot password?", "忘记密码？")}
         </button>
       </div>}
-      {desktop && !register && <div className="signin-switch">
+      {desktop && !register && <div className="signin-qr-row">
         <button className="button subtle" type="button" disabled={busy} onClick={() => setQrOpen(true)}>
-          <QrCode size={18} />{t("Sign in with your phone", "扫码登录")}
+          <QrCode size={17} />{t("Sign in with your phone", "扫码登录")}
         </button>
       </div>}
       {qrOpen && <QrSignIn server={server} close={() => setQrOpen(false)} signedIn={signedIn} />}

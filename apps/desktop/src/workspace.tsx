@@ -3,7 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import {
   ArrowRight, Bot, CircleUserRound, FolderOpen, HardDrive, Info, LogOut, Menu, MessageCircle, MessageSquare,
-  Radar, Search, Settings, Shield, UserRoundPlus, UsersRound, X,
+  Monitor, Radar, RefreshCw, Search, Settings, UserRoundPlus, UsersRound, X,
   ChevronLeft, ChevronRight, UserRound,
 } from "lucide-react";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
@@ -18,7 +18,7 @@ import { RecoveryEmailSettings } from "./account-recovery";
 import { api, errorMessage, isExpired } from "./api";
 import type { AddDraftsResult, CloseAction, Conversation, ConversationRequest, Device, Directory, Draft, DropOffer, Profile, Session, SyncUpdate, Transfer, User } from "./api";
 import { mediaKind } from "./attachment-media";
-import { Avatar, Blank, Brand, Choice, Dialog, People, PersonAvatar, chatName, dateTimeLabel, displayName } from "./common";
+import { Avatar, Blank, Brand, Choice, Dialog, People, PersonAvatar, SegmentedControl, chatName, dateTimeLabel, displayName } from "./common";
 import { orderContacts } from "./contact-order";
 import { actions, appLanguage, t } from "./locale";
 import type { AppLanguage } from "./locale";
@@ -814,10 +814,15 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
       <header className={"topbar" + (desktop ? " windows-topbar" : "")}>
         <WindowDrag className="app-name">Zibblu</WindowDrag>
         <div className="chat-actions">
-        <div className={"connection " + (connected ? "connected" : "disconnected")} role="status">
-          <span className="connection-dot" />{connection === "Connected" ? t("Connected", "已连接")
-            : connection === "Reconnecting" ? t("Reconnecting", "重连中") : t("Connecting", "连接中")}
-        </div></div>
+        {connected && desktop
+          ? <span className="connection-quiet" role="status" aria-label={t("Connected", "已连接")} title={t("Connected", "已连接")}>
+              <span className="connection-dot" />
+            </span>
+          : <div className={"connection " + (connected ? "connected" : "disconnected")} role="status">
+              <span className="connection-dot" />{connection === "Connected" ? t("Connected", "已连接")
+                : connection === "Reconnecting" ? t("Reconnecting", "重连中") : t("Connecting", "连接中")}
+            </div>}
+        </div>
         {windows && <WindowControls />}
       </header>
       {failure && <div className="workspace-error" role="alert">{failure}
@@ -1343,14 +1348,19 @@ function NewChat({ contacts, create, close, findPeople }: {
 
   return <Dialog title={t("New conversation", "新建会话")} mobilePage closeDisabled={busy} close={close}>
     {contacts.length === 0 ? <div className="dialog-empty">
-      <p>{t("Add a contact to start a conversation.", "添加联系人后即可发起聊天。")}</p>
+      <p>{t("No contacts yet.", "暂无联系人。")}</p>
       <button className="button primary" onClick={findPeople}>{t("Find contacts", "查找联系人")}{" "}<ArrowRight size={16} /></button>
     </div> : <>
-      <fieldset className="tabs" disabled={busy}>
-        <legend className="sr-only">{t("Conversation type", "会话类型")}</legend>
-        <Choice type="radio" name="conversation-type" checked={!group} onChange={() => { setGroup(false); setFailure(""); }}>{t("Direct message", "单聊")}</Choice>
-        <Choice type="radio" name="conversation-type" checked={group} onChange={() => { setGroup(true); setFailure(""); }}>{t("Group", "群聊")}</Choice>
-      </fieldset>
+      <SegmentedControl
+        label={t("Conversation type", "会话类型")}
+        value={group ? "group" : "direct"}
+        disabled={busy}
+        onChange={next => { setGroup(next === "group"); setFailure(""); }}
+        options={[
+          { value: "direct", label: t("Direct message", "单聊") },
+          { value: "group", label: t("Group", "群聊") },
+        ]}
+      />
       {group ? <form className="group-form" onSubmit={submit}>
         <FloatingField label={t("Group name", "群聊名称")} required maxLength={64} value={title} onChange={event => setTitle(event.target.value)} />
         <fieldset className="dialog-contacts"><legend>{t("Choose 2–15 contacts", "选择 2 至 15 位联系人")}</legend>{contacts.map(user => {
@@ -1386,8 +1396,7 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
   const sections = [
     { id: "account", label: t("Account and devices", "账号与设备"), Icon: CircleUserRound },
     ...(fullClient ? [{ id: "general" as const, label: t("General", "通用"), Icon: Settings }] : []),
-    { id: "chat", label: t("Chat", "聊天"), Icon: MessageCircle },
-    { id: "privacy", label: t("Privacy", "隐私"), Icon: Shield },
+    { id: "chat_privacy", label: t("Chat & privacy", "聊天与隐私"), Icon: MessageCircle },
     { id: "storage", label: t("Storage", "存储空间"), Icon: HardDrive },
     { id: "assistants", label: t("AI assistants", "AI 助理"), Icon: Bot },
   ] as const;
@@ -1397,6 +1406,7 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
   const [section, setSection] = useState<Section>(openAssistants ? "assistants" : "account");
   const [detailOpen, setDetailOpen] = useState(() => openAssistants || !compact());
   const [pending, setPending] = useState<Operation>();
+  const pendingRef = useRef<Operation>(undefined);
   const [saved, setSaved] = useState(false);
   const [failure, setFailure] = useState<{ operation: Operation; message: string; retry: () => void }>();
   const [deviceList, setDeviceList] = useState<Device[]>();
@@ -1411,8 +1421,9 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
     else nav.current?.querySelector<HTMLButtonElement>("[aria-current]")?.focus();
   }, [detailOpen, section]);
 
-  async function run(operation: Operation, change: () => Promise<void>) {
-    if (pending) return;
+  const run = useCallback(async (operation: Operation, change: () => Promise<void>) => {
+    if (pendingRef.current) return;
+    pendingRef.current = operation;
     setPending(operation);
     setFailure(undefined);
     setSaved(false);
@@ -1421,8 +1432,20 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
       if (operation === "preferences") setSaved(true);
     } catch (error) {
       setFailure({ operation, message: errorMessage(error), retry: () => void run(operation, change) });
-    } finally { setPending(undefined); }
-  }
+    } finally {
+      pendingRef.current = undefined;
+      setPending(undefined);
+    }
+  }, []);
+
+  const loadDevices = useCallback(() => run("devices", async () => setDeviceList(await api.devices())), [run]);
+
+  useEffect(() => {
+    if (section === "account" && detailOpen && deviceList === undefined) {
+      void loadDevices();
+    }
+  }, [section, detailOpen, deviceList, loadDevices]);
+
   function goBack() {
     if (pending) return;
     if (detailOpen) {
@@ -1433,7 +1456,6 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
   useMobileBack(back ? goBack : undefined, 5);
   const sectionLabel = sections.find(item => item.id === section)?.label;
   const settingTitle = t("Settings", "设置");
-  const manageDevices = () => run("devices", async () => setDeviceList(await api.devices()));
   const retryError = (operation: Operation) => failure?.operation === operation && <div className="settings-feedback">
     <p className="inline-error" role="alert">{failure.message}</p>
     <button className="button subtle small" type="button" onClick={failure.retry}>{actions.retry}</button>
@@ -1453,6 +1475,7 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
           if (pending) return;
           focusAfterNavigation.current = compact() && !detailOpen;
           setSaved(false);
+          setRetiring(undefined);
           setSection(id);
           setDetailOpen(true);
         }}>
@@ -1460,25 +1483,55 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
       </button>)}
     </nav>
     <div className="settings-detail" key={section}>
-      {section === "account" && <section className="settings-group">
-        <h2>{t("Account", "账号")}</h2>
-        <div className="settings-row settings-identity">
-          <PersonAvatar user={session.user} large />
-          <div><strong>{displayName(session.user, remarks)}</strong><small>@{session.user.handle}</small></div>
-        </div>
-        <dl className="settings-row settings-server">
-          <dt>{t("Server address", "服务器地址")}</dt><dd>{session.server}</dd>
-        </dl>
-        <RecoveryEmailSettings />
-        <button className="drawer-action settings-row" type="button" aria-haspopup="dialog" aria-disabled={!!pending}
-          onClick={() => void manageDevices()}>
-          <span>{t("Devices", "设备管理")}</span><ChevronRight size={16} />
-        </button>
-        {pending === "devices" && <p className="settings-feedback muted" role="status">{t("Loading devices…", "正在加载设备…")}</p>}
-        {retryError("devices")}
-      </section>}
+      {section === "account" && <>
+        <section className="settings-group">
+          <h2>{t("Account", "账号")}</h2>
+          <div className="settings-row settings-identity">
+            <PersonAvatar user={session.user} large />
+            <div><strong>{displayName(session.user, remarks)}</strong><small>@{session.user.handle}</small></div>
+          </div>
+          <dl className="settings-row settings-server">
+            <dt>{t("Server address", "服务器地址")}</dt><dd>{session.server}</dd>
+          </dl>
+          <RecoveryEmailSettings />
+        </section>
+        <section className="settings-group">
+          <div className="settings-group-head">
+            <h2>{t("Active devices", "活跃设备")}</h2>
+            <button className="icon-button settings-refresh" type="button" aria-label={t("Refresh devices", "刷新设备列表")}
+              title={t("Refresh devices", "刷新设备列表")} disabled={!!pending} onClick={() => void loadDevices()}>
+              <RefreshCw size={15} />
+            </button>
+          </div>
+          {pending === "devices" && !deviceList && <p className="settings-row muted" role="status">{t("Loading devices…", "正在加载设备…")}</p>}
+          {deviceList?.map(device => <div className="settings-row settings-device-row" key={device.id}>
+            <Monitor size={17} className="muted" aria-hidden="true" />
+            <div className="settings-device-info">
+              <strong>{device.current ? t("This device", "此设备") : t("Device", "设备") + " " + device.id.slice(0, 8)}</strong>
+              <small>{dateTimeLabel(device.last_seen_at)}</small>
+            </div>
+            {device.current ? <span className="settings-device-tag">{t("Current", "当前")}</span>
+              : retiring?.id === device.id ? <div className="settings-device-confirm">
+                <button className="button subtle small" type="button" disabled={!!pending}
+                  onClick={() => { setRetiring(undefined); setFailure(undefined); }}>{t("Cancel", "取消")}</button>
+                <button className="button danger small" type="button" disabled={!!pending}
+                  onClick={() => void run("retire", async () => {
+                    await api.retireDevice(device.id);
+                    setDeviceList(current => current?.filter(item => item.id !== device.id));
+                    setRetiring(undefined);
+                  })}>{t("Retire", "确认移除")}</button>
+              </div>
+              : <button className="text-button danger" type="button" disabled={!!pending} onClick={() => {
+                setRetiring(device); setFailure(undefined);
+              }}>{t("Retire", "移除")}</button>}
+          </div>)}
+          {retryError("devices")}
+          {retryError("retire")}
+        </section>
+      </>}
       {section === "general" && <>
         <section className="settings-group">
+          <h2>{t("General", "通用")}</h2>
           <label className="settings-row settings-language">
             <span>{t("App language", "应用语言")}</span>
             <Selector value={language} aria-disabled={!!pending}
@@ -1490,15 +1543,12 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
               <option value="en" lang="en">English</option>
             </Selector>
           </label>
+          {windows && <div className="settings-row" aria-disabled={!!pending}>
+            <CloseActionChoices action={closeAction} choose={action => void run("preferences", () => setCloseAction(action))} disabled={!!pending} />
+          </div>}
         </section>
-        {windows && <section className="settings-group">
-          <h2>{t("Window behavior", "窗口行为")}</h2>
-          <div className="settings-row" aria-disabled={!!pending}>
-            <CloseActionChoices action={closeAction} choose={action => void run("preferences", () => setCloseAction(action))} />
-          </div>
-        </section>}
       </>}
-      {section === "chat" && <section className="settings-group">
+      {section === "chat_privacy" && <section className="settings-group">
           <h2>{sectionLabel}</h2>
           <label className="choice setting-switch settings-row">
             <span>{t("Read receipts", "消息回执")}<small>{t("Both people must enable receipts to share delivery and read status in direct chats.", "双方都开启后，才会在单聊中共享送达和已读状态。")}</small></span>
@@ -1506,9 +1556,6 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
               onChange={event => { const enabled = event.target.checked; void run("preferences", () => setReadReceipts(enabled)); }} />
             <span className="switch-track" aria-hidden="true" />
           </label>
-        </section>}
-      {section === "privacy" && <section className="settings-group">
-          <h2>{sectionLabel}</h2>
           <label className="choice setting-switch settings-row">
             <span>{t("Pause private invitation pop-ups", "暂停私聊邀请弹窗")}<small>{t("Review pending invitations from the chat’s ghost button or the Private chats list.", "可通过会话的幽灵按钮或私密聊天列表查看待处理邀请。")}</small></span>
             <input type="checkbox" role="switch" checked={privateQuiet} aria-disabled={!!pending}
@@ -1516,7 +1563,7 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
             <span className="switch-track" aria-hidden="true" />
           </label>
         </section>}
-      {["general", "chat", "privacy"].includes(section) && <>
+      {["general", "chat_privacy"].includes(section) && <>
         <div className="settings-feedback settings-save-status" role="status">
           {pending === "preferences" ? actions.saving : saved ? actions.saved : ""}
         </div>
@@ -1525,25 +1572,5 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
       {section === "storage" && storageSettings}
       {section === "assistants" && assistantSettings}
     </div>
-    {deviceList && <Dialog title={t("Devices", "设备管理")} mobilePage close={() => {
-      setDeviceList(undefined); setRetiring(undefined); setFailure(undefined);
-    }} closeDisabled={!!pending}>
-      {deviceList.map(device => <div className="drawer-action" key={device.id}>
-        <span>{device.current ? t("This device", "此设备") : t("Device", "设备") + " " + device.id.slice(0, 8)} · {dateTimeLabel(device.last_seen_at)}</span>
-        {!device.current && <button className="button subtle small" disabled={!!pending} onClick={() => {
-          setRetiring(device); setFailure(undefined);
-        }}>{t("Retire", "移除")}</button>}
-      </div>)}
-      {retiring && <div className="file-download-actions">
-        <p>{t("End sign-in for device", "结束设备登录")}{" "}{retiring.id.slice(0, 8)}?</p>
-        <button className="button subtle" onClick={() => { setRetiring(undefined); setFailure(undefined); }} disabled={!!pending}>{t("Cancel", "取消")}</button>
-        <button className="button danger" disabled={!!pending} onClick={() => void run("retire", async () => {
-          await api.retireDevice(retiring.id);
-          setDeviceList(current => current?.filter(device => device.id !== retiring.id));
-          setRetiring(undefined);
-        })}>{t("Retire device", "移除设备")}</button>
-      </div>}
-      {failure?.operation === "retire" && <p className="inline-error" role="alert">{failure.message}</p>}
-    </Dialog>}
   </section>;
 }

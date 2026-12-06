@@ -1,10 +1,10 @@
 import { Minus, Square, Copy, X } from "lucide-react";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { errorMessage } from "./api";
 import type { CloseAction } from "./api";
-import { Dialog } from "./common";
+import { Dialog, SegmentedControl } from "./common";
 
 import { actions, t } from "./locale";
 import { windows } from "./platform";
@@ -53,12 +53,20 @@ export function WindowControls() {
 export function CloseActionChoices({ action, choose, disabled }: {
   action?: CloseAction; choose: (action: CloseAction) => void; disabled?: boolean;
 }) {
-  const group = useId();
-  return <fieldset className="close-action-options" disabled={disabled}>
-    <legend>{t("When closing the window", "关闭主窗口时")}</legend>
-    <label><input type="radio" name={group} checked={action === "exit"} onChange={() => choose("exit")} /> {t("Exit Zibblu", "退出 Zibblu")}</label>
-    <label><input type="radio" name={group} checked={action === "tray"} onChange={() => choose("tray")} /> {t("Minimize to the system tray", "最小化到系统托盘")}</label>
-  </fieldset>;
+  const title = t("When closing the window", "关闭主窗口时");
+  return <div className="close-action-options">
+    <span className="close-action-label">{title}</span>
+    <SegmentedControl
+      label={title}
+      value={action}
+      disabled={disabled}
+      onChange={choose}
+      options={[
+        { value: "exit", label: t("Exit Zibblu", "退出 Zibblu") },
+        { value: "tray", label: t("Minimize to tray", "最小化到托盘") },
+      ]}
+    />
+  </div>;
 }
 
 export function WindowClosePrompt({ save }: { save: (action: CloseAction) => Promise<void> }) {

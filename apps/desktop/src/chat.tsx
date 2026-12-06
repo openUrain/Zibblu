@@ -13,7 +13,7 @@ import { buildChatContextMenu, sortConversationsForDisplay } from "./chat-list-m
 import { api, errorMessage, fileExpired, isSourceChanged } from "./api";
 import type { Conversation, Draft, DraftAttachment, Message, MessageReceipt, Page, PrivateSummary, Transfer, User } from "./api";
 import { canPreview, mediaKind, MAX_IMAGE_BYTES } from "./attachment-media";
-import { Avatar, Blank, Choice, Dialog, People, PersonAvatar, chatName, dateTimeLabel, displayName, messageTimeLabel, startsTimeGroup, usePage } from "./common";
+import { Avatar, Blank, Dialog, People, PersonAvatar, SegmentedControl, chatName, dateTimeLabel, displayName, messageTimeLabel, startsTimeGroup, usePage } from "./common";
 import { clearMessageSelectionOnBlank, copyText, useEditMenu, useMenu, useMenuAnchor, useRowMenu } from "./context-menu";
 import { deriveDraftPreview } from "./draft-preview";
 import { decimalSize, splitFileName } from "./file-labels";
@@ -184,9 +184,8 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
   standalone?: boolean;
   sourceFocus?: { seq: number };
 } & ChatDraft) {
-  const [showFiles, setShowFiles] = useState(false);
   const [drawer, setDrawer] = useState(false);
-  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchTab, setSearchTab] = useState<"text" | "media" | "files">();
   const [media, setMedia] = useState<Message>();
   const [mediaError, setMediaError] = useState("");
   const [clearHistoryOpen, setClearHistoryOpen] = useState(false);
@@ -211,22 +210,20 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
   const groupMember = !!chat.title && chat.members.some(member => member.id === own.id);
   const chatView = useRef<HTMLElement>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
-  const filesBack = useRef<HTMLButtonElement>(null);
   const drawerReturn = useRef<HTMLButtonElement>(null);
-  const secondaryOpen = profileOpen || searchOpen || showFiles || leave || clearHistoryOpen;
+  const secondaryOpen = profileOpen || searchTab !== undefined || leave || clearHistoryOpen;
   const detailsVisible = drawer && (desktop || !secondaryOpen);
   function openMedia(message: Message) {
     setMediaError("");
     const file = message.attachment;
     if (desktop && file && mediaKind(file) && canPreview(file)) {
       setMedia(undefined);
-      setSearchOpen(false);
+      setSearchTab(undefined);
       void api.openImage(file.id).catch(error => setMediaError(errorMessage(error)));
     } else {
       setMedia(message);
     }
   }
-  useMobileBack(showFiles && !profileOpen ? () => setShowFiles(false) : undefined, 5);
 
   useEffect(() => {
     if (mobile || requested || sourceFocus || profileOpen || !visibleOnNarrow || chatView.current?.querySelector(".conversation-drawer[open]")) return;
@@ -236,23 +233,19 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
 
   useLayoutEffect(() => {
     if (!sourceFocus) return;
-    setShowFiles(false);
-    setSearchOpen(false);
+    setSearchTab(undefined);
     setDrawer(false);
   }, [sourceFocus]);
 
   useEffect(() => {
     if (requested?.page === "details") setDrawer(true);
-    if (requested?.page === "search") setSearchOpen(true);
+    if (requested?.page === "search") setSearchTab("text");
   }, [requested]);
 
   useLayoutEffect(() => {
     if (detailsVisible && !secondaryOpen) drawerReturn.current?.focus({ preventScroll: true });
     if (!drawer || secondaryOpen) wantInvite.current = false;
   }, [drawer, detailsVisible, secondaryOpen]);
-  useLayoutEffect(() => {
-    if (desktop && showFiles) filesBack.current?.focus();
-  }, [showFiles]);
 
   useEffect(() => {
     if (!desktop || !detailsVisible || secondaryOpen) return;
@@ -307,20 +300,12 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
     }
   }
 
-  return <section className="chat-view" ref={chatView} aria-label={heading} onKeyDown={event => {
-    if (desktop && showFiles && event.key === "Escape" && !event.defaultPrevented && !document.querySelector("dialog:modal")) {
-      event.preventDefault();
-      setShowFiles(false);
-    }
-  }}>
+  return <section className="chat-view" ref={chatView} aria-label={heading}>
     <header className="chat-header">
       <button className="icon-button mobile-back" onClick={() => { closeDrawer(); back(); }} aria-label={t("Back to chats", "返回聊天列表")}><ArrowLeft size={20} /></button>
       <div className="chat-heading"><h2>{peer && open
         ? <button className="person-link" type="button" title={name} onClick={() => open(peer)}>{name}</button>
         : <><span className="chat-title" title={name}>{name}</span>{chat.title && <span className="chat-member-count">{memberCount}</span>}</>}</h2></div>
-      {showFiles && <button className="button subtle small" ref={filesBack} onClick={() => setShowFiles(false)}>
-        <ArrowLeft size={16} /> {t("Messages", "消息")}
-      </button>}
       {!standalone && <button className="icon-button" aria-label={privateAction} title={privateAction} onClick={openPrivate}>
         <span className="rail-icon"><Ghost size={23} />
           {(privateRoom?.unread || privateRoom?.phase === "invited") && <span className="rail-dot" aria-hidden="true" />}
@@ -330,19 +315,18 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
         title={details} aria-haspopup="dialog" aria-expanded={detailsVisible}
         onClick={event => {
           if (detailsVisible) closeDrawer();
-          else { event.currentTarget.focus(); setShowFiles(false); setDrawer(true); }
+          else { event.currentTarget.focus(); setDrawer(true); }
         }}><MoreHorizontal size={25} /></button>
     </header>
     {mediaError && <p className="inline-error" role="alert">{mediaError}</p>}
     <div className="chat-content">
-      <div className="chat-messages" hidden={showFiles}>
+      <div className="chat-messages">
         <ChatMessages chat={chat} own={own} revision={revision} latestAiSeq={latestAiSeq} recalled={recalled} clockOffset={clockOffset} transfers={transfers}
-          visible={!showFiles && !profileOpen} changed={changed} refresh={refresh} pickAttachments={pickAttachments} pasteFiles={pasteFiles} aiChat={aiChat} openMedia={openMedia} sourceFocus={sourceFocus}
+          visible={!profileOpen} changed={changed} refresh={refresh} pickAttachments={pickAttachments} pasteFiles={pasteFiles} aiChat={aiChat} openMedia={openMedia} sourceFocus={sourceFocus}
           {...{ hidden, hide, readReceipts, draft, setDraft, sending, beginSending, endSending, historyCache }} />
       </div>
-      {showFiles && <FilesView conversation={chat.id} transfers={transfers} revision={revision} recalled={recalled} hidden={hidden} onChanged={changed} />}
       {(desktop || detailsVisible) && <Dialog mobilePage title={details} className="conversation-drawer"
-        modal={!desktop} visible={detailsVisible} inactive={showFiles} close={closeDrawer} onKeyDown={keepDrawerFocus}>
+        modal={!desktop} visible={detailsVisible} close={closeDrawer} onKeyDown={keepDrawerFocus}>
         {chat.title ? <div className="drawer-identity"><Avatar name={name} group large /><strong>{name}</strong></div>
           : peer && open && <DrawerAction className="drawer-identity" icon={<PersonAvatar user={peer} large />}
             onClick={button => fromDrawer(button, () => open(peer))}>
@@ -361,10 +345,10 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
           {inviteError && <p className="inline-error" role="alert">{inviteError}</p>}
         </section>}
         <div className="drawer-actions">
-          <DrawerAction icon={<Search size={20} />} onClick={button => fromDrawer(button, () => setSearchOpen(true))}>
+          <DrawerAction icon={<Search size={20} />} onClick={button => fromDrawer(button, () => setSearchTab("text"))}>
             {t("Search chat", "查找聊天内容")}
           </DrawerAction>
-          <DrawerAction icon={<FolderOpen size={20} />} onClick={button => fromDrawer(button, () => setShowFiles(true))}>
+          <DrawerAction icon={<FolderOpen size={20} />} onClick={button => fromDrawer(button, () => setSearchTab("files"))}>
             {t("Shared files", "共享文件")}
           </DrawerAction>
         </div>
@@ -392,7 +376,7 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
           setHistoryBusy(true);
           try {
             await removeHistory(false);
-            setMedia(undefined); setSearchOpen(false); setShowFiles(false);
+            setMedia(undefined); setSearchTab(undefined);
             setClearHistoryOpen(false); setDrawer(false);
           } catch (error) { setHistoryError(errorMessage(error)); }
           finally { setHistoryBusy(false); }
@@ -412,27 +396,34 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
         }}>{t("Leave group", "退出群聊")}</button>
       </div>
     </Dialog>}
-    {searchOpen && <ChatSearch conversation={chat.id} {...{ revision, latestAiSeq, recalled, hidden, transfers, changed }}
-      openMedia={openMedia} close={() => setSearchOpen(false)} />}
+    {searchTab && <ChatSearch conversation={chat.id} initialTab={searchTab} {...{ revision, latestAiSeq, recalled, hidden, transfers, changed }}
+      openMedia={openMedia} close={() => setSearchTab(undefined)} />}
     {media && <MediaViewer message={media} conversation={chat.id} {...{ revision, recalled, hidden, transfers }}
       open={openMedia} close={() => setMedia(undefined)} onChanged={changed} />}
   </section>;
 }
 
-function ChatSearch({ conversation, revision, latestAiSeq, recalled, hidden, openMedia, close, transfers, changed }: {
-  conversation: string; revision: number; latestAiSeq: number; recalled: ReadonlySet<number>; hidden: ReadonlySet<number>; close: () => void;
+function ChatSearch({ conversation, initialTab, revision, latestAiSeq, recalled, hidden, openMedia, close, transfers, changed }: {
+  conversation: string; initialTab: "text" | "media" | "files"; revision: number; latestAiSeq: number; recalled: ReadonlySet<number>; hidden: ReadonlySet<number>; close: () => void;
   openMedia: (message: Message) => void; transfers: Transfer[]; changed: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
-  const [tab, setTab] = useState<"text" | "media">("text");
-  return <Dialog title={t("Search chat", "查找聊天内容")} mobilePage close={close}>
-    <fieldset className="tabs">
-      <legend className="sr-only">{t("Search chat by", "按类型查找")}</legend>
-      <Choice type="radio" name="chat-search" checked={tab === "text"} onChange={() => setTab("text")}>{t("Messages", "消息")}</Choice>
-      <Choice type="radio" name="chat-search" checked={tab === "media"} onChange={() => setTab("media")}>{t("Photos and videos", "图片与视频")}</Choice>
-    </fieldset>
-    {tab === "media" ? <MediaHistory {...{ conversation, revision, recalled, hidden, transfers }} open={openMedia} onChanged={changed} /> : <>
+  const [tab, setTab] = useState<"text" | "media" | "files">(initialTab);
+  return <Dialog title={t("Chat history", "聊天内容")} className="chat-history-dialog" mobilePage close={close}>
+    <SegmentedControl
+      label={t("Search chat by", "按类型查找")}
+      value={tab}
+      onChange={setTab}
+      options={[
+        { value: "text", label: t("Messages", "消息") },
+        { value: "media", label: t("Photos and videos", "图片与视频") },
+        { value: "files", label: t("Files", "文件") },
+      ]}
+    />
+    {tab === "media" ? <MediaHistory {...{ conversation, revision, recalled, hidden, transfers }} open={openMedia} onChanged={changed} />
+      : tab === "files" ? <FilesView conversation={conversation} transfers={transfers} revision={revision} recalled={recalled} hidden={hidden} onChanged={changed} />
+      : <>
       <form className="chat-search" onSubmit={event => { event.preventDefault(); setSearch(query.trim()); }}>
         <FloatingField fieldClass="search" label={t("Search message text", "搜索消息正文")} prefixIcon={<Search size={16} />} value={query}
           onChange={event => setQuery(event.target.value)} autoFocus />
