@@ -1189,8 +1189,8 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
             className="composer-text"
             aria-autocomplete="list" aria-controls={menu ? menuId : undefined}
             aria-activedescendant={menu && activeOption ? menuId + "-" + menuIndex : undefined}
-            rows={fullClient ? 1 : 2}
-            onScroll={fullClient ? event => syncComposerScrollEdges(event.currentTarget) : undefined}
+            rows={1}
+            onScroll={event => syncComposerScrollEdges(event.currentTarget)}
             onContextMenu={windows ? event => openEditMenu(event, pasteClipboardAttachment) : undefined}
             value={draft} onChange={event => {
               const value = event.target.value;

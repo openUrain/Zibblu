@@ -292,6 +292,7 @@ svg { vertical-align: middle; }
 }
 .app-name { font-size: 14px; font-weight: 600; letter-spacing: -.01em; }
 .windows-topbar { min-height: 36px; padding-inline-end: 0; gap: 6px; background: var(--bg); }
+.linux .windows-topbar { padding-inline-end: 12px; }
 .windows-topbar :is(.chat-actions, .window-controls) .icon-button,
 .windows-topbar .window-controls button { height: 35px; }
 .window-drag { flex: 1; align-self: stretch; display: flex; align-items: center; user-select: none; app-region: drag; }
@@ -352,17 +353,17 @@ svg { vertical-align: middle; }
 .chat-row-status { flex: none; display: grid; justify-items: end; gap: 4px; }
 .unread-count { display: grid; place-items: center; min-width: 17px; min-height: 17px; padding: 0 4px;
   border-radius: 9px; background: var(--primary); color: #fff; font-size: 10px; font-weight: 600; }
-.windows .conversation-row {
+:is(.windows, .mobile) .conversation-row {
   display: grid; grid-template-columns: auto minmax(0, 1fr) auto; min-height: 64px;
 }
-.windows .conversation-row :is(.chat-row-text, .chat-row-status) {
-  align-self: stretch; grid-template-rows: 20px 16px; align-content: center; align-items: center; gap: 4px;
+:is(.windows, .mobile) .conversation-row :is(.chat-row-text, .chat-row-status) {
+  align-self: stretch; grid-template-rows: minmax(20px, auto) minmax(16px, auto); align-content: center; align-items: center; gap: 4px;
 }
-.windows .conversation-row .chat-row-text { padding: 0; }
+:is(.windows, .mobile) .conversation-row .chat-row-text { padding: 0; }
 .windows .conversation-row strong { font-size: 14px; font-weight: 600; }
 .windows .conversation-row :is(small, time) { font-size: 12px; }
-.windows .conversation-row time { padding: 0; text-align: end; }
-.windows .conversation-row .unread-count { font-variant-numeric: tabular-nums; }
+:is(.windows, .mobile) .conversation-row time { padding: 0; text-align: end; }
+:is(.windows, .mobile) .conversation-row .unread-count { font-variant-numeric: tabular-nums; }
 .windows .conversation-row.selected:hover { background: color-mix(in srgb, var(--tint), var(--accent) 8%); }
 .list-empty { padding: 16px 12px; }
 .chat-view { display: flex; flex-direction: column; min-width: 0; min-height: 0; background: var(--panel); }
@@ -394,8 +395,8 @@ svg { vertical-align: middle; }
 .timeline .blank { min-height: 100%; }
 .day-divider { display: flex; justify-content: center; margin: 17px 0 8px; color: var(--muted); font-size: 11px; font-weight: 650; }
 .day-divider time { background: var(--soft); padding: 4px 9px; border-radius: 7px; font-variant-numeric: tabular-nums; }
-.windows .chat-view .day-divider { margin-block: 16px; font-size: 12px; font-weight: 400; }
-.windows .chat-view .day-divider time { background: none; padding: 0; }
+:is(.windows, .mobile) .chat-view .day-divider { margin-block: 16px; font-size: 12px; font-weight: 400; }
+:is(.windows, .mobile) .chat-view .day-divider time { background: none; padding: 0; }
 .message-row { display: flex; align-items: flex-start; gap: 8px; margin-top: 12px; }
 .message-row.mine { justify-content: flex-end; }
 .message-row .avatar { width: 32px; height: 32px; border-radius: 11px; flex: 0 0 32px; font-size: 13px; }
@@ -967,9 +968,10 @@ legend { padding: 0 5px; color: var(--muted); }
 }
 .settings-device-confirm { display: inline-flex; align-items: center; gap: 6px; flex: none; }
 .chat-history-dialog { width: min(600px, calc(100vw - 32px)); }
-.chat-history-dialog > .segmented { width: 100%; margin-bottom: 12px; }
+.chat-history-dialog > .segmented,
+.formal-dialog > .segmented,
+.dialog-page-body > .segmented { width: 100%; margin-bottom: 12px; }
 .chat-history-dialog .chat-files { padding: 0; max-height: 55vh; }
-.formal-dialog > .segmented { width: 100%; margin-bottom: 12px; }
 .settings-row {
   min-width: 0; min-height: 48px; margin: 0; padding: 8px 12px; border-radius: 0;
   display: flex; align-items: center; justify-content: space-between; gap: 8px 16px;
@@ -1317,7 +1319,7 @@ body.windows :is(button, a[href], summary, .choice, .segmented-item, .zibblu-sel
   field-sizing: content; resize: none; line-height: 20px; padding-block: 8px;
   min-height: 56px; max-height: 112px; overflow-y: auto;
 }
-:is(.windows, .android) .chat-view .composer-input {
+:is(.windows, .mobile) .chat-view .composer-input {
   --composer-inset: 4px;
   --composer-text-inset: 8px;
   grid-template-areas: ". editor ." "attach editor send";
@@ -1326,40 +1328,41 @@ body.windows :is(button, a[href], summary, .choice, .segmented-item, .zibblu-sel
   border: 1px solid var(--line); border-radius: 24px;
   background: var(--panel); box-shadow: var(--shadow);
 }
-:is(.windows, .android) .chat-view .composer-input:has(.composer-text:focus) {
+:is(.windows, .mobile) .chat-view .composer-input.ai-composer { padding-inline-start: 12px; }
+:is(.windows, .mobile) .chat-view .composer-input:has(.composer-text:focus) {
   border-color: var(--muted);
 }
-:is(.windows, .android) .chat-view .composer-input > :is(.composer-plus, .send-button) {
+:is(.windows, .mobile) .chat-view .composer-input > :is(.composer-plus, .send-button) {
   margin: 0; border-radius: 9999px;
 }
-:is(.windows, .android) .chat-view .composer-plus { grid-area: attach; width: 36px; min-width: 36px; height: 36px; }
-:is(.windows, .android) .chat-view .composer-input > .send-button { grid-area: send; }
-:is(.windows, .android) .chat-view .composer-input > .floating-field {
+:is(.windows, .mobile) .chat-view .composer-plus { grid-area: attach; width: 36px; min-width: 36px; height: 36px; }
+:is(.windows, .mobile) .chat-view .composer-input > .send-button { grid-area: send; }
+:is(.windows, .mobile) .chat-view .composer-input > .floating-field {
   --label-start: calc(var(--composer-text-inset) - 3px);
   grid-area: editor; align-self: stretch; margin: 0; padding: 0;
   border: 0; border-radius: 0; outline: none; box-shadow: none; background: none;
 }
-:is(.windows, .android) .chat-view .composer-input .composer-text {
+:is(.windows, .mobile) .chat-view .composer-input .composer-text {
   min-height: calc(1lh + 2 * var(--composer-text-inset));
   max-height: calc(6lh + 2 * var(--composer-text-inset));
   padding: var(--composer-text-inset);
 }
-:is(.windows, .android) .chat-view .composer-input .field-label { top: 50%; }
-:is(.windows, .android) .chat-view .composer-input .floating-field:has(.composer-text:is(:focus, :not(:placeholder-shown))) .field-label {
+:is(.windows, .mobile) .chat-view .composer-input .field-label { top: 50%; }
+:is(.windows, .mobile) .chat-view .composer-input .floating-field:has(.composer-text:is(:focus, :not(:placeholder-shown))) .field-label {
   top: calc(-1px - var(--composer-inset));
 }
-:is(.windows, .android) .chat-view .composer-input > .floating-field:has(.composer-text[data-clipped-top])::before,
-:is(.windows, .android) .chat-view .composer-input > .floating-field:has(.composer-text[data-clipped-bottom])::after {
-  content: ""; position: absolute; inset-inline: 0; height: var(--edge-fade); pointer-events: none;
+:is(.windows, .mobile) .chat-view .composer-input > .floating-field:has(.composer-text[data-clipped-top])::before,
+:is(.windows, .mobile) .chat-view .composer-input > .floating-field:has(.composer-text[data-clipped-bottom])::after {
+  content: ""; position: absolute; inset-inline: 0; height: var(--edge-fade, 8px); pointer-events: none;
 }
-:is(.windows, .android) .chat-view .composer-input > .floating-field::before {
+:is(.windows, .mobile) .chat-view .composer-input > .floating-field::before {
   inset-block-start: 0; background: linear-gradient(var(--field-surface), transparent);
 }
-:is(.windows, .android) .chat-view .composer-input > .floating-field::after {
+:is(.windows, .mobile) .chat-view .composer-input > .floating-field::after {
   inset-block-end: 0; background: linear-gradient(transparent, var(--field-surface));
 }
 @media (forced-colors: active) {
-  :is(.windows, .android) .chat-view .composer-input:has(.composer-text:focus) { outline: 2px solid Highlight; }
+  :is(.windows, .mobile) .chat-view .composer-input:has(.composer-text:focus) { outline: 2px solid Highlight; }
 }
 .media-viewer-stage { margin-inline: auto; }
 .media-viewer-stage:has(.media-viewer-image) { background: var(--panel); }

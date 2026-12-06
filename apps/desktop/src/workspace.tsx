@@ -1410,7 +1410,7 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
   const { remarks } = useContext(People);
   const sections = [
     { id: "account", label: t("Account and devices", "账号与设备"), Icon: CircleUserRound },
-    ...(fullClient ? [{ id: "general" as const, label: t("General", "通用"), Icon: Settings }] : []),
+    { id: "general", label: t("General", "通用"), Icon: Settings },
     { id: "chat_privacy", label: t("Chat & privacy", "聊天与隐私"), Icon: MessageCircle },
     { id: "storage", label: t("Storage", "存储空间"), Icon: HardDrive },
     { id: "assistants", label: t("AI assistants", "AI 助理"), Icon: Bot },

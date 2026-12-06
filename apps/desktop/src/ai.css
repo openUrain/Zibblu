@@ -199,10 +199,10 @@
   .builtin-effort-track::after { transition: inset-inline-start 150ms ease-out; }
 }
 .builtin-menu-spacer { display: inline-block; width: 15px; flex: none; }
-.windows .chat-view .composer-input.builtin-composer-input {
+:is(.windows, .mobile) .chat-view .composer-input.builtin-composer-input {
   padding-inline-start: 6px;
 }
-.windows .chat-view .builtin-composer-input:has(.builtin-effort) {
+:is(.windows, .mobile) .chat-view .builtin-composer-input:has(.builtin-effort) {
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   grid-template-areas: ". editor . ." "attach editor effort send";
 }
