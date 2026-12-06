@@ -1474,20 +1474,38 @@ body.windows :is(button, a[href], summary, .choice, .segmented-item, .zibblu-sel
   box-shadow: 0 2px 8px rgba(0, 0, 0, .12);
   pointer-events: none;
 }
-.viewer-sent-toast {
+.viewer-sent-toast, .top-toast {
   position: fixed;
   inset-block-start: 48px;
   inset-inline-start: 50%;
   transform: translateX(-50%);
   z-index: 30;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
   max-width: calc(100% - 32px);
   padding: 8px 16px;
   border-radius: 8px;
   background: var(--panel);
   color: var(--ink);
   border: 1px solid var(--line);
-  box-shadow: 0 2px 8px rgba(0, 0, 0, .12);
+  box-shadow: 0 4px 12px rgb(0 0 0 / 0.12);
   pointer-events: none;
+  font-size: 13px;
+  font-weight: 500;
+}
+.top-toast-error {
+  background: var(--danger-bg);
+  color: var(--danger);
+  border-color: color-mix(in srgb, var(--danger) 25%, transparent);
+  pointer-events: auto;
+  padding-inline-end: 8px;
+}
+.top-toast-error .icon-button {
+  color: inherit;
+  width: 24px;
+  min-width: 24px;
+  height: 24px;
 }
 
 .menu-separator {

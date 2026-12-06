@@ -42,8 +42,9 @@ export function ProviderLogo({ provider }: { provider: AiProvider }) {
   return <span className="ai-provider-icon" title={label}><img src={"/providers/" + icon} alt={label} /></span>;
 }
 
-export function AssistantSettings({ assistants, failure, changed }: {
+export function AssistantSettings({ assistants, failure, changed, onNotice }: {
   assistants: Assistant[]; failure: string; changed: (assistants: Assistant[]) => void;
+  onNotice?: (text: string) => void;
 }) {
   const [editing, setEditing] = useState<AiProvider>();
   const terms = useAiTerms();
@@ -66,9 +67,10 @@ export function AssistantSettings({ assistants, failure, changed }: {
           <ChevronRight size={16} />
         </button>
         {editing === provider && <AssistantEditor provider={provider} assistant={assistant}
-          requireTerms={terms.requireAcceptance} saved={next => {
+          requireTerms={terms.requireAcceptance} saved={(next, removed) => {
           changed(next);
           setEditing(undefined);
+          onNotice?.(removed ? t("Assistant removed", "已移除助理") : actions.saved);
         }} />}
       </div>;
     })}
@@ -77,7 +79,7 @@ export function AssistantSettings({ assistants, failure, changed }: {
 }
 
 function AssistantEditor({ provider, assistant, saved, requireTerms }: {
-  provider: AiProvider; assistant?: Assistant; saved: (assistants: Assistant[]) => void;
+  provider: AiProvider; assistant?: Assistant; saved: (assistants: Assistant[], removed?: boolean) => void;
   requireTerms: () => Promise<boolean>;
 }) {
   const [name, setName] = useState(assistant?.name ?? aiProviders[provider].name);
@@ -126,7 +128,7 @@ function AssistantEditor({ provider, assistant, saved, requireTerms }: {
   async function remove() {
     setBusy("remove");
     setFailure("");
-    try { saved(await ai.removeAssistant(provider)); }
+    try { saved(await ai.removeAssistant(provider), true); }
     catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(undefined); }
   }
