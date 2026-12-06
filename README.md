@@ -11,13 +11,13 @@
 <p><strong>A calmer place for conversations, resumable files, and private LAN sessions.</strong></p>
 
 <p>
-  <a href="https://github.com/openUrain/Zibblu/releases/tag/v0.1.10"><img src="https://img.shields.io/badge/Release-v0.1.10-6744b4?style=flat-square" alt="Release v0.1.10"></a>
-  <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-241b3d?style=flat-square" alt="Windows 10/11 x64">
+  <a href="https://github.com/openUrain/Zibblu/releases/tag/v0.1.15"><img src="https://img.shields.io/badge/Release-v0.1.15-6744b4?style=flat-square" alt="Release v0.1.15"></a>
+  <img src="https://img.shields.io/badge/Platform-Windows%20%C2%B7%20Linux%20%C2%B7%20Android%20%C2%B7%20iOS-241b3d?style=flat-square" alt="Windows, Linux, Android, and iOS">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-4e4663?style=flat-square" alt="License Apache-2.0"></a>
 </p>
 
 <p>
-  <a href="https://download.openurain.com/zibblu/windows/v0.1.10/Zibblu_0.1.10_x64_Client_Setup.exe"><strong>Download for Windows</strong></a>
+  <a href="#get-zibblu"><strong>Download v0.1.15</strong></a>
   &nbsp;·&nbsp;
   <a href="https://zibblu.openurain.com/">Product Website</a>
   &nbsp;·&nbsp;
@@ -87,13 +87,21 @@
 
 <br>
 
-## Get Zibblu for Windows
+## Get Zibblu
 
-| Release | Platform | Direct Installer | Verification | Release Notes |
+| Platform | Target & Notes | Direct Download (**v0.1.15**) | Verification | Release Notes |
 | --- | --- | --- | --- | --- |
-| **v0.1.10** | Windows 10 / 11 · x64 | [Zibblu_0.1.10_x64_Client_Setup.exe](https://download.openurain.com/zibblu/windows/v0.1.10/Zibblu_0.1.10_x64_Client_Setup.exe) | [SHA256SUMS.txt](https://download.openurain.com/zibblu/windows/v0.1.10/SHA256SUMS.txt) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.10) |
+| **Windows** | Windows 10 / 11 · x64 (unsigned) | [Zibblu_0.1.15_windows-x64_Setup.exe](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_windows-x64_Setup.exe) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
+| **Linux** | Debian / Ubuntu · amd64 (`.deb`) | [Zibblu_0.1.15_linux-amd64.deb](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_linux-amd64.deb) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
+| **Android** | arm64-v8a (test-signed APK) | [Zibblu_0.1.15_android-arm64-v8a-debug.apk](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_android-arm64-v8a-debug.apk) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
+| **iOS** | iOS 16.4+ · arm64 (unsigned IPA) | [Zibblu_0.1.15_ios-arm64-unsigned.ipa](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_ios-arm64-unsigned.ipa) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
 
-Run the installer, launch Zibblu, and sign in or create an account on **Zibblu Online**. To connect to your own compatible server, choose **Advanced** at sign-in and enter its HTTPS origin. The Windows installer is currently unsigned and may install Microsoft WebView2 when required; verify your download against the published SHA-256 checksum.
+Install and launch Zibblu, then sign in or create an account on **Zibblu Online**. To connect to your own compatible server, choose **Advanced** at sign-in and enter its HTTPS origin. Verify every download against [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS):
+
+- **Windows**: The setup executable is unsigned and installs Microsoft WebView2 on demand if missing.
+- **Linux**: Install on Debian / Ubuntu amd64 with `sudo apt install ./Zibblu_0.1.15_linux-amd64.deb`.
+- **Android**: This APK uses a temporary test signing key; uninstall it before switching to a future release-signed build.
+- **iOS**: The `.ipa` is unsigned and must be signed with your own Apple Developer certificate or sideloading tool (such as AltStore, SideStore, or Sideloadly).
 
 <p align="center">
   <a href="assets/showcase/01-sign-in.png">
@@ -157,7 +165,7 @@ npm run tauri -- android build --debug --apk --target aarch64 -- --locked
 
 Use the phone's QR scanner to approve desktop sign-in. Both clients must use the same Zibblu server, upgraded through migration `0012_platform_sign_in.sql`.
 
-The [client release workflow](.github/workflows/release.yml) builds a draft GitHub Release from a version tag on `main`. It groups the Windows x64 installer, Linux amd64 Debian package, and signed Android arm64-v8a APK by filename and adds `SHA256SUMS`. See the [release setup](README.zh-CN.md#github-release-安装包) for the Android signing secrets.
+The [client release workflow](.github/workflows/release.yml) builds a draft GitHub Release from a version tag on `main`. It packages the Windows x64 installer, Linux amd64 Debian package, Android arm64-v8a APK (signed with release keystore secrets when configured, or a temporary test key with `-debug.apk` suffix otherwise), and unsigned iOS arm64 IPA, then generates `SHA256SUMS`. See the [release setup](README.zh-CN.md#github-release-安装包) for the Android signing secrets.
 
 ---
 
