@@ -225,9 +225,15 @@ svg { vertical-align: middle; }
 .signin-server span { display: block; font-size: 11.5px; }
 .signin-advanced-box { display: grid; gap: 8px; padding: 10px; border-radius: 8px; background: var(--soft); }
 .signin-server-help { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12px; }
-.password-field { display: flex; align-items: center; gap: 4px; }
-.password-field input { flex: 1; }
+.password-field {
+  display: flex; align-items: center; padding-inline-end: 3px;
+  border: 1px solid var(--line); border-radius: 8px; background: var(--panel);
+}
+.password-field:focus-within { border-color: var(--accent); outline: 2px solid var(--accent); outline-offset: 2px; }
+.password-field input { flex: 1; border: 0; background: transparent; min-height: 34px; }
+.password-field input:focus { outline: 0; border-color: transparent; }
 .password-field input::-ms-reveal { display: none; }
+.password-field .icon-button { width: 30px; min-width: 30px; height: 30px; }
 .signin-submit { min-height: 40px; margin-top: 2px; width: 100%; }
 .signin-footer { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 4px; border-top: 1px solid var(--line); }
 .signin-saved { display: grid; gap: 12px; }

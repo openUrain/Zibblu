@@ -245,7 +245,7 @@ function SharedHistory({ conversation, person, kind, oldestFirst, name, revision
   if (!page) return <p className="muted loading" role="status">Loading shared files…</p>;
   if (page.items.length === 0) return <Blank icon={<FolderOpen size={26} />} title={person || kind || name ? "No matching files" : "No shared files yet"} />;
   return <div className="shared-list flat-list surface">
-    {page.items.map(message => <SharedFile key={message.seq} message={message}
+    {page.items.map(message => <SharedFile key={message.conversation_id + ":" + message.seq} message={message}
       transfer={downloads.get(message.attachment!.id)} onChanged={onChanged} />)}
     {page.has_more && <div className="flat-list-more"><button className="button subtle small" disabled={loading} onClick={() => void older()}>Load more</button></div>}
   </div>;
