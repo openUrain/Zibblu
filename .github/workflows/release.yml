@@ -114,8 +114,10 @@ jobs:
         if: matrix.platform == 'android'
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'
+          sdkmanager=$(command -v sdkmanager || find "$ANDROID_HOME/cmdline-tools" -maxdepth 3 -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          [[ -n "$sdkmanager" ]] || { echo "sdkmanager not found under $ANDROID_HOME" >&2; exit 1; }
+          yes | "$sdkmanager" --licenses > /dev/null || true
+          "$sdkmanager" 'platforms;android-36' 'build-tools;36.0.0' 'ndk;29.0.14206865'
           export NDK_HOME="$ANDROID_HOME/ndk/29.0.14206865"
           rustup target add aarch64-linux-android
           bash src-tauri/android/prepare.sh
@@ -132,6 +134,9 @@ jobs:
           set -euo pipefail
           shopt -s nullglob
           packages=(src-tauri/gen/android/app/build/outputs/apk/universal/release/*.apk)
+          if [[ ${#packages[@]} == 0 ]]; then
+            packages=(src-tauri/gen/android/app/build/outputs/apk/*/release/*.apk)
+          fi
           [[ ${#packages[@]} == 1 ]]
           tools="$ANDROID_HOME/build-tools/36.0.0"
           umask 077
@@ -162,7 +167,9 @@ jobs:
           fi
           "$tools/apksigner" verify "$out"
           "$tools/zipalign" -c -P 16 4 "$out"
-          "$tools/aapt" dump badging "$out" | grep -Fx "native-code: 'arm64-v8a'"
+          aapt_bin="$tools/aapt2"
+          [[ -x "$aapt_bin" ]] || aapt_bin="$tools/aapt"
+          "$aapt_bin" dump badging "$out" | grep -Fx "native-code: 'arm64-v8a'"
 
       - name: iOS 未签名 IPA
         if: matrix.platform == 'ios'

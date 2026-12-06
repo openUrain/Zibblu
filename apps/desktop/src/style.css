@@ -26,6 +26,9 @@
   --danger: #bd291e;
   --danger-bg: #fde8e8;
   --shadow: 0 1px 3px rgba(0, 0, 0, 0.04), 0 4px 12px -2px rgba(0, 0, 0, 0.05);
+  --edge-fade: 8px;
+  --divider: linear-gradient(to right, transparent, var(--line) var(--edge-fade),
+    var(--line) calc(100% - var(--edge-fade)), transparent);
 }
 
 .private-chat, .private-invite-modal, .private-invite.compact, .rich-preview-private {
@@ -1180,9 +1183,6 @@ html:has(body.linux .shell) { background: var(--bg); }
   --message-bubble-max-width: min(65%, 512px);
   --search-inline: 12px;
   --search-block: 8px;
-  --edge-fade: 8px;
-  --divider: linear-gradient(to right, transparent, var(--line) var(--edge-fade),
-    var(--line) calc(100% - var(--edge-fade)), transparent);
 }
 body.windows :is(button, a[href], summary, .choice, .segmented-item, .zibblu-selector, .qr-actions label) {
   cursor: default;
@@ -1230,8 +1230,8 @@ body.windows :is(button, a[href], summary, .choice, .segmented-item, .zibblu-sel
     --workspace-search-row: calc(100vw - var(--rail-width) - var(--shell-inset));
   }
 }
-.windows .floating-field { border-width: 1px; }
-.windows .floating-field:has(> :is(input, textarea):focus),
+:is(.windows, .mobile) .floating-field { border-width: 1px; }
+:is(.windows, .mobile) .floating-field:has(> :is(input, textarea):focus),
 .windows .profile-popup .floating-field:has(> :is(input, textarea):focus) {
   border-color: var(--muted); box-shadow: var(--shadow);
 }
@@ -1242,7 +1242,7 @@ body.windows :is(button, a[href], summary, .choice, .segmented-item, .zibblu-sel
   :where(html[data-tab-focus]) .windows :is(select, input):not(.floating-field > *):focus-visible { outline: 2px solid Highlight; }
 }
 .windows ::selection { background: #ccc; color: #222; }
-.windows :is(.contact-row, .chat-header, .tabs, .settings-screen > header, .profile-row + .profile-row,
+:is(.windows, .mobile) :is(.contact-row, .chat-header, .tabs, .settings-screen > header, .profile-row + .profile-row,
   .settings-row, .shared-list > .library-file + .library-file, .transfer-list > .shared-file + .shared-file,
   .profile-header, .profile-rows, .ai-settings-provider, .ai-snapshot details, .private-rows, .private-people,
   .composer, .drawer-actions, .drawer-members) {
@@ -1253,12 +1253,12 @@ body.windows :is(button, a[href], summary, .choice, .segmented-item, .zibblu-sel
     var(--line) calc(100% - var(--edge-fade)), transparent) 1;
 }
 .windows .conversation-drawer { border-inline-start-width: 1px; }
-.windows .chat-row { border-bottom: 0; }
-.windows .chat-row::after {
-  content: ""; position: absolute; height: 1px; bottom: 0; left: 32px; right: var(--search-inline);
+:is(.windows, .mobile) .chat-row { border-bottom: 0; }
+:is(.windows, .mobile) .chat-row::after {
+  content: ""; position: absolute; height: 1px; bottom: 0; left: 32px; right: var(--search-inline, 12px);
   background: var(--divider); pointer-events: none;
 }
-.windows .contact-group-letter::after, .windows .conversation-drawer .drawer-actions .drawer-action + .drawer-action::before {
+:is(.windows, .mobile) .contact-group-letter::after, .windows .conversation-drawer .drawer-actions .drawer-action + .drawer-action::before {
   border: 0; height: 1px; background: var(--divider);
 }
 .windows .conversation-drawer :is(.drawer-actions, .drawer-members),

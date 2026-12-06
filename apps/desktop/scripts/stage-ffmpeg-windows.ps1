@@ -66,11 +66,22 @@ if ($SourceDir) {
             Write-Host "Downloading official Gyan.dev FFmpeg release essentials..."
             Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing
             $expectedSha = (Invoke-WebRequest -Uri $shaUrl -UseBasicParsing).Content.Trim().Split()[0].ToLowerInvariant()
-            $actualSha = (Get-FileHash -Path $zipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+            $sha256 = [System.Security.Cryptography.SHA256]::Create()
+            try {
+                $stream = [System.IO.File]::OpenRead($zipPath)
+                try {
+                    $actualSha = [System.BitConverter]::ToString($sha256.ComputeHash($stream)).Replace("-", "").ToLowerInvariant()
+                } finally {
+                    $stream.Dispose()
+                }
+            } finally {
+                $sha256.Dispose()
+            }
             if ($expectedSha.Length -ne 64 -or $actualSha -ne $expectedSha) {
                 throw "SHA-256 mismatch for downloaded FFmpeg archive (expected $expectedSha, got $actualSha)"
             }
-            Expand-Archive -Path $zipPath -DestinationPath $extractDir -Force
+            Add-Type -AssemblyName System.IO.Compression.FileSystem
+            [System.IO.Compression.ZipFile]::ExtractToDirectory($zipPath, $extractDir)
             $binFound = Get-ChildItem -Path $extractDir -Filter "ffmpeg.exe" -Recurse | Select-Object -First 1
             if (-not $binFound) {
                 throw "Extracted archive did not contain ffmpeg.exe"

@@ -158,7 +158,7 @@
   white-space: nowrap;
 }
 
-.windows .storage-conv-details {
+:is(.windows, .mobile) .storage-conv-details {
   border-image-source: var(--divider);
   border-image-slice: 1;
   border-image-width: 1;
