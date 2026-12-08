@@ -1,5 +1,9 @@
 # AGENTS.md — Zibblu
 
+## 组织级规则
+
+每次新任务开始前，通过 GitHub 工具、API 或可信 Git 检出确定 [openUrain/.github](https://github.com/openUrain/.github) 的 `main` 当前完整 commit SHA。读取该 commit 下的 `governance/CORE.md`，并按其索引读取当前任务所需的规范；后续读取中央规范均使用该 SHA。在 PR 中记录本次实际使用的治理 commit。中央规范与项目专属契约共同限定任务，冲突按 `EXCEPTIONS.md` 处理。无法确认最新规则或读取必需规范时，报告阻断；离线使用已知版本须经 Owner 明确批准。不得静默使用旧规则。
+
 本文件是 **openUrain/Zibblu** 给 Codex / Claude Code / Cursor 等 AI 编码助手的协作约束，供人类协作者参考。任何 Agent 在本仓库修改代码或审查 PR 前，先阅读本文件和当前 Issue 对应的文档。
 
 **交互语言规则（默认强制）**：面向仓库 Owner / 用户的所有自然语言沟通默认使用**简体中文**，包括开发计划、进度、完工汇报、PR 标题及正文、审查意见、返修说明与风险总结。代码标识符、命令、文件路径、协议名称、原样错误日志和必要的技术专有名词保留英文；不要为了翻译破坏代码或接口契约。用户针对某次任务明确要求其他语言时，以当次要求为准。不要因语言要求增加额外文档或翻译工作。
