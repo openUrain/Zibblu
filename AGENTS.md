@@ -2,7 +2,7 @@
 
 ## 组织级规则
 
-每次新任务开始前，通过 GitHub 工具、API 或可信 Git 检出确定 [openUrain/.github](https://github.com/openUrain/.github) 的 `main` 当前完整 commit SHA。读取该 commit 下的 `governance/CORE.md`，并按其索引读取当前任务所需的规范；后续读取中央规范均使用该 SHA。在 PR 中记录本次实际使用的治理 commit。中央规范与项目专属契约共同限定任务，冲突按 `EXCEPTIONS.md` 处理。无法确认最新规则或读取必需规范时，报告阻断；离线使用已知版本须经 Owner 明确批准。不得静默使用旧规则。
+每次新任务开始前，读取 [openUrain 组织核心规则](https://github.com/openUrain/.github/blob/main/governance/CORE.md)，按其索引从中央 main 读取任务所需规范。中央规则与产品专属契约共同限定任务；冲突按 EXCEPTIONS 处理。读取必需规则失败时报告阻断，离线例外须经 Owner 明确批准，不静默使用旧规则。
 
 本文件是 **openUrain/Zibblu** 给 Codex / Claude Code / Cursor 等 AI 编码助手的协作约束，供人类协作者参考。任何 Agent 在本仓库修改代码或审查 PR 前，先阅读本文件和当前 Issue 对应的文档。
 
