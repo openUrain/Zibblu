@@ -1,7 +1,11 @@
 import assert from "node:assert/strict";
-import test from "node:test";
-import { buildChatContextMenu, sortConversationsForDisplay } from "../src/chat-list-menu.ts";
-import { applyAppLanguage } from "../src/locale.ts";
+import { after, test } from "node:test";
+import { createServer } from "vite";
+
+const vite = await createServer({ configFile: false, server: { watch: null, ws: false }, appType: "custom" });
+after(() => vite.close());
+const { buildChatContextMenu, sortConversationsForDisplay } = await vite.ssrLoadModule("/src/chat-list-menu.ts");
+const { applyAppLanguage } = await vite.ssrLoadModule("/src/locale.ts");
 
 function makeChat(overrides = {}) {
   return {
@@ -55,7 +59,7 @@ test("buildChatContextMenu produces the exact 6 items without info/search items"
   applyAppLanguage("zh-CN");
   const calls = [];
   const handlers = {
-    windows: true,
+    desktop: true,
     onPin: pinned => calls.push(["pin", pinned]),
     onRead: unread => calls.push(["read", unread]),
     onMute: muted => calls.push(["mute", muted]),
@@ -88,11 +92,11 @@ test("buildChatContextMenu produces the exact 6 items without info/search items"
     ["delete"],
   ]);
 
-  // Verify toggled states (pinned, manual_unread only, muted) and non-Windows disabled popout.
+  // Verify toggled states (pinned, manual_unread only, muted) and non-desktop disabled popout.
   const toggledCalls = [];
   const manualUnreadChat = makeChat({ unread: 0, manual_unread: true, pinned: true, muted: true });
   const toggled = buildChatContextMenu(manualUnreadChat, {
-    windows: false,
+    desktop: false,
     onPin: pinned => toggledCalls.push(["pin", pinned]),
     onRead: unread => toggledCalls.push(["read", unread]),
     onMute: muted => toggledCalls.push(["mute", muted]),
