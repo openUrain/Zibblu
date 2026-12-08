@@ -1,17 +1,25 @@
-use crate::commands::{Desktop, Result as CommandResult};
+use crate::commands::{AppLanguage, Desktop, Result as CommandResult};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{fs, io::Write, path::Path};
 use tauri::State;
 
+#[cfg(any(not(target_os = "ios"), test))]
 const ENGLISH_TERMS: &str = include_str!("../windows-ai-terms.en.txt");
+#[cfg(any(not(target_os = "ios"), test))]
 const CHINESE_TERMS: &str = include_str!("../windows-ai-terms.zh-CN.txt");
+#[cfg(any(target_os = "ios", test))]
+const IOS_ENGLISH_TERMS: &str = include_str!("../ios-ai-terms.en.txt");
+#[cfg(any(target_os = "ios", test))]
+const IOS_CHINESE_TERMS: &str = include_str!("../ios-ai-terms.zh-CN.txt");
 const ACCEPTED_FILE: &str = "accepted-ai-terms.txt";
 
 fn terms() -> (&'static str, &'static str) {
     #[cfg(windows)]
     return (ENGLISH_TERMS, CHINESE_TERMS);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    return (IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS);
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         static TERMS: std::sync::LazyLock<(String, String)> = std::sync::LazyLock::new(|| (
             ENGLISH_TERMS.replace("Windows ", "").replace("this user profile", "this device"),
@@ -51,11 +59,23 @@ pub(crate) fn require_accepted(data: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) async fn after_acceptance<T, E>(
+    data: &Path,
+    request: impl std::future::Future<Output = std::result::Result<T, E>>,
+) -> std::result::Result<T, E>
+where
+    E: From<anyhow::Error>,
+{
+    require_accepted(data)?;
+    request.await
+}
+
 #[tauri::command]
-pub(crate) fn ai_terms(state: State<'_, Desktop>) -> CommandResult<AiTerms> {
+pub(crate) fn ai_terms(state: State<'_, Desktop>, language: Option<AppLanguage>) -> CommandResult<AiTerms> {
     let (english, chinese) = terms();
+    let language = state.app_language().or(language).unwrap_or_default();
     Ok(AiTerms {
-        text: state.app_language().unwrap_or_default().text(english, chinese).trim_start_matches('\u{feff}'),
+        text: language.text(english, chinese).trim_start_matches('\u{feff}'),
         accepted: is_accepted(state.data_dir())?,
     })
 }
@@ -80,6 +100,38 @@ mod tests {
     use super::*;
 
     const LEGACY_TERMS: &str = include_str!("../windows-ai-terms.txt");
+
+    #[tokio::test]
+    async fn provider_work_is_only_polled_after_current_acceptance() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let accepted = profile.path().join(ACCEPTED_FILE);
+        let calls = std::cell::Cell::new(0);
+        let request = || async {
+            calls.set(calls.get() + 1);
+            Ok::<_, anyhow::Error>(())
+        };
+
+        assert!(after_acceptance(profile.path(), request()).await.is_err());
+        fs::write(&accepted, LEGACY_TERMS.replace("Version 2", "Version 1"))?;
+        assert!(after_acceptance(profile.path(), request()).await.is_err());
+        assert_eq!(calls.get(), 0);
+
+        fs::write(&accepted, terms().0)?;
+        after_acceptance(profile.path(), request()).await?;
+        fs::remove_file(accepted)?;
+        assert!(after_acceptance(profile.path(), request()).await.is_err());
+        assert_eq!(calls.get(), 1);
+        Ok(())
+    }
+
+    #[test]
+    fn ios_acceptance_requires_its_own_current_disclosure() {
+        assert!(matches_terms(IOS_ENGLISH_TERMS, IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS));
+        assert!(matches_terms(IOS_CHINESE_TERMS, IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS));
+        for other in [ENGLISH_TERMS, CHINESE_TERMS, LEGACY_TERMS] {
+            assert!(!matches_terms(other, IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS));
+        }
+    }
 
     #[test]
     fn missing_and_old_terms_fail_closed() -> Result<()> {

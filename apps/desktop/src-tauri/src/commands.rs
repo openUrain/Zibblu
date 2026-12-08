@@ -53,7 +53,6 @@ pub(crate) struct Desktop {
 }
 
 impl Desktop {
-    #[cfg(full_client)]
     pub(crate) fn data_dir(&self) -> &Path {
         &self.data
     }
@@ -376,7 +375,6 @@ pub(crate) enum AppLanguage {
 }
 
 impl AppLanguage {
-    #[cfg(full_client)]
     pub(crate) fn text<'a>(self, english: &'a str, chinese: &'a str) -> &'a str {
         match self {
             Self::English => english,
@@ -1466,7 +1464,6 @@ pub(crate) async fn private_respond(
         if !active.as_ref().is_some_and(|active| Arc::ptr_eq(active, &lobby)) {
             return Ok(());
         }
-        #[cfg(windows)]
         if let Some(conversation) = response.conversation {
             crate::ai::suspend_conversation(&app, conversation);
         }

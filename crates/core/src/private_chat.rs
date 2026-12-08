@@ -426,12 +426,10 @@ struct Engine {
     lan: Mutex<Option<Arc<Lan>>>,
     identity: Mutex<Arc<Identity>>,
     state: Mutex<State>,
-    #[cfg(full_client)]
     on_exclusive: std::sync::OnceLock<Box<dyn Fn(Uuid) + Send + Sync>>,
 }
 
 impl Engine {
-    #[cfg(full_client)]
     fn notify_exclusive(&self, room: &Room) {
         if room.direct_peer(self.own.id).is_some()
             && let Some(conversation) = room.conversation
@@ -479,7 +477,6 @@ impl PrivateLobby {
                 dismissed,
                 ..State::default()
             }),
-            #[cfg(full_client)]
             on_exclusive: std::sync::OnceLock::new(),
         });
         let task = Mutex::new(Some(tokio::spawn(background(engine.clone(), lan))));
@@ -490,7 +487,6 @@ impl PrivateLobby {
         Scope::current().is_ok_and(|scope| self.engine.lan().is_ok_and(|lan| lan.scope == scope))
     }
 
-    #[cfg(full_client)]
     pub fn on_exclusive(&self, callback: impl Fn(Uuid) + Send + Sync + 'static) {
         assert!(self.engine.on_exclusive.set(Box::new(callback)).is_ok());
     }
@@ -687,7 +683,6 @@ impl PrivateLobby {
             || state.guests.values().any(|guest| guest.summary(&self.engine.own).unread)
     }
 
-    #[cfg(full_client)]
     pub fn has_active_conversation(&self, conversation: Uuid) -> bool {
         self.list().iter().any(|room| room.conversation == Some(conversation)
             && matches!(room.phase, Phase::Connected | Phase::Suspended | Phase::Reconnecting))
@@ -1352,7 +1347,6 @@ async fn host_link(
             },
         );
         if let Some(approval) = approval.filter(|_| !host.can_resume) {
-            #[cfg(full_client)]
             engine.notify_exclusive(&host.room);
             admit(host, &engine.own, account, approval);
         }
@@ -1401,7 +1395,6 @@ async fn host_link(
                     {
                         link.active = true;
                     }
-                    #[cfg(full_client)]
                     engine.notify_exclusive(&host.room);
                     admit(host, &engine.own, account, approval);
                 } else {
@@ -1624,7 +1617,6 @@ fn attach_guest_task(
                         valid_roster(&guest.room, &participants, engine.own.id),
                         "Invalid private roster."
                     );
-                    #[cfg(full_client)]
                     engine.notify_exclusive(&guest.room);
                     guest.summary.phase = Phase::Connected;
                     guest.summary.participants = participants;
@@ -1816,41 +1808,69 @@ mod tests {
         assert!(!host.valid_qr(secret, deadline));
     }
 
-    #[tokio::test]
-    #[ignore = "requires a private IPv4 interface with local mDNS and UDP"]
-    async fn nearby_requires_fresh_consent_from_certified_strangers() -> Result<()> {
+    fn test_authority() -> Result<(rcgen::Certificate, rcgen::Issuer<'static, KeyPair>)> {
         let key = KeyPair::generate()?;
         let mut params = CertificateParams::default();
         params.is_ca = IsCa::Ca(BasicConstraints::Constrained(0));
         params.key_usages = vec![KeyUsagePurpose::KeyCertSign];
         let authority = params.self_signed(&key)?;
-        let issuer = rcgen::Issuer::new(params, key);
+        Ok((authority, rcgen::Issuer::new(params, key)))
+    }
+
+    fn test_device(
+        handle: &str,
+        authority: &rcgen::Certificate,
+        issuer: &rcgen::Issuer<'_, KeyPair>,
+    ) -> Result<(User, DeviceKey, LanCredential)> {
+        let user = User { id: Uuid::new_v4(), handle: handle.into() };
+        let key = DeviceKey::generate()?;
+        let mut params =
+            CertificateParams::new(vec![lan_peer_name(user.id), LAN_NEARBY_NAME.into()])?;
+        params.distinguished_name.push(rcgen::DnType::CommonName, handle);
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.extended_key_usages = vec![
+            ExtendedKeyUsagePurpose::ServerAuth,
+            ExtendedKeyUsagePurpose::ClientAuth,
+        ];
+        let certificate = params.signed_by(key.key_pair(), issuer)?;
+        Ok((user, key, LanCredential {
+            certificate: certificate.der().to_vec(),
+            authority: authority.der().to_vec(),
+            expires_at: i64::MAX,
+        }))
+    }
+
+    #[test]
+    fn private_consent_is_bound_to_authority_account_and_room() -> Result<()> {
+        let (authority, issuer) = test_authority()?;
+        let (alice, key, credential) = test_device("alice", &authority, &issuer)?;
+        let alice_identity = Identity::new(alice.id, key, credential)?;
+        let (bob, key, credential) = test_device("bob", &authority, &issuer)?;
+        let bob_identity = Identity::new(bob.id, key, credential)?;
+        let proof = bob_identity.sign(b"room A")?;
+        alice_identity.verify(&proof, b"room A", bob.id, true)?;
+        assert!(alice_identity.verify(&proof, b"room A", alice.id, true).is_err());
+        assert!(alice_identity.verify(&proof, b"room B", bob.id, true).is_err());
+
+        let (other_authority, other_issuer) = test_authority()?;
+        let (other, key, credential) = test_device("other", &other_authority, &other_issuer)?;
+        let other_identity = Identity::new(other.id, key, credential)?;
+        let unrelated_proof = other_identity.sign(b"room A")?;
+        assert!(alice_identity.verify(&unrelated_proof, b"room A", other.id, true).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a private IPv4 interface with local mDNS and UDP"]
+    async fn nearby_requires_fresh_consent_from_certified_strangers() -> Result<()> {
+        let (authority, issuer) = test_authority()?;
         let start = |handle: &str| -> Result<PrivateLobby> {
-            let own = User {
-                id: Uuid::new_v4(),
-                handle: handle.into(),
-            };
-            let key = DeviceKey::generate()?;
-            let mut params =
-                CertificateParams::new(vec![lan_peer_name(own.id), LAN_NEARBY_NAME.into()])?;
-            params
-                .distinguished_name
-                .push(rcgen::DnType::CommonName, handle);
-            params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
-            params.extended_key_usages = vec![
-                ExtendedKeyUsagePurpose::ServerAuth,
-                ExtendedKeyUsagePurpose::ClientAuth,
-            ];
-            let certificate = params.signed_by(key.key_pair(), &issuer)?;
+            let (own, key, credential) = test_device(handle, &authority, &issuer)?;
             PrivateLobby::new(
                 "https://zibblu-test.invalid/".into(),
                 own,
                 key,
-                LanCredential {
-                    certificate: certificate.der().to_vec(),
-                    authority: authority.der().to_vec(),
-                    expires_at: i64::MAX,
-                },
+                credential,
                 HashMap::new(),
                 DismissedRooms::default(),
             )

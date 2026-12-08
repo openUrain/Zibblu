@@ -36,7 +36,7 @@ Small, durable decisions only. Add a dated entry when an actual choice changes; 
 
 服务端在暂存期限内可读 M1 内容，HTTPS 提供传输保护。E2EE 需要独立协议审查及设备密钥生命周期设计。WAL、备份和代理缓存的实际保存期限属于上线披露的一部分。[安全边界](SECURITY.md)
 
-[Issue #46](https://github.com/openUrain/Zibblu/issues/46) 在隔离的 Windows 和 Docker 环境实现 [v2 投递协议](ARCHITECTURE.md#m1-local-first-rfc)，采用新库和新本地资料结构。离线文字默认可投递 72 小时，文件、上传、设备和清理任务由各自的部署参数控制。候选生产期限、生产清理及任何旧数据重置须由 Owner 单独批准。
+[Issue #46](https://github.com/openUrain/Zibblu/issues/46) 在隔离的 Windows 和 Docker 环境实现 [v2 投递协议](ARCHITECTURE.md#m1-local-first-rfc)，采用新库和新本地资料结构。离线文字默认可投递 72 小时，文件、上传、设备和清理任务由各自的部署参数控制。[Issue #49](https://github.com/openUrain/Zibblu/issues/49) 随后批准 Win11 公网 v2 的保留和回收策略，适用范围见 [部署手册](ONLINE_DEPLOYMENT.md#载荷期限与后台回收)。后续生产配置变更和旧数据重置须由 Owner 单独批准。
 
 ## D-019 · Always UI 成为 UI 设计方法（历史，已由组织 Impeccable 决策取代）
 
@@ -59,7 +59,7 @@ Small, durable decisions only. Add a dated entry when an actual choice changes; 
 ## Open decisions
 
 1. Online-message encryption protocol and key lifecycle; do not claim E2EE until implemented.
-2. Private file transfer, mobile clients and automatic normal-chat history roaming are deferred.
+2. Private file transfer and automatic normal-chat history roaming are deferred. Linux and Android clients and cross-platform sessions landed in [PR #163](https://github.com/openUrain/Zibblu/pull/163). Current platform packages and acceptance status are tracked in [Releases](https://github.com/openUrain/Zibblu/releases).
 
 ## Change format
 

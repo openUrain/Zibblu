@@ -1,7 +1,7 @@
 # Product specification
 
 **Product:** Zibblu — *Chat freely. Share privately.*  
-**Release baseline (2026-11-20):** Windows has reached public GitHub Release **v0.1.6**. The repository also publishes an **unsigned iPhone test preview**; it is not App Store distribution, and physical-device acceptance must be reported separately. This document describes product behavior, not a guarantee that every platform feature has passed live-device testing. Confirm current downloadable assets from [releases](https://github.com/openUrain/Zibblu/releases) and [README](../README.md).
+See [README downloads](../README.md#get-zibblu) and [GitHub Releases](https://github.com/openUrain/Zibblu/releases) for Windows, Linux, Android and iOS packages. The Android debug APK and unsigned iOS IPA are test builds. Check the relevant release notes for device acceptance and distribution status.
 
 **Goal:** Give organizations a choice of server for everyday chats and file sharing. Give participants a separate, consent-based mode for private text on a reachable LAN.
 
@@ -31,7 +31,7 @@ The [current cross-platform design system](DESIGN_SYSTEM.md) preserves Zibblu-sp
 
 普通聊天以当前 Windows 设备的本地历史为准。已登录时断网可以查阅本机历史，普通文本和已暂存的附件会排队。重连后使用原发送键继续。新设备只接收有效的账号积压及之后的投递。离线文字默认可投递 72 小时，错过期限时显示过期占位。文件下载期限由部署配置决定，保存并验证的本机文件可继续打开和另存。普通附件可直接转发至最多九个会话，各目标从首次发送成功起获得独立下载期限。自然过期且本机保有完整校验原片时可重新上传转发；已撤回或无权限的源不可通过此方式转发。[D-018](DECISIONS.md#d-018--m1-local-first-与临时文件投递)
 
-On Windows, the standalone client defaults to **Zibblu Online** on a fresh profile. Sign in or create an account directly. **Advanced** allows a custom server, and the app remembers the selected server. The v0.1.4 client opens a separate profile from earlier versions and requires a v2 service. The client uses local SQLite. PostgreSQL runs with the server.
+On Windows, the standalone client defaults to **Zibblu Online** on a fresh profile. Sign in or create an account directly. **Advanced** allows a custom server, and the app remembers the selected server. Local-First clients require a v2 service and use a profile separate from pre-v2 clients. The client uses local SQLite. PostgreSQL runs with the server.
 
 On Windows, a normal app exit leaves the last successful sign-in available. On the next start, select the saved account card to ask its server to restore the session, or choose **Use another account** for password sign-in. The card uses the last locally saved avatar or an initial. A network failure allows a retry. An expired or revoked session returns to password sign-in. **Sign out** removes the saved sign-in from this device. Settings lists the account’s active devices and can retire another installation.
 
@@ -57,7 +57,7 @@ Initial functional scope:
 - On Windows, the conversation drawer opens below the chat header and overlays only the right side of the conversation. It opens the peer's profile in a direct chat or shows the synced members and invite QR code in a group. **Search chat** contains text search and the photos and videos gallery. **Shared files** lists attachments in the current conversation. The drawer stays open while viewing its secondary screens, retaining the selected conversation and draft. The sidebar Files view searches ordinary attachments across chats, with newest first as the default. File transfer progress and recovery actions appear beside the corresponding file. Open a saved file using its Windows default app. Manage unfinished media downloads in the conversation's gallery.
 - Standard online routing is **separate** from private mode; ordinary messages can involve the server.
 
-Avoid in v1: voice/video, social feeds, bots, automatic cloud-drive sync, complex admin dashboards, mobile before desktop stabilization.
+Voice and video calls, social feeds, automatic cloud-drive sync and complex administration are outside v1.
 
 ### Message formatting
 
@@ -98,7 +98,7 @@ Rules:
 
 **Zibblu Assistant on Windows:** open it from Chats or Contacts and write a question directly. In Contacts, edit the assistant’s private remark. Its display name follows the same alphabetical or pinyin grouping as other contacts. The assistant keeps one conversation per server and account, sharing the ordinary chat layout and composer. For models with adjustable thinking effort, the slider beside Send offers Instant, Medium and High, with Medium selected initially. Its model and effort are independent of in-chat mentions. After accepting the current AI terms version, actively submitting a question runs that single request directly without repeating confirmation cards. When the user explicitly attaches ordinary chats to a question, retrieval for that task is restricted to relevant messages and attachments from those chats. The local timeline retains previous replies for review.
 
-The reviewed selection flow authorizes prompt-only, chosen messages, a bounded recent range, or selected files as disclosed before sending. The installed Windows app retains acceptance of the current AI terms locally. A new version requires acceptance before contacting a provider.
+The reviewed selection flow authorizes prompt-only, chosen messages, a bounded recent range, or selected files as disclosed before sending. Review the current AI terms in AI settings or About Zibblu on all clients, or in Windows Setup. Each installation records its own acceptance. A new version requires acceptance before testing the provider connection or sending an AI request. On iOS, use the reviewed selection flow for each request.
 
 Rules:
 - No background access. Each request has a **fresh, one-time** authorization; it never inherits prior scopes.

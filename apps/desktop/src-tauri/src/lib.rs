@@ -1,5 +1,4 @@
 mod ai;
-#[cfg(full_client)]
 mod ai_terms;
 #[cfg(target_os = "android")]
 mod android;
@@ -294,9 +293,7 @@ pub fn run() {
             ai::ai_remove_file,
             ai::ai_prepare,
             ai::ai_send,
-            #[cfg(full_client)]
             ai_terms::ai_terms,
-            #[cfg(full_client)]
             ai_terms::ai_accept_terms,
             #[cfg(full_client)]
             ai::agent::ai_start_agent,

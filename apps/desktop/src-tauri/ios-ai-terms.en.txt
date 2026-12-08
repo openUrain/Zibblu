@@ -1,0 +1,9 @@
+Zibblu iOS AI Terms and Privacy Notice · Version 2
+
+To ask an AI assistant in an ordinary chat, review the question, configured provider and data selected for that request. You choose which ordinary messages and files to include. Your selection applies only to that request.
+
+Your question and the reviewed data may be sent to the third-party model endpoint you configure. Testing the connection sends your API key to that endpoint to discover models. The provider handles this data under its own terms and may charge for usage. Use an endpoint you trust.
+
+AI has read-only access. Private LAN chats stay outside AI, indexing and retrieval. AI cannot listen in the background, edit chat history or files, run commands, or send ordinary messages on your behalf.
+
+Zibblu records acceptance on this device. You can review these terms in AI settings or About Zibblu. Declining leaves ordinary and private chat available.

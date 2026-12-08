@@ -161,7 +161,6 @@ async fn maintain_lobby(app: &AppHandle, client: &Client) {
             } else {
                 DiscoveryStatus::DiscoveryFailed
             };
-            #[cfg(full_client)]
             if let Some(lobby) = &lobby {
                 let app = app.clone();
                 lobby.on_exclusive(move |conversation| crate::ai::suspend_conversation(&app, conversation));

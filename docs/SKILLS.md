@@ -1,5 +1,7 @@
 # Zibblu · Skills
 
-公共来源、许可证、版本及使用方法见 [中央 Skills 索引](https://github.com/openUrain/.github/blob/main/skills/README.md)；UI 方法统一采用 [Impeccable](https://github.com/openUrain/.github/blob/main/skills/impeccable/README.md) 与按需 Stitch。产品交互与安全契约见 [DESIGN_SYSTEM](DESIGN_SYSTEM.md)、[SECURITY](SECURITY.md)、[AGENTS](../AGENTS.md)。
+按 [中央 Skills 索引](https://github.com/openUrain/.github/blob/main/skills/README.md) 读取中央 main 的公共指令、必需 references、来源和许可证。常规编码使用 Ponytail；范围容易蔓延时使用 Stop That Shit；审查、架构、诊断和只读审计按任务选择。Improve 先按中央规则核对任务与审计范围，只有明确授权的只读审计才进入其流程。公共 Skill 不扩大任务、并发、写入或发布授权。诊断时按 [SECURITY](SECURITY.md) 脱敏，尤其保护 M2 私密正文。
 
-现有工程 Skill 副本和 [第三方许可证](licenses/) 暂保留至 GOV-05；纯指令按需直接读取中央最新版本，实际宿主调用、脚本、Guard/Hook 仅在已安装且获准时执行，不能以旧副本覆盖中央指令。Impeccable 使用实际安装的官方完整包；缺失时按中央入口回退并说明限制。不得擅自安装、升级、外发数据或启动并发 Agent。局部 UI 优化不扩展范围，独立审查只读；M1/M2/M3 安全、平台行为与现有 Token 不得被 Skill 覆盖。
+UI 先读 [产品交互约束](DESIGN_SYSTEM.md) 和 [Impeccable 中央入口](https://github.com/openUrain/.github/blob/main/skills/impeccable/README.md)。重大设计使用 [Zibblu 的 Stitch 入口](../.agents/skills/openurain-stitch-ui/SKILL.md)。工具或授权缺失时使用产品规范、离线方案与可读的官方 references。脚本、MCP、Guard/Hook 和宿主原生 Skill 仅在实际安装、可用且获准时调用；纯文本可直接读取。诊断脚本模板根据当前 shell 按需使用。
+
+[仓库历史第三方许可](licenses/)继续保留。公共副本的来源、版本及许可证由中央索引维护。
