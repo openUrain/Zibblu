@@ -126,8 +126,8 @@ jobs:
           node-version: "22"
           package-manager-cache: false
 
-      - name: Install dependencies
-        run: npm ci
-
-      - name: Build frontend
-        run: npm run build
+      - name: Frontend checks
+        uses: openUrain/.github/.github/actions/npm-frontend@af17478b2fbe17e3755388feb8486544aa1dd8db
+        with:
+          working-directory: apps/desktop
+          profile: build
