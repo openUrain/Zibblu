@@ -43,8 +43,13 @@ jobs:
       - name: Test video range parser
         run: cargo test --locked -p zibblu-online --lib media::tests
 
-      - name: Test local deletion sequence gaps
-        run: cargo test --locked -p zibblu-core --features client --lib local_deletion_
+      - name: Test core client and private chat
+        run: cargo test --locked -p zibblu-core --features client,private-chat --lib
+
+      - name: Test account recovery
+        env:
+          ZIBBLU_TEST_DATABASE_URL: postgres://zibblu:ci_test_password@localhost:5432/zibblu_test
+        run: cargo test --locked -p zibblu-online --lib recovery::tests
 
       - name: Test real messaging and file transfer
         env:
@@ -108,6 +113,12 @@ jobs:
       - name: Check desktop Rust
         run: cargo check --locked -p zibblu-desktop --features custom-protocol
 
+      - name: Test desktop Rust
+        run: cargo test --locked -p zibblu-desktop --features custom-protocol --lib
+
+      - name: Test Windows attachment overwrite protection
+        run: cargo test --locked -p zibblu-core --features client --lib client::transfer::tests::windows_replaces_only_the_confirmed_file_with_verified_bytes -- --exact
+
   frontend:
     name: React + TypeScript
     runs-on: ubuntu-latest
@@ -131,3 +142,6 @@ jobs:
         with:
           working-directory: apps/desktop
           profile: build
+
+      - name: Test frontend
+        run: npm test
