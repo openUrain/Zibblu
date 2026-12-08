@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import type { Message } from "./api";
+import type { AppLanguage } from "./locale";
 
 export type AiProvider = "open_ai" | "deep_seek" | "grok";
 export type Assistant = { provider: AiProvider; name: string; model: string; base_url?: string | null };
@@ -71,7 +72,7 @@ export type BuiltinSelection = { provider: AiProvider; model: string; effort: st
 export type BuiltinModel = { selection: BuiltinSelection; efforts: string[] };
 
 export const ai = {
-  terms: () => invoke<AiTerms>("ai_terms"),
+  terms: (language: AppLanguage) => invoke<AiTerms>("ai_terms", { language }),
   acceptTerms: (text: string) => invoke<void>("ai_accept_terms", { text }),
   openBuiltinSettings: () => invoke<void>("ai_open_builtin_settings"),
   builtinModel: (selection?: BuiltinSelection) => invoke<BuiltinModel | null>("ai_builtin_model", { selection }),

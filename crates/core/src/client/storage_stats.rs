@@ -929,6 +929,7 @@ mod tests {
         assert_eq!(sum_chat, stats.database_bytes);
 
         client.close().await;
+        client.db.close().await;
         drop(client);
         let reopened =
             Client::open(root.path(), Api::new("http://127.0.0.1:1")?, session(), true).await?;
@@ -963,8 +964,9 @@ mod tests {
                 .sum::<u64>(),
             stats_reopened.database_bytes
         );
-        // After a clean close (WAL already checkpointed), a second reopen yields identical database_bytes too.
+        // Pool drop alone can leave the SQLite worker closing while the profile reopens.
         reopened.close().await;
+        reopened.db.close().await;
         drop(reopened);
         let reopened_again =
             Client::open(root.path(), Api::new("http://127.0.0.1:1")?, session(), true).await?;

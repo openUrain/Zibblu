@@ -1,4 +1,4 @@
-use crate::commands::{Desktop, Result as CommandResult};
+use crate::commands::{AppLanguage, Desktop, Result as CommandResult};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
 use std::{fs, io::Write, path::Path};
@@ -71,10 +71,11 @@ where
 }
 
 #[tauri::command]
-pub(crate) fn ai_terms(state: State<'_, Desktop>) -> CommandResult<AiTerms> {
+pub(crate) fn ai_terms(state: State<'_, Desktop>, language: Option<AppLanguage>) -> CommandResult<AiTerms> {
     let (english, chinese) = terms();
+    let language = state.app_language().or(language).unwrap_or_default();
     Ok(AiTerms {
-        text: state.app_language().unwrap_or_default().text(english, chinese).trim_start_matches('\u{feff}'),
+        text: language.text(english, chinese).trim_start_matches('\u{feff}'),
         accepted: is_accepted(state.data_dir())?,
     })
 }
