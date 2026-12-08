@@ -241,21 +241,22 @@ pub(crate) async fn ai_test_connection(
     key: Option<String>,
 ) -> CommandResult<ModelDiscovery> {
     let key = key.map(Zeroizing::new);
-    #[cfg(full_client)]
-    crate::ai_terms::require_accepted(state.data_dir())?;
-    let client = state.client().await?;
-    let base = provider.base_url(base_url.as_deref())?;
-    let bytes = match &key {
-        Some(key) => validated_key(key)?.as_bytes().to_vec(),
-        None => {
-            let assistants = load_assistants(client.profile_dir())?;
-            let stored = stored_at(&assistants, provider, base_url.as_deref())?;
-            protect_key(provider, &stored.protected_key, false)?
-        }
-    };
-    let key = Zeroizing::new(bytes);
-    let key = std::str::from_utf8(&key).context("Replace the stored API key in Settings")?;
-    Ok(provider.discover_models(&base, key).await?)
+    crate::ai_terms::after_acceptance(state.data_dir(), async {
+        let client = state.client().await?;
+        let base = provider.base_url(base_url.as_deref())?;
+        let bytes = match &key {
+            Some(key) => validated_key(key)?.as_bytes().to_vec(),
+            None => {
+                let assistants = load_assistants(client.profile_dir())?;
+                let stored = stored_at(&assistants, provider, base_url.as_deref())?;
+                protect_key(provider, &stored.protected_key, false)?
+            }
+        };
+        let key = Zeroizing::new(bytes);
+        let key = std::str::from_utf8(&key).context("Replace the stored API key in Settings")?;
+        Ok(provider.discover_models(&base, key).await?)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -338,7 +339,6 @@ struct ActiveAiJob {
     cancel_tx: watch::Sender<bool>,
     #[cfg(full_client)]
     access: Option<agent::PendingAccess>,
-    #[cfg(full_client)]
     targets: std::collections::HashSet<Uuid>,
 }
 
@@ -382,7 +382,6 @@ pub(crate) struct AiJobView {
 }
 
 impl AiState {
-    #[cfg(full_client)]
     fn suspend_conversation(&mut self, conversation: Uuid) -> Vec<Uuid> {
         self.views.retain(|_, view| view.conversation != conversation);
         let mut origins = Vec::new();
@@ -462,7 +461,6 @@ impl AiState {
     }
 }
 
-#[cfg(full_client)]
 pub(crate) fn suspend_conversation(app: &AppHandle, conversation: Uuid) {
     let desktop = app.state::<Desktop>();
     let origins = desktop.ai.lock().expect("AI state").suspend_conversation(conversation);
@@ -476,7 +474,6 @@ pub(crate) fn suspend_conversation(app: &AppHandle, conversation: Uuid) {
     }
 }
 
-#[cfg(any(full_client, test))]
 fn ensure_ordinary(origin: Uuid, target: Uuid, is_private: impl Fn(Uuid) -> bool) -> Result<()> {
     if is_private(origin) || (target != origin && is_private(target)) {
         return Err(AiCancelledError.into());
@@ -486,7 +483,6 @@ fn ensure_ordinary(origin: Uuid, target: Uuid, is_private: impl Fn(Uuid) -> bool
 
 pub(crate) async fn ensure_available(state: &Desktop, client: &Arc<Client>, origin: Uuid, target: Uuid) -> Result<()> {
     ensure!(state.is_current(client).await, "The session has ended.");
-    #[cfg(full_client)]
     {
         let lobby = state.private.lock().await;
         ensure_ordinary(origin, target, |id| {
@@ -879,7 +875,6 @@ pub(crate) async fn ai_send(
 async fn start_ai_job(
     app: AppHandle, state: &Desktop, client: Arc<Client>, approved: Approval,
 ) -> CommandResult<SentPrompt> {
-    #[cfg(full_client)]
     crate::ai_terms::require_accepted(state.data_dir())?;
     #[cfg(full_client)]
     let ai_history = state.ai_history.lock().await;
@@ -947,6 +942,8 @@ async fn start_ai_job(
                 access: None,
                 #[cfg(full_client)]
                 targets,
+                #[cfg(not(full_client))]
+                targets: Default::default(),
             },
         );
     }
@@ -1265,13 +1262,15 @@ async fn execute_ai_job(
             update_job_status(app, job_id, conversation_id, "generating", status_text, None);
             let mut rx = cancel_rx.clone();
             async move {
-                #[cfg(full_client)]
-                crate::ai_terms::require_accepted(app.state::<Desktop>().data_dir())?;
-                run_with_cancel(
-                    &mut rx,
-                    cancelled,
-                    provider.answer_parts(base_ref, model, key, parts, Arc::clone(cancel_notify), None),
-                )
+                let desktop = app.state::<Desktop>();
+                crate::ai_terms::after_acceptance(desktop.data_dir(), async {
+                    run_with_cancel(
+                        &mut rx,
+                        cancelled,
+                        provider.answer_parts(base_ref, model, key, parts, Arc::clone(cancel_notify), None),
+                    )
+                    .await
+                })
                 .await
             }
         },
@@ -1593,7 +1592,6 @@ mod tests {
         let mut ai = AiState::default();
         let c1 = Uuid::new_v4();
         let c2 = Uuid::new_v4();
-        #[cfg(full_client)]
         let target = Uuid::new_v4();
         let j1 = Uuid::new_v4();
         let j2 = Uuid::new_v4();
@@ -1618,7 +1616,6 @@ mod tests {
                 cancel_tx: tx1,
                 #[cfg(full_client)]
                 access: None,
-                #[cfg(full_client)]
                 targets: [target].into_iter().collect(),
             },
         );
@@ -1639,17 +1636,11 @@ mod tests {
                 cancel_tx: tx2,
                 #[cfg(full_client)]
                 access: None,
-                #[cfg(full_client)]
                 targets: Default::default(),
             },
         );
 
-        #[cfg(full_client)]
         assert_eq!(ai.suspend_conversation(target), vec![c1]);
-        #[cfg(not(full_client))]
-        if let Some(job) = ai.jobs.remove(&j1) {
-            job.cancel();
-        }
         assert!(cancelled.load(Ordering::Acquire));
         assert!(!ai.jobs.contains_key(&j1));
         assert!(ai.jobs.contains_key(&j2));

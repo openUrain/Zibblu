@@ -4,7 +4,6 @@ import type { AiTerms } from "./ai-api";
 import { errorMessage } from "./api";
 import { Dialog } from "./common";
 import { actions, appLanguage, t } from "./locale";
-import { fullClient } from "./platform";
 
 export const aiTermsLabel = () => t("AI terms and privacy", "AI 服务条款与隐私说明");
 
@@ -12,7 +11,7 @@ export function useAiTerms() {
   const [reviewing, setReviewing] = useState(false);
   return {
     async requireAcceptance() {
-      if (!fullClient || (await ai.terms()).accepted) return true;
+      if ((await ai.terms()).accepted) return true;
       setReviewing(true);
       return false;
     },

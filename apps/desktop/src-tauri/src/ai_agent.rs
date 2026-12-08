@@ -311,17 +311,20 @@ pub(crate) fn ai_answer_access(
         let mut ai = state.ai.lock().expect("AI state");
         let job = ai.jobs.get_mut(&job_id).context("The task has ended.")?;
         ensure_normal_chat_window(&window, job.conversation_id)?;
-        let pending = job
-            .access
-            .take_if(|pending| pending.view.id == request_id)
-            .context("The authorization request has ended.")?;
-        if accept {
-            job.targets.insert(pending.conversation);
-        }
-        let _ = pending.answer.send(accept);
+        answer_access(job, request_id, accept)?;
         job.conversation_id
     };
     let _ = app.emit(AI_CHANGED_EVENT, conversation);
+    Ok(())
+}
+
+fn answer_access(job: &mut ActiveAiJob, request_id: Uuid, accept: bool) -> Result<()> {
+    let pending = job.access.take_if(|pending| pending.view.id == request_id)
+        .context("The authorization request has ended.")?;
+    if accept {
+        job.targets.insert(pending.conversation);
+    }
+    let _ = pending.answer.send(accept);
     Ok(())
 }
 
@@ -556,6 +559,10 @@ fn tools(builtin: bool, has_authorized_chats: bool) -> Vec<Value> {
     definitions
 }
 
+fn explicitly_named_chat(prompt: &str, name: &str) -> bool {
+    !name.is_empty() && prompt.to_lowercase().contains(&name.to_lowercase())
+}
+
 async fn request_access(
     app: &AppHandle,
     client: &Arc<Client>,
@@ -568,12 +575,7 @@ async fn request_access(
         return Ok(None);
     }
     let name = name.trim();
-    if name.is_empty()
-        || !approved
-            .prompt
-            .to_lowercase()
-            .contains(&name.to_lowercase())
-    {
+    if !explicitly_named_chat(&approved.prompt, name) {
         return Ok(None);
     }
     let directory = client.directory().await?;
@@ -1075,6 +1077,60 @@ pub(super) async fn execute(
 mod time_tests {
     use super::*;
     use chrono::FixedOffset;
+
+    #[test]
+    fn retrieved_text_cannot_authorize_a_chat_absent_from_the_user_prompt() {
+        let prompt = "Summarize Alice";
+        assert!(explicitly_named_chat(prompt, "alice"));
+        assert!(!explicitly_named_chat(prompt, "Payroll"));
+        assert!(!explicitly_named_chat(prompt, ""));
+    }
+
+    #[test]
+    fn chat_access_decisions_are_single_use_and_bound_to_the_task() -> Result<()> {
+        let target = Uuid::new_v4();
+        let origin = Uuid::new_v4();
+        let pending_job = || {
+            let id = Uuid::new_v4();
+            let request = Uuid::new_v4();
+            let (answer, receiver) = oneshot::channel();
+            let job = ActiveAiJob {
+                id,
+                prompt_id: id,
+                conversation_id: origin,
+                provider: AiProvider::OpenAi,
+                phase: "searching".into(),
+                status_text: String::new(),
+                progress: None,
+                error: None,
+                created_at: 0,
+                cancelled: Arc::new(AtomicBool::new(false)),
+                cancel_notify: Arc::new(Notify::new()),
+                cancel_tx: watch::channel(false).0,
+                access: Some(PendingAccess {
+                    view: AccessView { id: request, name: "Alice".into(), endpoint: String::new() },
+                    conversation: target,
+                    answer,
+                }),
+                targets: HashSet::new(),
+            };
+            (job, request, receiver)
+        };
+        let (mut first, first_request, mut approved) = pending_job();
+        let (mut second, second_request, mut denied) = pending_job();
+
+        assert!(answer_access(&mut second, first_request, true).is_err());
+        assert!(second.targets.is_empty());
+        answer_access(&mut first, first_request, true)?;
+        assert!(approved.try_recv()?);
+        assert!(first.targets.contains(&target));
+        assert!(answer_access(&mut first, first_request, true).is_err());
+
+        answer_access(&mut second, second_request, false)?;
+        assert!(!denied.try_recv()?);
+        assert!(second.targets.is_empty());
+        Ok(())
+    }
 
     #[test]
     fn builtin_tools_fix_scope_without_request_chat() {

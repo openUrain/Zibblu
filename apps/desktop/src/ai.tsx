@@ -14,7 +14,6 @@ import type {
 import { api, errorMessage } from "./api";
 import { decimalSize, splitFileName } from "./file-labels";
 import { actions, appLanguage, t } from "./locale";
-import { fullClient } from "./platform";
 import { RichMessage } from "./rich-message";
 import type { Attachment, Conversation, Message, User } from "./api";
 import { bytes, chatName, Choice, dateTimeLabel, Dialog, People, PersonAvatar, SegmentedControl, displayName } from "./common";
@@ -51,7 +50,7 @@ export function AssistantSettings({ assistants, failure, changed, onNotice }: {
   return <section className="settings-group ai-settings">
     <div className="ai-settings-head">
       <h2>{t("AI assistants", "AI 助理")}</h2>
-      {fullClient && <button type="button" className="text-button ai-terms-link" onClick={terms.review}>{aiTermsLabel()}</button>}
+      <button type="button" className="text-button ai-terms-link" onClick={terms.review}>{aiTermsLabel()}</button>
     </div>
     {failure && <p className="inline-error" role="alert">{failure}</p>}
     {(Object.keys(aiProviders) as AiProvider[]).map(provider => {

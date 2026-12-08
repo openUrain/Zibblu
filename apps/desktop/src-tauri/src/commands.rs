@@ -1466,7 +1466,6 @@ pub(crate) async fn private_respond(
         if !active.as_ref().is_some_and(|active| Arc::ptr_eq(active, &lobby)) {
             return Ok(());
         }
-        #[cfg(windows)]
         if let Some(conversation) = response.conversation {
             crate::ai::suspend_conversation(&app, conversation);
         }

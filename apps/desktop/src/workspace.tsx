@@ -1067,7 +1067,7 @@ function About({ close }: { close: () => void }) {
   if (terms) return <AiTermsDialog close={() => setTerms(false)} />;
   return <Dialog title={t("About Zibblu", "关于 Zibblu")} close={close}>
     <div className="about-app"><Brand /><div><strong>Zibblu {version}</strong><p className="muted">{t("Chat freely. Share privately.", "畅快聊天，私下分享。")}</p></div></div>
-    {fullClient && <div className="about-links"><button type="button" className="text-button" onClick={() => setTerms(true)}>{aiTermsLabel()}</button></div>}
+    <div className="about-links"><button type="button" className="text-button" onClick={() => setTerms(true)}>{aiTermsLabel()}</button></div>
   </Dialog>;
 }
 

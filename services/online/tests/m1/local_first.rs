@@ -51,6 +51,54 @@ async fn direct(alice: &Client, bob: &Client) -> Result<Uuid> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn upload_with_wrong_sha256_is_not_published_and_can_be_retried() -> Result<()> {
+    let app = zibblu_online::router(test_db().await?).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let server = format!("http://{}", listener.local_addr()?);
+    let task = tokio::spawn(async move { axum::serve(listener, app).await });
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let suffix = Uuid::new_v4().simple().to_string();
+    let alice = sign_in(first.path(), &server, &format!("hash_a_{}", &suffix[..10]), "fixture-password", true).await?;
+    let bob = sign_in(second.path(), &server, &format!("hash_b_{}", &suffix[..10]), "fixture-password", true).await?;
+    let chat = direct(&alice, &bob).await?;
+    let http = reqwest::Client::builder().no_proxy().build()?;
+    let original = b"verified bytes";
+    let file = Attachment {
+        id: Uuid::new_v4(),
+        name: "verified.txt".into(),
+        kind: AttachmentKind::File,
+        size: original.len() as u64,
+        sha256: format!("{:x}", Sha256::digest(original)),
+    };
+    let begin = || http.post(format!("{server}/v1/conversations/{chat}/uploads"))
+        .bearer_auth(alice.session_token()).json(&file);
+    let put = |bytes: &'static [u8]| http.put(format!("{server}/v1/files/{}/chunks/0", file.id))
+        .bearer_auth(alice.session_token()).body(bytes);
+    let complete = || http.post(format!("{server}/v1/files/{}/complete", file.id))
+        .bearer_auth(alice.session_token());
+
+    begin().send().await?.error_for_status()?;
+    put(b"modified bytes").send().await?.error_for_status()?;
+    assert_eq!(complete().send().await?.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    bob.sync().await?;
+    assert!(bob.messages(chat, None).await?.items.is_empty());
+    assert!(bob.attachment(file.id).await.is_err());
+
+    let progress: zibblu_core::UploadProgress = begin().send().await?.error_for_status()?.json().await?;
+    assert_eq!(progress.received, 0);
+    assert!(!progress.complete);
+    put(original).send().await?.error_for_status()?;
+    complete().send().await?.error_for_status()?;
+    bob.sync().await?;
+    let published = bob.attachment(file.id).await?.attachment.context("attachment not published")?;
+    assert_eq!(published.sha256, file.sha256);
+    assert_eq!(bob.read_attachment_chunk(file.id, 0, original.len()).await?, original);
+    task.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn outbox_and_inbox_progress_independently_and_confirm_the_same_nonce() -> Result<()> {
     let started = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());

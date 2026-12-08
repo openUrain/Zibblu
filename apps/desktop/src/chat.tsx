@@ -1053,6 +1053,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
       setMenu(false);
       setFailure("");
       try {
+        if (!await terms.requireAcceptance()) return;
         await ai.begin(view, id);
         setRequest({ id, assistant, prompt, text });
       } catch (error) { setFailure(errorMessage(error)); }

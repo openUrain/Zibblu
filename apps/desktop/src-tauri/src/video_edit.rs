@@ -835,9 +835,9 @@ mod tests {
             .join("ffmpeg");
         let ffmpeg_bin = resolve_media_binary("ffmpeg", Some(&staged_dir));
         let ffprobe_bin = resolve_media_binary("ffprobe", Some(&staged_dir));
-        if cfg!(windows) && (!staged_dir.join("ffmpeg.exe").is_file() || !staged_dir.join("ffprobe.exe").is_file()) {
-            // Skip only if CI has not staged Windows FFmpeg runtime before running unit tests.
-            return;
+        if cfg!(windows) {
+            assert_eq!(ffmpeg_bin, staged_dir.join("ffmpeg.exe"));
+            assert_eq!(ffprobe_bin, staged_dir.join("ffprobe.exe"));
         }
         assert!(ffmpeg_bin.is_absolute() && ffmpeg_bin.is_file());
         assert!(ffprobe_bin.is_absolute() && ffprobe_bin.is_file());

@@ -2,7 +2,7 @@
 
 **Approach:** three complete functional modules, in order. Implement only what is necessary for each outcome. No calendar promises, premature microservices or test matrices.
 
-> **文档定位（2026-11-20）**：M1/M2/M3 下方是功能交付范围与最小验收基线，**不是尚未实现事项的实时任务板**。Windows 已有公开 Release 和后续迭代；实际当前功能、已知限制与部署方式以 [PRODUCT](PRODUCT.md)、[SECURITY](SECURITY.md)、[ONLINE_DEPLOYMENT](ONLINE_DEPLOYMENT.md)、GitHub Issues/PRs 为准。UI 分模块整改见 [Issue #59](https://github.com/openUrain/Zibblu/issues/59)，设计/审查使用 [Impeccable](DESIGN_SYSTEM.md)。
+> **文档定位（2026-11-20）**：M1/M2/M3 下方是功能交付范围与最小验收基线，**不是尚未实现事项的实时任务板**。当前安装包见 [GitHub Releases](https://github.com/openUrain/Zibblu/releases)；实际当前功能、已知限制与部署方式以 [PRODUCT](PRODUCT.md)、[SECURITY](SECURITY.md)、[ONLINE_DEPLOYMENT](ONLINE_DEPLOYMENT.md)、GitHub Issues/PRs 为准。UI 分模块整改见 [Issue #59](https://github.com/openUrain/Zibblu/issues/59)，设计/审查使用 [Impeccable](DESIGN_SYSTEM.md)。
 
 ## M1 — Normal Chat & Files
 
@@ -40,7 +40,7 @@ Scope:
 
 Scope:
 - User-configured AI providers and custom mention names.
-- On Windows, accept the current AI terms in setup or the app. In ordinary chat, each submitted `@name` question permits retrieval from the current conversation. A named other conversation requires approval for that task.
+- Accept the current AI terms before model discovery or sending a request. Windows Setup also offers acceptance. In clients with autonomous retrieval, an ordinary-chat `@name` question authorizes the current chat, with separate approval for another named chat. The built-in assistant limits retrieval to the ordinary chats attached to that task. iOS uses the reviewed selection flow.
 - Explicit selections send only the disclosed snapshot. Autonomous replies include verified sources, with source access checked when opening or sharing them.
 - Show response in chat according to an explicit visibility choice.
 - No file/chat mutation, arbitrary file system access, background access or private-mode cloud context.
@@ -67,7 +67,7 @@ These are **potential capability boundaries, not a current pricing table, featur
 - M1 ordinary server-routed messages are not end-to-end encrypted; commercial materials must describe their actual privacy model. An enterprise's self-hosted server can access content during online delivery as documented in [SECURITY](SECURITY.md).
 - M2 private LAN text stays authenticated, consent-based and LAN-only with no cloud/AI fallback. Organization policy may enable or disable this mode, **never add a silent administrator backdoor to read private sessions**. Any enterprise retention or audit behavior must be transparent and must not silently change M2's security contract.
 - M3 AI access remains explicitly permission-bounded and read-only. Enterprise model connections or knowledge retrieval must follow the same authorization rules, not gain implicit cross-chat or file access.
-- Before monetization, review the existing public source licenses, third-party dependencies, ownership and commercial module boundary; do not retroactively assume public licensed code can be made proprietary. Account/data governance, support and applicable compliance require separate validation.
+- Before monetization, review public source and third-party licenses, ownership, the commercial module boundary, and account/data governance. The root [LICENSE](../LICENSE) and README badges say Apache-2.0; Rust workspace [Cargo.toml](../Cargo.toml) declares MIT. The Owner must resolve the discrepancy before the project changes either declaration.
 
 **Validation order, not dates:** (1) make the free core trustworthy and pleasant for daily use, including mobile basics and dependable file/message handling; (2) observe sustained use by real small teams, especially conversation-to-file and AI knowledge workflows; (3) test willingness to pay for hosting, organization control and support; (4) scope enterprise capabilities and billing only after demand and operating costs are understood. Do not open implementation Issues for billing, subscriptions, enterprise administration or a second client solely because this direction is recorded.
 
@@ -78,4 +78,4 @@ These are **potential capability boundaries, not a current pricing table, featur
 - At module completion, run the above minimal checks and report actual commands/results.
 - Review against the module acceptance criteria and security invariants. Fix substantive findings, then merge only per repository owner's instruction.
 
-**Platform status / future scope:** Windows is the delivered client baseline. An **unsigned iPhone/iOS preview build exists for testing**; this is not an App Store release or proof of real-device acceptance. iPad adaptations require platform-specific verification. Public mobile distribution and wider production support are separate follow-up work, not “mobile never started.” Calls/video, social feed, public bot marketplace, elaborate plugin systems, autonomous AI agents, private attachment exchange and speculative multi-cloud infrastructure are not committed v1 deliverables.
+**Platform status / future scope.** Public artifacts cover Windows, Linux, Android and iOS. Android debug APKs and unsigned iOS IPAs are previews; real-device acceptance and store distribution are tracked independently. Wider production support, calls, social feeds, a public bot marketplace, plugin systems, autonomous agents, private attachment exchange and multi-cloud infrastructure are outside the committed v1 deliverables.

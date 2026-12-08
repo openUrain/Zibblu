@@ -51,6 +51,17 @@ pub(crate) fn require_accepted(data: &Path) -> Result<()> {
     Ok(())
 }
 
+pub(crate) async fn after_acceptance<T, E>(
+    data: &Path,
+    request: impl std::future::Future<Output = std::result::Result<T, E>>,
+) -> std::result::Result<T, E>
+where
+    E: From<anyhow::Error>,
+{
+    require_accepted(data)?;
+    request.await
+}
+
 #[tauri::command]
 pub(crate) fn ai_terms(state: State<'_, Desktop>) -> CommandResult<AiTerms> {
     let (english, chinese) = terms();
@@ -80,6 +91,29 @@ mod tests {
     use super::*;
 
     const LEGACY_TERMS: &str = include_str!("../windows-ai-terms.txt");
+
+    #[tokio::test]
+    async fn provider_work_is_only_polled_after_current_acceptance() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let accepted = profile.path().join(ACCEPTED_FILE);
+        let calls = std::cell::Cell::new(0);
+        let request = || async {
+            calls.set(calls.get() + 1);
+            Ok::<_, anyhow::Error>(())
+        };
+
+        assert!(after_acceptance(profile.path(), request()).await.is_err());
+        fs::write(&accepted, LEGACY_TERMS.replace("Version 2", "Version 1"))?;
+        assert!(after_acceptance(profile.path(), request()).await.is_err());
+        assert_eq!(calls.get(), 0);
+
+        fs::write(&accepted, terms().0)?;
+        after_acceptance(profile.path(), request()).await?;
+        fs::remove_file(accepted)?;
+        assert!(after_acceptance(profile.path(), request()).await.is_err());
+        assert_eq!(calls.get(), 1);
+        Ok(())
+    }
 
     #[test]
     fn missing_and_old_terms_fail_closed() -> Result<()> {

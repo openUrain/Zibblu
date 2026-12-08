@@ -110,7 +110,7 @@ Record decisions in [DECISIONS.md](DECISIONS.md) when one is actually made.
 
 ## M1 Local-First RFC
 
-**状态 · [Issue #46](https://github.com/openUrain/Zibblu/issues/46)，Windows 实施。** 数据归属依据 [D-018](DECISIONS.md#d-018--m1-local-first-与临时文件投递)。本节描述 v2 和隔离验收路径。对外部署及自动回收由 Owner 单独批准。
+**状态 · [Issue #46](https://github.com/openUrain/Zibblu/issues/46)，Windows 实施。** 数据归属依据 [D-018](DECISIONS.md#d-018--m1-local-first-与临时文件投递)。本节描述 v2 和隔离验收路径。对外部署及回收参数的批准范围见 [部署手册](ONLINE_DEPLOYMENT.md#载荷期限与后台回收)。
 
 ### 数据归属与期限
 
@@ -118,7 +118,7 @@ Record decisions in [DECISIONS.md](DECISIONS.md) when one is actually made.
 | --- | --- |
 | 聊天历史、回显、未读、搜索、引用和已保存的附件 | 按服务、账号和安装实例隔离的 SQLite 与应用管理文件。正常会话离线期间可读本机历史及排队发送。重启后验证登录再打开资料。 |
 | 待投递文字和显式共享的 AI 文本 | 自发布起默认 72 小时。重试沿用原截止点。到期从在线路径返回无正文占位，开启回收后分批清除正文。SQLite 中原有正文继续可用。 |
-| 成品文件、未发布上传、设备活动 | 期限、设备上限和清理间隔使用部署参数。成品文件 7 天、未发布上传 24 小时、设备活跃 30 天、设备上限 5 仍是候选值。新建隔离库时可用短 TTL。文件内容 ACK 不缩短可下载期限。 |
+| 成品文件、未发布上传、设备活动 | 期限、设备上限和清理间隔使用部署参数。默认值与已批准的生产策略见 [部署手册](ONLINE_DEPLOYMENT.md#载荷期限与后台回收)。新建隔离库时可用短 TTL。文件内容 ACK 不缩短可下载期限。 |
 | 服务端无内容记录 | 账号、目录权限、发布键、顺序、受众、引用、撤回和设备任务结果。文本或文件过期后保留轻量消息头，待确认事件在该活跃设备 ACK 或退役前保持可扫描。 |
 
 应用的数据库和受管文件是长期副本。无其它本地副本时，设备损坏可能使已过期的历史无法恢复。
@@ -176,7 +176,7 @@ Record decisions in [DECISIONS.md](DECISIONS.md) when one is actually made.
 | SQLite `inbox`、`outbox`、`sync_checkpoint`、`recall_tombstones`、`local_read_positions`、`local_files`、`media_files`、`media_refs`、`public_cache_files`、`public_cache_refs` | 长期历史、待发送与确认、每设备未读、已核验会话媒体索引/引用及独立公共缓存索引 |
 
 - 可选清理任务在有界事务中回收过期文字、问候与上传分块，清理到期设备和已终结任务。读取始终先判定期限。事务失败整批回滚，下次轮询重试。
-- WAL、快照和备份有各自的保留期限；应用侧到期只说明在线访问已结束。加密和限权的恢复归档、7 天备份候选期限、介质与复制滞留核验属于上线前的运维决策。[安全边界](SECURITY.md)
+- WAL、快照和备份有各自的保留期限；应用侧到期只说明在线访问已结束。常规备份批准期限及适用范围见 [部署手册](ONLINE_DEPLOYMENT.md#载荷期限与后台回收)。恢复归档应加密并限权，介质与复制滞留另行核验。[安全边界](SECURITY.md)
 - `0007` 只允许在没有旧账号的 Zibblu 数据库应用。旧数据和旧客户端保留在旧环境。Windows 使用新资料结构；签入 v2 后历史不会自动导入。当前交付提供新资料目录初始化和通过授权重新登记，手动备份包导入、跨设备历史迁移及生产 PITR 切换演练仍待后续工作。[隔离初始化及回滚](ONLINE_DEPLOYMENT.md)
 - 普通消息及附件走 M1。M2 内容只走已认证的局域网连接。M3 提供商只接收本次任务授权的数据，显式共享回复另行按 M1 处理。
 
