@@ -54,7 +54,7 @@ jobs:
       - name: Reject temporary debug markers in production source
         shell: bash
         run: |
-          if git grep -n -F '[DEBUG-' -- apps/desktop/src apps/desktop/src-tauri/src crates/core/src services/online/src; then
+          if git grep -l -F '[DEBUG-' -- apps/desktop/src apps/desktop/src-tauri/src crates/core/src services/online/src; then
             exit 1
           else
             test "$?" -eq 1
