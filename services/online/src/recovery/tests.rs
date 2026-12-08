@@ -187,7 +187,7 @@ async fn account_recovery_through_http() -> Result<()> {
     let handle = format!("qa_a_{}", &tag[..20]);
     let other = format!("qa_b_{}", &tag[..20]);
     let address = format!("{tag}@example.test");
-    let ip = format!("2001:db8:{}:{}::1", &tag[..4], &tag[4..8]);
+    let ip = format!("2001:db8:{}:{}:0001::1", &tag[..4], &tag[4..8]);
     let unconfigured = TestServer::open(&db, None, ip.clone()).await?;
     assert_eq!(
         unconfigured
@@ -522,8 +522,9 @@ async fn account_recovery_through_http() -> Result<()> {
             .await?,
         Value::Null
     );
+    let ip_key = ip.parse::<IpAddr>()?.to_string();
     for _ in 0..25 {
-        let _ = allow(&db, "ip-send", &ip, HOUR, 25)
+        let _ = allow(&db, "ip-send", &ip_key, HOUR, 25)
             .await
             .map_err(|_| anyhow::anyhow!("rate setup failed"))?;
     }
