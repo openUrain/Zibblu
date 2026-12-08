@@ -8,10 +8,12 @@ const read = path => JSON.parse(readFileSync(new URL(path, root), "utf8"));
 test("the packaged WebView uses local content and the native IPC connection", () => {
   const { csp, devCsp, capabilities, assetProtocol, dangerouslyDisableAssetCspModification } =
     read("tauri.conf.json").app.security;
-  const directives = new Map(csp.split(";").map(part => {
+  const directives = new Map();
+  for (const part of csp.split(";")) {
     const [name, ...values] = part.trim().split(/\s+/);
-    return [name, values.sort()];
-  }));
+    assert.ok(!directives.has(name), `duplicate CSP directive: ${name}`);
+    directives.set(name, values.sort());
+  }
   assert.deepEqual(directives, new Map([
     ["default-src", ["'self'"]],
     ["connect-src", ["http://ipc.localhost", "ipc:"]],
