@@ -4,14 +4,22 @@ use serde::Serialize;
 use std::{fs, io::Write, path::Path};
 use tauri::State;
 
+#[cfg(any(not(target_os = "ios"), test))]
 const ENGLISH_TERMS: &str = include_str!("../windows-ai-terms.en.txt");
+#[cfg(any(not(target_os = "ios"), test))]
 const CHINESE_TERMS: &str = include_str!("../windows-ai-terms.zh-CN.txt");
+#[cfg(any(target_os = "ios", test))]
+const IOS_ENGLISH_TERMS: &str = include_str!("../ios-ai-terms.en.txt");
+#[cfg(any(target_os = "ios", test))]
+const IOS_CHINESE_TERMS: &str = include_str!("../ios-ai-terms.zh-CN.txt");
 const ACCEPTED_FILE: &str = "accepted-ai-terms.txt";
 
 fn terms() -> (&'static str, &'static str) {
     #[cfg(windows)]
     return (ENGLISH_TERMS, CHINESE_TERMS);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "ios")]
+    return (IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS);
+    #[cfg(not(any(windows, target_os = "ios")))]
     {
         static TERMS: std::sync::LazyLock<(String, String)> = std::sync::LazyLock::new(|| (
             ENGLISH_TERMS.replace("Windows ", "").replace("this user profile", "this device"),
@@ -113,6 +121,15 @@ mod tests {
         assert!(after_acceptance(profile.path(), request()).await.is_err());
         assert_eq!(calls.get(), 1);
         Ok(())
+    }
+
+    #[test]
+    fn ios_acceptance_requires_its_own_current_disclosure() {
+        assert!(matches_terms(IOS_ENGLISH_TERMS, IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS));
+        assert!(matches_terms(IOS_CHINESE_TERMS, IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS));
+        for other in [ENGLISH_TERMS, CHINESE_TERMS, LEGACY_TERMS] {
+            assert!(!matches_terms(other, IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS));
+        }
     }
 
     #[test]
