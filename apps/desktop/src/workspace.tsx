@@ -6,7 +6,7 @@ import {
   Monitor, Radar, RefreshCw, Search, Settings, UserRoundPlus, UsersRound, X,
   ChevronLeft, ChevronRight, UserRound,
 } from "lucide-react";
-import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ai, builtinAssistantId } from "./ai-api";
 import type { AiJob, AiPrompt, AiReply, Assistant } from "./ai-api";
@@ -362,7 +362,8 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
           if (fullClient) syncRetryDelay.current = Math.min(syncRetryDelay.current * 2 || 1700, 6800);
           setConnection("Reconnecting");
           if (typeof error === "object" && error !== null && "status" in error && error.status === 409) {
-            setSyncProblem("This device's sync position is no longer valid. Keep this profile and sign in from a new data directory.");
+            setSyncProblem(t("This device's sync position is no longer valid. Keep this profile and sign in from a new data directory.",
+              "此设备的同步位置已失效。请保留当前资料，使用新的数据目录登录。"));
           }
           void refreshLocal();
         }
@@ -644,7 +645,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     const selection = privateSelection.current;
     const code = await api.privateCode(id);
     if (selection !== privateSelection.current) return;
-    setShareCode({ kind: "private", name: "Private chat QR code",
+    setShareCode({ kind: "private", name: t("Private chat QR code", "私密聊天二维码"),
       value: JSON.stringify(code), expiresAt: code.expires_at });
   }
 
@@ -739,7 +740,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     Files: transfers.some(transfer => transfer.status !== "complete" && !mediaKind(transfer.attachment)) ? t("Unfinished transfers", "有未完成的传输") : undefined,
   };
 
-  const conversationOpen = nav === "Chats" && mobileChat && (!!active || privateOpen);
+  const conversationOpen = nav === "Chats" && mobileChat && (!!active || builtinActive || privateOpen);
   function backFromChat() {
     privateSelection.current += 1;
     if (privateOpen) setPrivateView(undefined);
@@ -795,13 +796,15 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
             {attention[name] && <span className="rail-dot" aria-hidden="true" />}
           </span><span>{tabLabel(name)}</span>
         </button>)}</div>
+      <button className="rail-settings icon-button" title={t("Settings", "设置")} aria-label={t("Settings", "设置")}
+        aria-current={nav === "Settings" ? "page" : undefined} onClick={() => navigate("Settings")}>
+        <Settings size={22} />
+      </button>
       <button className="rail-menu icon-button" ref={railMenu} title={t("Menu", "菜单")} aria-label={t("Menu", "菜单")} aria-haspopup="menu"
         aria-expanded={menuAnchor !== undefined && menuAnchor === railMenu.current}
         onClick={event => openMenu(event.currentTarget, [
-          { label: t("Settings", "设置"), icon: <Settings size={17} />, action: () => navigate("Settings") },
           { label: t("About Zibblu", "关于 Zibblu"), icon: <Info size={17} />, action: () => setAbout(true) },
-          { label: t("Feedback (unavailable)", "意见反馈（暂不可用）"), icon: <MessageSquare size={17} />, action: () => {}, disabled: true },
-          { label: t("Sign out", "退出登录"), icon: <LogOut size={17} />, divider: true, action: () => void signOut(), disabled: leaving },
+          { label: t("Sign out", "退出登录"), icon: <LogOut size={17} />, divider: true, danger: true, action: () => void signOut(), disabled: leaving },
         ])}><Menu size={23} /></button>
     </nav>
     {mobile && <nav className="phone-tabs" aria-label={t("Main navigation", "主导航")}>
@@ -854,10 +857,11 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
         + (desktopContacts ? " contacts-layout" : "")
         + (desktopContacts && (directoryContact || selectedAssistant) && selectedContact?.narrowDetail ? " contact-detail-open" : "")
         + (profile && !splitProfile && !chatProfile && !desktopContacts ? " profile-replaces-root" : "")}>
-      {nav === "Chats" && <div className={"chat-layout" + (mobileChat && (active || builtinActive || privateOpen) ? " mobile-chat-open" : "")
+      {nav === "Chats" && <div className={"chat-layout" + (conversationOpen ? " mobile-chat-open" : "")
         + (profile && chatProfile ? " chat-profile-open" : "")}>
         <ChatList chats={assistantChat ? [...directory.conversations, assistantChat] : directory.conversations} drafts={drafts} own={session.user} selected={privateOpen && !pairedPrivate ? undefined : selected}
           open={selectChat} newChat={() => setNewChat(true)} addContact={() => setNewContact(true)}
+          pickContact={directory.contacts.length ? () => navigate("Contacts") : undefined}
           rooms={privateRooms} activePrivate={privateId}
           openPrivate={selectPrivate} createQr={() => void createPrivateCode()}
           scan={() => setScanning(true)} openNearby={() => setNearby(true)}
@@ -905,7 +909,11 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
               dismissJob: id => void ai.dismissJob(id).catch(error => setFailure(errorMessage(error))),
               dismiss: id => void ai.dismissReply(id).catch(error => setFailure(errorMessage(error))),
             }} />
-          : <section className="chat-blank"><Blank icon={<MessageCircle size={28} />} title={t("Select a chat", "选择会话")} /></section>}
+          : <section className="chat-blank">
+            {directory.conversations.length || assistantChat || privateRooms.length
+              ? <Blank icon={<MessageCircle size={28} />} title={t("Select a chat", "选择会话")} />
+              : <Brand />}
+          </section>}
         {chatProfile && profilePage}
       </div>}
       {(desktop || nav === "Contacts") && <Contacts active={nav === "Contacts"} details={openDetails} directory={directory} own={session.user.id}
@@ -961,8 +969,11 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
         name={builtinAssistantName(assistantRemark)} remark={assistantRemark} save={setAssistantRemark}
         close={() => closeContactDetails(builtinAssistantId)} message={() => selectChat(builtinAssistantId)} />}
       {desktopContacts && desktop && !directoryContact && !selectedAssistant && <section className="chat-blank contact-detail-empty">
-        {(assistantAvailable || directory.contacts.length > 0 || directory.pending_contacts.length > 0)
-          && <p>{t("Select a contact", "选择联系人")}</p>}
+        {directory.contacts.length || assistantAvailable
+          ? <Blank icon={<UserRound size={28} />} title={t("Select a contact", "选择联系人")} />
+          : <Blank icon={<UserRound size={28} />} title={t("No contacts yet", "暂无联系人")}>
+            <button className="button primary" onClick={() => setNewContact(true)}>{t("Add friend", "添加朋友")}</button>
+          </Blank>}
       </section>}
       {(splitProfile || (desktopContacts && !desktop)) && !profile && <section className="chat-blank">
         <Blank icon={<UserRound size={28} />} title={nav === "Me" ? t("Personal information", "个人信息") : t("Select a contact", "选择联系人")} />
@@ -1360,7 +1371,7 @@ function NewChat({ contacts, create, close, findPeople }: {
     void start({ kind: "group", title, contact_ids: members });
   }
 
-  return <Dialog title={t("New conversation", "新建会话")} mobilePage closeDisabled={busy} close={close}>
+  return <Dialog className="new-conversation-dialog" title={t("New conversation", "新建会话")} mobilePage closeDisabled={busy} close={close}>
     {contacts.length === 0 ? <div className="dialog-empty">
       <p>{t("No contacts yet.", "暂无联系人。")}</p>
       <button className="button primary" onClick={findPeople}>{t("Find contacts", "查找联系人")}{" "}<ArrowRight size={16} /></button>
@@ -1395,6 +1406,12 @@ function NewChat({ contacts, create, close, findPeople }: {
   </Dialog>;
 }
 
+const narrowWindow = window.matchMedia("(max-width: 740px)");
+function subscribeWindowWidth(update: () => void) {
+  narrowWindow.addEventListener("change", update);
+  return () => narrowWindow.removeEventListener("change", update);
+}
+
 function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, setReadReceipts, closeAction, setCloseAction, language, setLanguage, storageSettings, assistantSettings, back, openAssistants, notify }: {
   session: Session;
   closeAction?: CloseAction; setCloseAction: (action: CloseAction) => Promise<void>;
@@ -1417,22 +1434,25 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
   ] as const;
   type Section = typeof sections[number]["id"];
   type Operation = "preferences" | "devices" | "retire";
-  const compact = () => mobile || (desktop && window.matchMedia("(max-width: 740px)").matches);
+  const split = useMobileSplit();
+  const narrow = useSyncExternalStore(subscribeWindowWidth, () => narrowWindow.matches);
+  const compact = mobile ? !split : narrow;
   const [section, setSection] = useState<Section>(openAssistants ? "assistants" : "account");
-  const [detailOpen, setDetailOpen] = useState(() => openAssistants || !compact());
+  const [nested, setNested] = useState(openAssistants);
+  const detailOpen = !compact || nested;
   const [pending, setPending] = useState<Operation>();
   const pendingRef = useRef<Operation>(undefined);
   const [failure, setFailure] = useState<{ operation: Operation; message: string; retry: () => void }>();
   const [deviceList, setDeviceList] = useState<Device[]>();
   const [retiring, setRetiring] = useState<Device>();
   const heading = useRef<HTMLHeadingElement>(null);
-  const nav = useRef<HTMLElement>(null);
+  const currentSection = useRef<HTMLButtonElement>(null);
   const focusAfterNavigation = useRef(false);
   useLayoutEffect(() => {
     if (!focusAfterNavigation.current) return;
     focusAfterNavigation.current = false;
     if (detailOpen) heading.current?.focus();
-    else nav.current?.querySelector<HTMLButtonElement>("[aria-current]")?.focus();
+    else currentSection.current?.focus();
   }, [detailOpen, section]);
 
   const run = useCallback(async (operation: Operation, change: () => Promise<void>, doneNotice?: string) => {
@@ -1461,9 +1481,9 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
 
   function goBack() {
     if (pending) return;
-    if (detailOpen) {
+    if (compact && detailOpen) {
       focusAfterNavigation.current = true;
-      setDetailOpen(false);
+      setNested(false);
     } else back?.();
   }
   useMobileBack(back ? goBack : undefined, 5);
@@ -1473,28 +1493,26 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
     <p className="inline-error" role="alert">{failure.message}</p>
     <button className="button subtle small" type="button" onClick={failure.retry}>{actions.retry}</button>
   </div>;
-  return <section className={"settings-page settings-screen" + (detailOpen ? " settings-detail-open" : "")}>
+  return <section className={"settings-page settings-screen" + (compact ? " settings-compact" : "")}>
     <header className="workspace-heading settings-heading">
-      {(desktop || back) && <button className="icon-button settings-back" aria-label={actions.back} onClick={goBack}
+      {(back || (compact && detailOpen)) && <button className="icon-button settings-back" aria-label={actions.back} onClick={goBack}
         aria-disabled={!!pending}><ChevronLeft size={24} /></button>}
-      <h1 ref={heading} tabIndex={-1}>
-        <span className="settings-root-title">{settingTitle}</span>
-        <span className="settings-section-title">{sectionLabel}</span>
-      </h1>
+      <h1 ref={heading} tabIndex={-1}>{compact && detailOpen ? sectionLabel : settingTitle}</h1>
     </header>
-    <nav className="settings-nav" ref={nav} aria-label={settingTitle}>
+    <nav className="settings-nav" hidden={compact && detailOpen} aria-label={settingTitle}>
       {sections.map(({ id, label, Icon }) => <button key={id} className="drawer-action" type="button"
-        aria-current={id === section ? "page" : undefined} aria-disabled={!!pending} onClick={() => {
+        ref={id === section ? currentSection : undefined}
+        aria-current={id === section && detailOpen ? "page" : undefined} aria-disabled={!!pending} onClick={() => {
           if (pending) return;
-          focusAfterNavigation.current = compact() && !detailOpen;
+          focusAfterNavigation.current = compact && !detailOpen;
           setRetiring(undefined);
           setSection(id);
-          setDetailOpen(true);
+          setNested(true);
         }}>
-        <Icon size={20} /><span>{label}</span><ChevronRight className="settings-chevron" size={16} />
+        <Icon size={20} /><span>{label}</span>{compact && <ChevronRight size={16} />}
       </button>)}
     </nav>
-    <div className="settings-detail" key={section}>
+    <div className="settings-detail" key={section} hidden={!detailOpen}>
       {section === "account" && <>
         <section className="settings-group">
           <h2>{t("Account", "账号")}</h2>
@@ -1543,7 +1561,7 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
       </>}
       {section === "general" && <>
         <section className="settings-group">
-          <h2>{t("General", "通用")}</h2>
+          {!compact && <h2>{sectionLabel}</h2>}
           <label className="settings-row settings-language">
             <span>{t("App language", "应用语言")}</span>
             <Selector value={language} aria-disabled={!!pending}
@@ -1561,7 +1579,7 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
         </section>
       </>}
       {section === "chat_privacy" && <section className="settings-group">
-          <h2>{sectionLabel}</h2>
+          {!compact && <h2>{sectionLabel}</h2>}
           <label className="choice setting-switch settings-row">
             <span>{t("Read receipts", "消息回执")}<small>{t("Both people must enable receipts to share delivery and read status in direct chats.", "双方都开启后，才会在单聊中共享送达和已读状态。")}</small></span>
             <input type="checkbox" role="switch" checked={readReceipts} aria-disabled={!!pending}

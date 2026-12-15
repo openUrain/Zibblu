@@ -105,12 +105,20 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
+  width: max-content;
   max-width: calc(100% - 24px);
   padding: 4px 8px;
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  box-shadow: var(--shadow);
+  border-radius: var(--surface-radius);
+  box-shadow: var(--popover-shadow);
+}
+@media (max-width: 900px) {
+  .image-annotator-toolbar { gap: 6px 12px; }
+  .annotator-divider { display: none; }
+}
+@media (max-height: 240px) {
+  .image-annotator-toolbar { max-height: calc(100% - 16px); overflow-y: auto; }
 }
 .image-annotator-toolbar .media-split-options {
   max-height: min(144px, calc(100dvh - 120px));

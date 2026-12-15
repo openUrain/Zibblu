@@ -44,7 +44,7 @@ function ThinkingEffort({ efforts, effort, busy, save }: {
 
   return <div className="builtin-effort">
     <button type="button" className="builtin-effort-button" popoverTarget={id} disabled={busy}
-      aria-label={label + " · " + labels[index]}>
+      aria-label={label + " · " + labels[index]} title={label + " · " + labels[index]}>
       <SlidersHorizontal size={16} aria-hidden />
       <span>{label}</span>
       <ChevronDown size={12} aria-hidden />
@@ -76,6 +76,7 @@ export function BuiltinAssistant({ own, assistants, chats, prompts, replies, job
   settings: () => void; refresh: () => Promise<void>; back: () => void;
 }) {
   const { remarks } = useContext(People);
+  const [openedAt] = useState(Date.now);
   const [model, setModel] = useState<BuiltinModel | null>(null);
   const selection = model?.selection;
   const provider = assistants.find(entry => entry.provider === selection?.provider);
@@ -368,7 +369,7 @@ export function BuiltinAssistant({ own, assistants, chats, prompts, replies, job
                   {type === "prompt" ? <AiPromptBubble builtin prompt={item} sender={own} menu={menu(item.prompt_text, () => remove(item.id, type))} />
                     : type === "job" ? <AiJobBubble job={item} onCancel={id => void ai.cancelJob(id).catch(failed)}
                         onDismiss={id => remove(id, "job")} menu={menu(undefined, () => remove(item.id, type))} />
-                    : <div className="message-row" tabIndex={0} aria-haspopup="menu"
+                    : <div className={time >= openedAt ? "message-row message-arrival" : "message-row"} tabIndex={0} aria-haspopup="menu"
                         {...menu(item.text, () => remove(item.id, type), () => setSharing(item))}>
                         <ProviderLogo provider={item.provider} />
                         <div className="message-body">
@@ -432,7 +433,7 @@ export function BuiltinAssistant({ own, assistants, chats, prompts, replies, job
                   <Plus size={18} aria-hidden="true" />
                 </button>
               </div>
-              <FloatingField multiline ref={textarea} label={t("Ask the assistant", "询问助手")}
+              <FloatingField multiline ref={textarea} label={t("Ask assistant", "询问助手")}
                 className="composer-text" rows={fullClient ? 1 : 2}
                 value={question}
                 onScroll={desktop ? event => syncScrollEdges(event.currentTarget) : undefined}

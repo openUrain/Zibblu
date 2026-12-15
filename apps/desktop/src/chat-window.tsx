@@ -373,7 +373,7 @@ export function ChatWindow() {
       >
         <div className="shell-main">
           <header className={"topbar" + (windows ? " windows-topbar" : "")}>
-            <WindowDrag className="app-name"><span className="standalone-window-title">{windowTitle}</span></WindowDrag>
+            <WindowDrag className="app-name">Zibblu</WindowDrag>
             {windows && <WindowControls />}
           </header>
           {failure && <div className="workspace-error" role="alert">

@@ -15,15 +15,15 @@ The selected server handles accounts, contacts, groups, devices and delivery. It
 
 The [current cross-platform design system](DESIGN_SYSTEM.md) preserves Zibblu-specific behavior and branding; **Impeccable** supplies the UI design and review workflow. [Issue #54](https://github.com/openUrain/Zibblu/issues/54) is historical evidence; [Issue #59](https://github.com/openUrain/Zibblu/issues/59) tracks subsequent Windows refinements.
 
-- Windows, iPhone and iPad each follow WeChat on that platform for navigation, chat, profile and settings. Zibblu uses its own imagery and Lavender accents.
-- Desktop has three panes for navigation, conversation list and content. **Chats · Contacts · Files** are direct entries. The signed-in user's avatar opens their profile. The bottom-left menu contains Settings, About, Feedback availability and Sign out. iPhone uses **Chats · Contacts · Files · Me**. iPad uses list and detail panes when the window fits and pushes detail onto the navigation stack in narrow windows.
+- Windows, iPhone and iPad each follow WeChat on that platform for navigation, chat, profile and settings. Zibblu pairs its original imagery with the openUrain blue and white palette.
+- Desktop has three panes for navigation, conversation list and content. **Chats · Contacts · Files** are direct entries. The signed-in user's avatar opens their profile. The gear opens Settings directly. The bottom-left menu contains About and Sign out. iPhone uses **Chats · Contacts · Files · Me**. iPad uses list and detail panes when the window fits and pushes detail onto the navigation stack in narrow windows.
 - Desktop shows a selected contact beside the searchable contact list. Use **Add contact** to look up an account on the server. Opening a chat from the list focuses the composer. Enter sends and Shift+Enter inserts a new line. On Windows, the composer starts at one line, grows up to six lines, and scrolls internally for longer drafts.
 - **Settings → General → App language** chooses Simplified Chinese or English for the client, including notices and AI terms. The preference stays on this installation. Windows Setup displays the AI terms in the selected installer language. Both translations of the same version share one acceptance record.
 - Chat shows the live group roster count in the group heading. Actions open by right-click on desktop and long press on touch. Only the active input area and related scroll region adjust to the keyboard.
 - Files lists ordinary attachments that require a download. Chat previews and conversation media history contain pictures and videos. Transfer progress, save and retry stay with the chat attachment. System pickers and export sheets handle file access.
 - On Windows, the signed-in user's avatar opens a compact profile card beside the navigation rail. The card keeps the current conversation or contact visible behind it. Editors and the personal QR code return to the layer that opened them. iPhone and iPad use their profile navigation. Select and crop a photo before confirming. Display names are editable while the sign-in handle stays stable. Profile, image and contact data render from the signed-in account's cache first and update in the background.
-- Normal app/chat uses a lightly lavender-tinted **light theme**. M2 private chat **keeps its existing separate dark theme**, same core controls and explicit LAN-only indicators. Windows AI is available from an ordinary chat by `@name` or through the built-in assistant. Both flows disclose their request scope.
-- Preserve the existing semantic tokens, platform-native fonts, Zibblu original icons, Lavender identity, small-radius and approved floating-label inputs. Use Impeccable and its task-specific playbooks as specified by [DESIGN_SYSTEM](DESIGN_SYSTEM.md); follow required references, existing-token-first sizing and evidence-based visual discipline rather than copying an obsolete universal visual recipe.
+- Ordinary chats use a light blue-gray canvas. Outgoing messages are blue with near-white Markdown panels. Incoming messages are white with light gray panels. M2 private chat keeps a separate dark theme and explicit LAN-only indicators. Windows AI is available from an ordinary chat by `@name` or through the built-in assistant. Both flows disclose their request scope.
+- Preserve the existing semantic tokens, platform-native fonts, Zibblu’s original icons, small corner radii and approved floating-label inputs. Use Impeccable and its task-specific playbooks as specified by [DESIGN_SYSTEM](DESIGN_SYSTEM.md); follow required references, existing-token-first sizing and evidence-based visual discipline rather than copying an obsolete universal visual recipe.
 - The first visible message has a local time label. A new label appears when consecutive messages cross a local date boundary or are more than 10 minutes apart. Chat timelines, the chat list and Files use the app language for yesterday, the day before yesterday, weekdays in the current Monday-start week and calendar dates. Today uses `HH:mm`.
 
 
@@ -116,8 +116,8 @@ Rules:
 Name: **Zibblu**. Tagline: **Chat freely. Share privately.**  
 Personality: **Warm, precise and familiar in everyday use.**
 
-- **Main hue:** Lavender. Reuse currently implemented brand tokens; do not revive old prototype HEX values or invent a new palette without Owner approval and accessible contrast checks. See [DESIGN_SYSTEM](DESIGN_SYSTEM.md).
-- **Normal mode:** light surfaces with very subtle lavender tint, flat presentation and restrained accents.
+- **Main hue** is openUrain blue (`#1749C4`). Shared color tokens and contrast requirements are defined in [DESIGN_SYSTEM](DESIGN_SYSTEM.md).
+- **Normal mode** uses white surfaces, pale blue-gray backgrounds and dark navy text.
 - **Private LAN mode:** preserve independent dark theme; use explicit text/icon security states instead of relying on color as a privacy claim.
 - **Interface reference:** Windows WeChat, iPhone WeChat and iPad WeChat for their respective platforms. Keep file and media organization and transfer progress as described above.
 

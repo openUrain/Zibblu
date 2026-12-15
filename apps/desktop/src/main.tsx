@@ -1,5 +1,5 @@
 import { FloatingField } from "./floating-field";
-import { ArrowRight, Eye, EyeOff, Globe2, QrCode } from "lucide-react";
+import { ArrowRight, ChevronDown, Eye, EyeOff, Globe2, QrCode } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
@@ -161,17 +161,13 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
   }
 
   return <main className="signin">
-    <section className="signin-brand">
-      <div className="wordmark"><Brand /><span>Zibblu</span></div>
-      <div className="signin-message">
-        <h1>{t("Keep the conversation going.", "让聊天继续。")}</h1>
-        <p>{t("Messages, group chats, and files in one place.", "随时聊天、建群和分享文件。")}</p>
-      </div>
-      <div className="signin-connection"><Globe2 size={17} />{t("Normal online chat", "普通在线聊天")}</div>
-    </section>
     <section className="signin-form">
+      <header className="signin-heading">
+        <Brand />
+        <h1>{account ? t("Continue to Zibblu", "继续使用 Zibblu")
+          : register ? t("Create a Zibblu account", "创建 Zibblu 账号") : t("Sign in to Zibblu", "登录 Zibblu")}</h1>
+      </header>
       {account ? <div className="signin-saved">
-        <h2>{t("Continue to Zibblu", "继续使用 Zibblu")}</h2>
         <button className="button signin-account" type="button" ref={savedButton} disabled={busy}
           aria-label={t(`Continue as ${account.user.handle}`, `以 ${account.user.handle} 的身份继续`)} aria-describedby="saved-account-server"
           onClick={() => void restore()}>
@@ -190,7 +186,6 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
           resetPassword();
         }}>{t("Use another account", "使用其他账号")}</button>
       </div> : <div>
-        <h2>{register ? t("Create an account", "创建账号") : t("Sign in to Zibblu", "登录 Zibblu")}</h2>
         <form onSubmit={submit}>
           <div className="signin-server">
             <Globe2 size={18} aria-hidden="true" />
@@ -199,7 +194,9 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
               <span className="muted">{official ? t("Official server", "官方服务器") : server.trim() || t("Enter a server address", "输入服务器地址")}</span>
             </div>
             <button className="text-button" type="button" disabled={busy} aria-expanded={advanced}
-              aria-controls="signin-advanced" onClick={() => setAdvanced(!advanced)}>{t("Advanced", "高级")}</button>
+              aria-controls="signin-advanced" onClick={() => setAdvanced(!advanced)}>
+              {t("Advanced", "高级")} <ChevronDown size={16} aria-hidden />
+            </button>
           </div>
           <div id="signin-advanced" hidden={!advanced}>
             {advanced && <>
@@ -231,7 +228,7 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
           {showMismatch && <p id="password-mismatch" className="inline-error" role="alert">{t("Passwords don’t match.", "两次输入的密码不一致。")}</p>}
           {failure && <div className="inline-error" role="alert">{failure}</div>}
           <button className="button primary signin-submit" disabled={busy} type="submit">
-            {busy ? t("Connecting…", "正在连接…") : register ? t("Create account", "创建账号") : t("Sign in", "登录")} <ArrowRight size={17} />
+            {busy ? t("Connecting…", "正在连接…") : register ? t("Create account", "创建账号") : t("Sign in", "登录")}
           </button>
         </form>
         <div className="signin-footer-links">

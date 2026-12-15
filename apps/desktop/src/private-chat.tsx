@@ -120,7 +120,10 @@ function InvitePrompt({ room, compact = false }: { room: PrivateSummary; compact
 
   return <div className={"private-invite" + (compact ? " compact" : "")}>
     <Avatar name={displayName(room.host, names)} large />
-    <h2>{displayName(room.host, names)}</h2>
+    <div className="invite-heading">
+      <h2>{displayName(room.host, names)}</h2>
+      <p>{t("Private chat invitation · LAN only", "私密聊天邀请 · 仅局域网")}</p>
+    </div>
     {room.invited.length > 1 && <ul className="invitees" aria-label={t("Invited accounts", "受邀账号")} tabIndex={compact ? 0 : undefined}>
       {room.invited.map(person => <li key={person.id}>{displayName(person, names)}</li>)}
     </ul>}
@@ -382,7 +385,7 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
           title={t("Switch to normal chat", "切换到普通聊天")} onClick={switchMode}><Ghost size={22} /></button>
         : <Ghost className="private-ghost" size={22} aria-hidden="true" />}
       <div className="chat-heading">
-        <h2>{room ? privateTitle(room, own.id, remarks) : t("Private chat", "私密聊天")}</h2>
+        <h2><span className="chat-title">{room ? privateTitle(room, own.id, remarks) : t("Private chat", "私密聊天")}</span></h2>
         <span role="status">{connected ? t("Verified private connection", "已验证私密连接") : room ? privatePhaseLabel(room.phase) : ""}
           {" · "}{t("LAN only", "仅局域网")}{room?.open ? t(" · QR access", " · 扫码加入") : ""}</span>
       </div>
@@ -439,7 +442,7 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
           {oversized ? t("Private messages can be up to 2 KiB.", "私密消息最多 2 KiB。") : failure}
         </p>}
         <div className="composer-box">
-          <FloatingField multiline id={inputId} label={t("Private message", "私密消息")} rows={2} autoComplete="off"
+          <FloatingField multiline id={inputId} label={t("Private message", "私密消息")} rows={1} autoComplete="off"
             spellCheck={false} value={draft} onChange={event => { const value = event.target.value; setDraft(() => value); }}
             onKeyDown={event => {
               if (!mobile && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -464,5 +467,5 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
 export function privateTitle(room: PrivateSummary, own: string, remarks: Directory["remarks"]) {
   if (room.open) return "Private QR chat";
   const others = [room.host, ...room.invited].filter(person => person.id !== own);
-  return others.length ? others.map(person => displayName(person, remarks)).join(", ") : "Private chat";
+  return others.length ? others.map(person => displayName(person, remarks)).join(", ") : t("Private chat", "私密聊天");
 }

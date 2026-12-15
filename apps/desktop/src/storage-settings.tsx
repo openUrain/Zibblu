@@ -194,7 +194,7 @@ export function StorageSettings({
   return (
     <div className="storage-settings">
       <section className="settings-group" aria-labelledby="storage-overview-title">
-        <h2 id="storage-overview-title">{t("Storage", "存储空间")}</h2>
+        <h2 id="storage-overview-title">{t("Storage overview", "空间概览")}</h2>
         {stats?.volumes?.map(volume => <DiskUsage key={volume.name} volume={volume} />)}
         <div className={"settings-row storage-summary-row" + (stats?.volumes ? " storage-volume-actions" : "")}>
           {!stats?.volumes && <div className="storage-summary-main">

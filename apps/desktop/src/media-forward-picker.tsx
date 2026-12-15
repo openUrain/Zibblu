@@ -1,9 +1,10 @@
-import { CheckCircle2, Circle, LoaderCircle, Search } from "lucide-react";
+import { LoaderCircle, Search, Square, SquareCheck } from "lucide-react";
 import { pinyin } from "pinyin-pro";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage } from "./api";
 import type { Conversation, ForwardTarget, User, ViewerForwardItem, ViewerForwardTargets } from "./api";
 import { Avatar, Dialog, chatName, displayName } from "./common";
+import { FloatingField } from "./floating-field";
 import { t } from "./locale";
 import "./media-forward-picker.css";
 
@@ -137,7 +138,7 @@ export function MediaForwardPicker({
         ? t("Current chat", "当前会话")
         : isGroup
           ? t(`${chat.members.length} members`, `${chat.members.length} 人群聊`)
-          : peer?.handle;
+          : peer && peer.handle !== title ? `@${peer.handle}` : undefined;
       list.push({
         key: `conv:${chat.id}`,
         kind: "conversation",
@@ -312,8 +313,8 @@ export function MediaForwardPicker({
             {item.subtitle && <span className="media-forward-row-sub">{item.subtitle}</span>}
           </span>
           {selected
-            ? <CheckCircle2 className="media-forward-check" size={18} aria-hidden />
-            : <Circle className="media-forward-check" size={18} aria-hidden />}
+            ? <SquareCheck className="media-forward-check" size={18} aria-hidden />
+            : <Square className="media-forward-check" size={18} aria-hidden />}
         </button>;
       })}
     </>;
@@ -321,7 +322,7 @@ export function MediaForwardPicker({
 
   return (
     <Dialog
-      title={partialResult ? t("Forward summary", "转发结果") : t("Forward to…", "转发给…")}
+      title={partialResult ? t("Forward summary", "转发结果") : t("Forward to", "选择转发对象")}
       close={busy ? () => {} : partialResult ? onDoneAfterPartial : onClose}
       closeDisabled={busy}
       className="media-forward-dialog"
@@ -369,18 +370,17 @@ export function MediaForwardPicker({
       ) : (
         <div className="media-forward-body">
           <div className="media-forward-top">
-            <Search size={16} aria-hidden />
-            <input
+            <FloatingField
               type="search"
-              className="media-forward-search"
+              fieldClass="search media-forward-search"
+              prefixIcon={<Search size={16} />}
               value={query}
               onChange={event => setQuery(event.currentTarget.value)}
-              placeholder={t("Search chats, contacts, pinyin…", "搜索会话、联系人或拼音…")}
-              aria-label={t("Search targets", "搜索转发对象")}
+              label={t("Search chats, contacts or pinyin", "搜索会话、联系人或拼音")}
               autoFocus
             />
-            <span className="media-forward-counter" data-full={atLimit}>
-              {t(`Selected ${selectedKeys.length} / 9`, `已选 ${selectedKeys.length} / 9`)}
+            <span className="media-forward-counter" role="status">
+              {t(`Selected ${selectedKeys.length} / ${MAX_FORWARD_TARGETS}`, `已选 ${selectedKeys.length} / ${MAX_FORWARD_TARGETS}`)}
             </span>
           </div>
           {loadError ? (
@@ -415,7 +415,7 @@ export function MediaForwardPicker({
                 onClick={() => void submitSelected()}
               >
                 {busy && <LoaderCircle className="preview-spinner" size={15} aria-hidden />}
-                {t(`Confirm (${selectedKeys.length})`, `确认转发 (${selectedKeys.length})`)}
+                {t("Forward", "确认转发")}
               </button>
             </div>
           </div>

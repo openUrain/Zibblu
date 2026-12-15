@@ -49,7 +49,7 @@ export function AssistantSettings({ assistants, failure, changed, onNotice }: {
   const terms = useAiTerms();
   return <section className="settings-group ai-settings">
     <div className="ai-settings-head">
-      <h2>{t("AI assistants", "AI 助理")}</h2>
+      <h2>{t("Providers", "提供商")}</h2>
       <button type="button" className="text-button ai-terms-link" onClick={terms.review}>{aiTermsLabel()}</button>
     </div>
     {failure && <p className="inline-error" role="alert">{failure}</p>}
@@ -105,8 +105,9 @@ function AssistantEditor({ provider, assistant, saved, requireTerms }: {
       const result = await ai.testConnection(provider, baseUrl, key.current?.value.trim() || undefined);
       setModels(result.models);
       setConnection(result.authenticated
-        ? result.models.length ? "Connection verified. Choose a detected model or enter its ID." : "Connection verified. Enter the model ID manually."
-        : "The server responded, but its model list is unavailable. Enter the model ID manually.");
+        ? result.models.length ? t("Connection verified. Choose a detected model or enter its ID.", "已连接。请选择模型或输入模型 ID。")
+          : t("Connection verified. Enter the model ID manually.", "已连接。请输入模型 ID。")
+        : t("The server responded, but its model list is unavailable. Enter the model ID manually.", "服务器已响应，无法获取模型列表。请输入模型 ID。"));
     } catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(undefined); }
   }
@@ -156,7 +157,7 @@ function AssistantEditor({ provider, assistant, saved, requireTerms }: {
       <button className="button subtle" type="button" disabled={!!busy} onClick={() => void test()}>
         {busy === "test" ? t("Testing…", "测试中…") : t("Test connection", "测试连接")}
       </button>
-      {assistant && <button className="button subtle" type="button" disabled={!!busy} onClick={() => void remove()}>{t("Remove", "移除")}</button>}
+      {assistant && <button className="button subtle danger" type="button" disabled={!!busy} onClick={() => void remove()}>{t("Remove", "移除")}</button>}
       <button className="button primary" type="submit" disabled={!!busy}>{busy === "save" ? actions.saving : actions.save}</button>
     </div>
   </form>;
@@ -324,7 +325,7 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
         {files.length > 0 ? <ul className="ai-file-chips">
           {files.map(file => <li key={file.id}><FileText size={15} /><FileLabel name={file.name} />
             <small>{bytes(file.bytes)}</small>
-            <button className="icon-button" type="button" disabled={disabled} aria-label={"Remove " + file.name}
+            <button className="icon-button" type="button" disabled={disabled} aria-label={t("Remove", "移除") + " " + file.name}
               onClick={() => void remove(file)}><X size={14} /></button>
           </li>)}
         </ul> : null}

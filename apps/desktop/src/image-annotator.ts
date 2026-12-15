@@ -1040,11 +1040,12 @@ export function renderSelectionChrome(
   const scale = safeScale(viewScale);
   const strokePx = 1.5 / scale;
   const handleRadius = 5 / scale;
+  const selectionColor = "#1749C4";
   const bounds = getItemBounds(item, naturalWidth, naturalHeight, ctx);
 
   ctx.save();
   if (item.kind !== "line" && item.kind !== "arrow") {
-    ctx.strokeStyle = "#634FB4";
+    ctx.strokeStyle = selectionColor;
     ctx.lineWidth = strokePx;
     ctx.setLineDash([5 / scale, 4 / scale]);
     ctx.save();
@@ -1066,7 +1067,7 @@ export function renderSelectionChrome(
     ctx.fillStyle = "#FFFFFF";
     ctx.fill();
     ctx.lineWidth = 2 / scale;
-    ctx.strokeStyle = "#634FB4";
+    ctx.strokeStyle = selectionColor;
     ctx.stroke();
   }
   ctx.restore();
