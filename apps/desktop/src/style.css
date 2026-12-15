@@ -839,7 +839,7 @@ svg { vertical-align: middle; }
 .file-icon[data-tone="word"] { background: var(--blue-bg); color: var(--blue); }
 .file-icon[data-tone="slides"] { background: var(--amber-bg); color: var(--amber); }
 .file-icon[data-tone="pdf"] { background: var(--danger-bg); color: var(--danger); }
-.file-info { display: grid; flex: 1; min-width: 0; gap: 4px; }
+.file-info { display: grid; grid-template-columns: minmax(0, 1fr); flex: 1; min-width: 0; gap: 4px; }
 .file-info small { font-size: 12px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .file-name {
   display: flex; width: fit-content; max-width: 100%; min-width: 0; padding: 0; border: 0;
