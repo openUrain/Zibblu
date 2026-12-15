@@ -3,7 +3,7 @@ import { pinyin } from "pinyin-pro";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage } from "./api";
 import type { Conversation, ForwardTarget, User, ViewerForwardItem, ViewerForwardTargets } from "./api";
-import { Avatar, Dialog, chatName, displayName } from "./common";
+import { Avatar, Dialog, GroupAvatar, People, chatName, displayName } from "./common";
 import { FloatingField } from "./floating-field";
 import { t } from "./locale";
 import "./media-forward-picker.css";
@@ -19,7 +19,7 @@ type PickerCandidate = {
   title: string;
   subtitle?: string;
   searchTokens: string;
-  avatarName: string;
+  group?: Conversation;
   avatarUser?: User;
   avatarVersion?: string | null;
 };
@@ -147,7 +147,7 @@ export function MediaForwardPicker({
         title,
         subtitle,
         searchTokens: buildSearchTokens(title, peer?.handle, peer ? directory.remarks[peer.id] : undefined),
-        avatarName: title,
+        group: isGroup ? chat : undefined,
         avatarUser: peer,
         avatarVersion: peer ? directory.avatars[peer.id] : undefined,
       });
@@ -164,7 +164,6 @@ export function MediaForwardPicker({
         title,
         subtitle: directory.remarks[contact.id] ? `@${contact.handle}` : undefined,
         searchTokens: buildSearchTokens(title, contact.handle, directory.remarks[contact.id]),
-        avatarName: title,
         avatarUser: contact,
         avatarVersion: directory.avatars[contact.id],
       });
@@ -300,10 +299,10 @@ export function MediaForwardPicker({
           disabled={disabled}
           onClick={() => toggleKey(item.key)}
         >
-          <Avatar
-            name={item.avatarName}
+          {item.group ? <GroupAvatar chat={item.group} /> : <Avatar
+            name={item.title}
             src={item.avatarUser && item.avatarVersion ? api.profileImageUrl(item.avatarUser.id, item.avatarVersion) : undefined}
-          />
+          />}
           <span className="media-forward-row-info">
             <span className="media-forward-row-title">{item.title}</span>
             {item.subtitle && <span className="media-forward-row-sub">{item.subtitle}</span>}
@@ -392,7 +391,9 @@ export function MediaForwardPicker({
               ) : (
                 <>
                   {renderSection(t("Recent chats", "最近会话"), recentItems)}
-                  {renderSection(t("Groups", "群聊"), groupItems)}
+                  {data && <People.Provider value={data.directory}>
+                    {renderSection(t("Groups", "群聊"), groupItems)}
+                  </People.Provider>}
                   {renderSection(t("Contacts", "联系人"), contactItems)}
                 </>
               )}

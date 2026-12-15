@@ -25,6 +25,15 @@ export function PersonAvatar({ user, large, version }: { user: User; large?: boo
     cached={cached} src={!cached && image ? api.profileImageUrl(user.id, image) : undefined} />;
 }
 
+export function GroupAvatar({ chat, large }: { chat: Conversation; large?: boolean }) {
+  const members = chat.members.slice(0, 4);
+  if (!members.length) return <Avatar name={chat.title ?? ""} large={large} />;
+  if (members.length === 1) return <PersonAvatar user={members[0]} large={large} />;
+  return <span aria-hidden="true" className={"avatar group-avatar" + (large ? " avatar-large" : "")}>
+    {members.map(user => <PersonAvatar key={user.id} user={user} />)}
+  </span>;
+}
+
 export function Brand() {
   return <svg className="brand" viewBox="0 0 64 64" width={42} height={42} role="img" aria-label="Zibblu">
     <rect width="64" height="64" rx="14" fill="currentColor" />

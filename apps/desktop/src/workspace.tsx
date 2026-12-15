@@ -18,7 +18,7 @@ import { RecoveryEmailSettings } from "./account-recovery";
 import { api, errorMessage, isExpired } from "./api";
 import type { AddDraftsResult, CloseAction, Conversation, ConversationRequest, Device, Directory, Draft, DropOffer, Profile, Session, SyncUpdate, Transfer, User } from "./api";
 import { mediaKind } from "./attachment-media";
-import { Avatar, Blank, Brand, Choice, Dialog, People, PersonAvatar, SegmentedControl, chatName, dateTimeLabel, displayName } from "./common";
+import { Blank, Brand, Choice, Dialog, GroupAvatar, People, PersonAvatar, SegmentedControl, chatName, dateTimeLabel, displayName } from "./common";
 import { orderContacts } from "./contact-order";
 import { actions, appLanguage, t } from "./locale";
 import type { AppLanguage } from "./locale";
@@ -1286,7 +1286,7 @@ function Contacts({ active, directory, own, selected, refresh, create, reopenGro
         {matchingHiddenGroups.map(({ chat, name }) => <div className="contact-row" key={chat.id}>
           <button type="button" className="person-link contact-name" disabled={busy}
             onClick={() => void perform(() => reopenGroup(chat.id))}>
-            <Avatar name={name} />
+            <GroupAvatar chat={chat} />
             <span><strong>{name}</strong></span>
             {mobile && <ChevronRight size={20} aria-hidden />}
           </button>

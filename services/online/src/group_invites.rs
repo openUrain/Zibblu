@@ -85,9 +85,12 @@ pub(crate) async fn join(
         if count >= MAX_GROUP_MEMBERS as i64 {
             return Err(Error::conflict("This group is full."));
         }
+        // The feed lock serializes admissions. Rejoining only resets the history cutoff.
         sqlx::query(
-            "INSERT INTO members (conversation_id, account_id, joined_after)
-             SELECT $1, $2, committed_through FROM m1_feed
+            "INSERT INTO members (conversation_id, account_id, joined_after, first_join_order)
+             SELECT $1, $2, committed_through,
+                    (SELECT coalesce(max(first_join_order), 0) + 1 FROM members WHERE conversation_id = $1)
+             FROM m1_feed
              ON CONFLICT (conversation_id, account_id) DO UPDATE
              SET active = true, joined_after = excluded.joined_after, viewed_through = 0",
         )

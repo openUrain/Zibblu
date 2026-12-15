@@ -45,7 +45,8 @@ pub(crate) async fn directory(db: &mut PgConnection, account: Uuid) -> Result<Di
         "SELECT c.id, c.title, roster.members, c.created_at, own.joined_after
          FROM members own JOIN conversations c ON own.conversation_id = c.id
          JOIN LATERAL (
-             SELECT jsonb_agg(jsonb_build_object('id', a.id, 'handle', a.handle) ORDER BY a.handle) AS members
+             SELECT jsonb_agg(jsonb_build_object('id', a.id, 'handle', a.handle)
+                              ORDER BY m.first_join_order, a.handle) AS members
              FROM members m JOIN accounts a ON a.id = m.account_id
              WHERE m.conversation_id = c.id AND m.active AND a.revoked_at IS NULL
          ) roster ON true
@@ -143,8 +144,8 @@ pub(crate) async fn create(
                     "Choose a group name up to 64 characters and up to 15 contacts.",
                 ));
             }
-            contact_ids.sort_unstable();
-            contact_ids.dedup();
+            let mut seen = std::collections::HashSet::new();
+            contact_ids.retain(|id| seen.insert(*id));
             if contact_ids.len() < 2 {
                 return Err(Error::bad("Choose at least two contacts."));
             }
@@ -189,16 +190,19 @@ pub(crate) async fn insert_conversation(
     )
     .bind(Uuid::new_v4())
     .bind(title)
-    .bind(direct_key)
+    .bind(&direct_key)
     .fetch_one(&mut *db)
     .await?;
-    peers.push(account);
+    peers.insert(0, account);
     sqlx::query(
-        "INSERT INTO members (conversation_id, account_id)
-         SELECT $1, unnest($2::uuid[]) ON CONFLICT DO NOTHING",
+        "INSERT INTO members (conversation_id, account_id, first_join_order)
+         SELECT $1, account_id, CASE WHEN $3 THEN position END
+         FROM unnest($2::uuid[]) WITH ORDINALITY AS roster(account_id, position)
+         ON CONFLICT DO NOTHING",
     )
     .bind(id)
     .bind(&peers)
+    .bind(direct_key.is_none())
     .execute(db)
     .await?;
     Ok(id)

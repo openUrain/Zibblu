@@ -2,7 +2,7 @@ import { ChevronRight, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage } from "./api";
 import type { Conversation, Directory } from "./api";
-import { Avatar, chatName } from "./common";
+import { Avatar, GroupAvatar, chatName } from "./common";
 import { decimalSize } from "./file-labels";
 import { actions, t } from "./locale";
 import "./storage-settings.css";
@@ -280,10 +280,10 @@ export function StorageSettings({
                       }))
                     }
                   >
-                    <Avatar
+                    {chat && isGroup ? <GroupAvatar chat={chat} /> : <Avatar
                       name={name}
                       cached={peer && avatarVersion ? { id: peer.id, version: avatarVersion } : undefined}
-                    />
+                    />}
                     <span className="storage-conv-name" title={name}>{name}</span>
                     <span className="storage-conv-total">{decimalSize(item.total_bytes)}</span>
                     <ChevronRight className="storage-conv-chevron" size={16} aria-hidden="true" />
