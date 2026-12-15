@@ -21,7 +21,7 @@
 .mobile .chat-layout:not(.mobile-chat-open) > :is(.chat-view, .chat-blank, .private-chat),
 .mobile .chat-layout.mobile-chat-open > .chat-list { display: none; }
 .mobile .shell:not(.mobile-split) .chat-profile-open > .chat-list { display: none; }
-.mobile .chat-list { border: 0; background: var(--panel); }
+.mobile .chat-list { border: 0; }
 .mobile .chat-header .mobile-back, .mobile .private-header .mobile-back { display: inline-flex; }
 .mobile .chat-view, .mobile .private-chat { padding-bottom: var(--input-bottom); }
 .mobile .chat-list-title { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 4px 12px 0 16px; }
@@ -42,7 +42,7 @@
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));
   padding: 2px 2px max(2px, var(--phone-bottom));
-  background: var(--panel);
+  background: var(--glass-bar); box-shadow: var(--glass-edge);
   border-top: 1px solid var(--line);
 }
 .phone-tabs button {
@@ -58,7 +58,8 @@
   font-size: .75rem;
 }
 .phone-tabs .rail-icon > svg { width: 26px; height: 26px; }
-.phone-tabs [aria-current="page"] { color: var(--primary); font-weight: 650; }
+.phone-tabs [aria-current="page"] { color: var(--accent); font-weight: 650; }
+.phone-tabs [aria-current="page"] svg { color: var(--primary); }
 .mobile-keyboard .phone-tabs,
 .mobile .shell:not(.mobile-split):is(.conversation-open, .profile-open, :has(.settings-screen)) .phone-tabs { display: none; }
 
@@ -73,7 +74,6 @@
 .mobile .mobile-split .shell-main { grid-area: 1 / 1 / -1 / -1; }
 .mobile-split .phone-tabs { grid-area: 2 / 1; border-inline-end: 1px solid var(--line); z-index: 1; }
 .mobile .mobile-split :is(.chat-layout, .mobile-profile-layout) { display: grid; grid-template-columns: var(--split-width) minmax(0, 1fr); }
-.mobile .mobile-split .chat-list { background: var(--panel); }
 .mobile .mobile-split :is(.chat-list, .mobile-profile-layout > .settings-page) {
   display: flex; flex-direction: column; min-height: 0; min-width: 0;
   padding-bottom: var(--tabs-space); border-inline-end: 1px solid var(--line);
@@ -96,7 +96,7 @@
 .mobile .settings-heading h1 { font-size: 1.125rem; }
 .mobile .settings-detail { padding-bottom: max(16px, var(--phone-bottom)); }
 .mobile .settings-detail:focus-within { padding-bottom: var(--input-bottom); }
-.mobile .phone-me { padding: 4px 12px 16px; background: var(--panel); }
+.mobile .phone-me { padding: 4px 12px 16px; background: var(--glass-panel); }
 .mobile .phone-profile { min-height: 82px; border-bottom: 1px solid var(--line); }
 .mobile .phone-profile > span:nth-child(2) { flex: 1; min-width: 0; display: grid; gap: 3px; overflow-wrap: anywhere; }
 .mobile .phone-me-actions { margin-block: 12px 20px; border-bottom: 1px solid var(--line); }

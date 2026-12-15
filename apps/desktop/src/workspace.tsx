@@ -1286,7 +1286,7 @@ function Contacts({ active, directory, own, selected, refresh, create, reopenGro
         {matchingHiddenGroups.map(({ chat, name }) => <div className="contact-row" key={chat.id}>
           <button type="button" className="person-link contact-name" disabled={busy}
             onClick={() => void perform(() => reopenGroup(chat.id))}>
-            <Avatar name={name} group />
+            <Avatar name={name} />
             <span><strong>{name}</strong></span>
             {mobile && <ChevronRight size={20} aria-hidden />}
           </button>

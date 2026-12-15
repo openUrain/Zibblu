@@ -1,4 +1,4 @@
-import { Check, ChevronLeft, Circle, CircleCheck, Square, SquareCheck, UsersRound, X } from "lucide-react";
+import { Check, ChevronLeft, Circle, CircleCheck, Square, SquareCheck, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef, KeyboardEventHandler, ReactNode } from "react";
 import { api, errorMessage } from "./api";
@@ -34,8 +34,8 @@ export function Brand() {
   </svg>;
 }
 
-export function Avatar({ name, group = false, large = false, src, online, cached }: {
-  name: string; group?: boolean; large?: boolean; src?: string; online?: boolean; cached?: { id: string; version: string };
+export function Avatar({ name, large = false, src, online, cached }: {
+  name: string; large?: boolean; src?: string; online?: boolean; cached?: { id: string; version: string };
 }) {
   const node = useRef<HTMLSpanElement>(null);
   const resources = useContext(WorkspaceImages);
@@ -49,12 +49,10 @@ export function Avatar({ name, group = false, large = false, src, online, cached
   }, [key]);
   const { url } = useWorkspaceImage(key, cached?.id ?? "", cached?.version, resources?.avatarExpires, Number(online), visible);
   src = url ?? src;
-  const tones = ["sky", "mint", "peach", "blue", "rose"];
-  const tone = Array.from(name).reduce((sum, character) => sum + (character.codePointAt(0) ?? 0), 0) % tones.length;
-  const initial = Array.from(name)[0]?.toUpperCase() ?? "?";
+  const initial = Array.from(name.trim())[0]?.toUpperCase() ?? "?";
   const [failed, setFailed] = useState<{ src: string; online?: boolean }>();
-  return <span ref={node} aria-hidden="true" className={"avatar " + tones[tone] + (large ? " avatar-large" : "")}>
-    {group ? <UsersRound size={large ? 23 : 18} /> : src && (failed?.src !== src || failed.online !== online)
+  return <span ref={node} aria-hidden="true" className={large ? "avatar avatar-large" : "avatar"}>
+    {src && (failed?.src !== src || failed.online !== online)
       ? <img src={src} alt="" loading="lazy" onError={() => setFailed({ src, online })} /> : initial}
   </span>;
 }

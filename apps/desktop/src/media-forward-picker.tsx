@@ -18,7 +18,6 @@ type PickerCandidate = {
   contactId?: string;
   title: string;
   subtitle?: string;
-  group: boolean;
   searchTokens: string;
   avatarName: string;
   avatarUser?: User;
@@ -147,7 +146,6 @@ export function MediaForwardPicker({
         contactId: peer?.id,
         title,
         subtitle,
-        group: isGroup,
         searchTokens: buildSearchTokens(title, peer?.handle, peer ? directory.remarks[peer.id] : undefined),
         avatarName: title,
         avatarUser: peer,
@@ -165,7 +163,6 @@ export function MediaForwardPicker({
         contactId: contact.id,
         title,
         subtitle: directory.remarks[contact.id] ? `@${contact.handle}` : undefined,
-        group: false,
         searchTokens: buildSearchTokens(title, contact.handle, directory.remarks[contact.id]),
         avatarName: title,
         avatarUser: contact,
@@ -305,7 +302,6 @@ export function MediaForwardPicker({
         >
           <Avatar
             name={item.avatarName}
-            group={item.group}
             src={item.avatarUser && item.avatarVersion ? api.profileImageUrl(item.avatarUser.id, item.avatarVersion) : undefined}
           />
           <span className="media-forward-row-info">

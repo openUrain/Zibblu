@@ -1040,7 +1040,7 @@ export function renderSelectionChrome(
   const scale = safeScale(viewScale);
   const strokePx = 1.5 / scale;
   const handleRadius = 5 / scale;
-  const selectionColor = "#1749C4";
+  const selectionColor = "#108AFF";
   const bounds = getItemBounds(item, naturalWidth, naturalHeight, ctx);
 
   ctx.save();

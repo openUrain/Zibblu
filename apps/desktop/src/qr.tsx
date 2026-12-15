@@ -199,7 +199,7 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
       {camera && <video className="qr-camera" ref={video} muted playsInline />}
       {result ? <>
         {result.kind === "contact" && <><PersonAvatar user={result.user} large /><strong>{displayName(result.user, remarks)}</strong></>}
-        {result.kind === "group" && <><Avatar name={result.group.title} group large />
+        {result.kind === "group" && <><Avatar name={result.group.title} large />
           <strong>{result.group.title}</strong><p>{result.group.member_count}{t("members · New messages only", "位成员 · 仅接收新消息")}</p></>}
         {result.kind === "private" && <p>{t("Join this temporary private chat over the local network.", "通过局域网加入此临时私密聊天。")}</p>}
         {result.kind === "login" && <p>{t(`Allow the computer to sign in as ${session.user.handle}?`, `允许这台电脑以 ${session.user.handle} 的身份登录？`)}</p>}

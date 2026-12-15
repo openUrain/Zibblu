@@ -109,7 +109,7 @@ export function ChatList({ chats, drafts, own, selected, open, newChat, addConta
           })))}
           aria-current={chat.id === selected ? "true" : undefined} onClick={() => open(chat.id)}>
           {builtin ? <span className="avatar ai-builtin-avatar"><Bot size={20} /></span>
-            : chat.title || !peer ? <Avatar name={name} group={!!chat.title} /> : <PersonAvatar user={peer} />}
+            : chat.title || !peer ? <Avatar name={name} /> : <PersonAvatar user={peer} />}
           <span className="chat-row-text"><strong title={name}>{name}</strong><small>{privateRoom
             ? privateRoom.phase === "connected" ? t("Private chat", "私密聊天") : privatePhaseLabel(privateRoom.phase)
             : paired === chat.id
@@ -314,7 +314,7 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
         ? <button className="person-link" type="button" title={name} onClick={() => open(peer)}>
             <PersonAvatar user={peer} /><span className="chat-title">{name}</span>
           </button>
-        : <>{chat.title && <Avatar name={name} group />}<span className="chat-title" title={name}>{name}</span>
+        : <>{chat.title && <Avatar name={name} />}<span className="chat-title" title={name}>{name}</span>
             {chat.title && <span className="chat-member-count">{memberCount}</span>}</>}</h2></div>
       {!standalone && <button className="icon-button" aria-label={privateAction} title={privateAction} onClick={openPrivate}>
         <span className="rail-icon"><Ghost size={23} />
@@ -337,7 +337,7 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
       </div>
       {(desktop || detailsVisible) && <Dialog mobilePage title={details} className="conversation-drawer"
         modal={!desktop} visible={detailsVisible} close={closeDrawer} onKeyDown={keepDrawerFocus}>
-        {chat.title ? <div className="drawer-identity"><Avatar name={name} group large /><strong>{name}</strong></div>
+        {chat.title ? <div className="drawer-identity"><Avatar name={name} large /><strong>{name}</strong></div>
           : peer && open && <DrawerAction className="drawer-identity" icon={<PersonAvatar user={peer} large />}
             onClick={button => fromDrawer(button, () => open(peer))}>
             <strong>{name}</strong><small>{t("View profile", "查看资料")}</small>

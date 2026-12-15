@@ -282,7 +282,6 @@ export function StorageSettings({
                   >
                     <Avatar
                       name={name}
-                      group={isGroup}
                       cached={peer && avatarVersion ? { id: peer.id, version: avatarVersion } : undefined}
                     />
                     <span className="storage-conv-name" title={name}>{name}</span>

@@ -18,7 +18,7 @@ Small, durable decisions only. Add a dated entry when an actual choice changes; 
 | D-012 | `docs/DESIGN_SYSTEM.md` defines the corresponding Windows, iPhone and iPad WeChat interfaces as the interaction baseline under Issue #54. Zibblu keeps its original assets. D-022 supersedes the original color choice. | Platform-specific layouts and system behaviors make everyday tasks familiar. | Accepted |
 | D-013 | **Chat and profile/settings reference WeChat**. D-022 updates the message bubbles. Desktop uses three panes; phone four bottom tabs; tablet two panes; maintain native platform fonts and gestures. | Preserve familiar interaction logic while avoiding destructive bubble redesign or pixel-identical platform copies. | Accepted |
 | D-014 | **Files view lists only non-inline-previewable/download-required ordinary attachments.** Photos/videos live in chat media history. File cards and in-chat transfer progress follow WeChat; management and media viewer capabilities follow QQ. | Separate media discovery from downloadable documents; combine QQ efficiency with a quiet chat surface. | Accepted |
-| D-015 | Normal UI is **light** with the palette in D-022. M2 private mode remains independently dark. Mostly flat, small-radius controls; glass only for overlays, line icons with filled selected state, natural restrained motion. | Maintain usability, legibility and consistent appearance without overdecorating. | Accepted |
+| D-015 | Normal UI is **light** with the palette in D-022. M2 private mode remains independently dark. Small-radius controls, translucent surfaces with opaque fallbacks, line icons with filled selected state and restrained motion. | Maintain usability, legibility and consistent appearance without overdecorating. | Accepted |
 | D-016 | Keep AI visually integrated in ordinary chat, with explicit one-shot authorization; forbid excess ornamentation, crowded controls and inconsistent interaction logic. | Visual simplicity must not conceal M2 safety or M3 disclosure states. | Accepted |
 
 
@@ -58,7 +58,7 @@ Small, durable decisions only. Add a dated entry when an actual choice changes; 
 
 ## D-022 · 2026-12-15 · 应用内蓝白配色与消息密度
 
-按 Owner 确认，普通界面采用 openUrain 蓝白配色，保留原创双气泡图标与独立的深色私密模式。本方消息使用蓝底，接收消息使用白底，Markdown 框分别用近白和浅灰。缩减气泡内边距，保留正文行高与消息间距。此决定更新 D-012、D-013、D-015 和 D-019 中的配色与气泡约定。具体数值见 [设计规范](DESIGN_SYSTEM.md)。
+按 Owner 确认，普通界面采用 openUrain 蓝白配色，保留原创双气泡图标与独立的深色私密模式。采用浅蓝玻璃背景与灰底首字头像。按钮仅在悬停时改变外观，保留键盘焦点与选择状态。本方消息使用亮蓝底，接收消息使用白底，Markdown 框分别用近白和浅灰。缩减气泡内边距，保留正文行高与消息间距。此决定更新 D-012、D-013、D-015 和 D-019 中的配色与气泡约定。具体数值见 [设计规范](DESIGN_SYSTEM.md)。
 
 ## Open decisions
 

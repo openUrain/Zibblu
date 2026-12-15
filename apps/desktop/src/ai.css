@@ -70,12 +70,14 @@
 .builtin-model-trigger .ai-provider-icon { width: 20px; height: 20px; border-radius: 6px; border: 0; background: transparent; }
 .builtin-model-trigger .ai-provider-icon img { width: 16px; height: 16px; }
 .builtin-model-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.builtin-model-popover, .builtin-effort-popover, .ai-mention-menu {
+  background: var(--glass-panel); color: var(--ink); box-shadow: var(--glass-edge), var(--popover-shadow);
+  -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
+}
 .builtin-model-popover {
   position: absolute; top: calc(100% + 4px); inset-inline-start: 0; z-index: 30;
   width: min(304px, calc(100vw - 32px)); max-height: calc(100dvh - 120px); overflow: auto; padding: 8px;
   border: 1px solid var(--line); border-radius: var(--surface-radius);
-  background: var(--panel); color: var(--ink);
-  box-shadow: var(--popover-shadow);
 }
 .builtin-popover-section { display: grid; gap: 4px; }
 .builtin-popover-header {
@@ -155,13 +157,11 @@
 .builtin-effort-button:has(+ :popover-open) {
   background: var(--hover); color: var(--ink);
 }
-.builtin-effort-button:active:enabled { background: var(--soft); color: var(--ink); }
 .builtin-effort-popover {
   position-area: block-start span-inline-start;
   justify-self: end; inset: auto; margin: 0 0 8px;
   width: min(192px, calc(100vw - 32px)); padding: 12px 16px;
   border: 1px solid var(--line); border-radius: 8px;
-  background: var(--panel); color: var(--ink); box-shadow: var(--popover-shadow);
 }
 .builtin-effort-value { display: block; text-align: center; font-size: 16px; font-weight: 600; line-height: 1.25; }
 .builtin-effort-control { --effort-thumb-width: 12px; position: relative; margin-block-start: 4px; }
@@ -224,9 +224,8 @@
 .ai-mention-button[aria-expanded="true"] { color: var(--accent); background: var(--tint); }
 .ai-mention-menu {
   position: absolute; z-index: 10; left: clamp(15px, 3vw, 36px); bottom: 100%;
-  width: min(320px, calc(100% - 30px)); padding: 6px; margin-bottom: 8px; background: var(--panel);
-  backdrop-filter: blur(16px); -webkit-backdrop-filter: blur(16px);
-  border: 1px solid var(--line); border-radius: var(--surface-radius); box-shadow: var(--popover-shadow);
+  width: min(320px, calc(100% - 30px)); padding: 6px; margin-bottom: 8px;
+  border: 1px solid var(--line); border-radius: var(--surface-radius);
 }
 .ai-menu-title { padding: 5px 8px; color: var(--muted); font-size: 12px; font-weight: 650; }
 .ai-mention-option {

@@ -116,7 +116,7 @@ Rules:
 Name: **Zibblu**. Tagline: **Chat freely. Share privately.**  
 Personality: **Warm, precise and familiar in everyday use.**
 
-- **Main hue** is openUrain blue (`#1749C4`). Shared color tokens and contrast requirements are defined in [DESIGN_SYSTEM](DESIGN_SYSTEM.md).
+- **Main hue** is a light openUrain blue (`#108AFF`), with `#0075DE` behind white text. Shared color tokens and contrast requirements are defined in [DESIGN_SYSTEM](DESIGN_SYSTEM.md).
 - **Normal mode** uses white surfaces, pale blue-gray backgrounds and dark navy text.
 - **Private LAN mode:** preserve independent dark theme; use explicit text/icon security states instead of relying on color as a privacy claim.
 - **Interface reference:** Windows WeChat, iPhone WeChat and iPad WeChat for their respective platforms. Keep file and media organization and transfer progress as described above.
