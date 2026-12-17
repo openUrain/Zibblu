@@ -2,7 +2,7 @@
 
 ## Existing Zibblu users
 
-Migration 0014 keeps the existing account UUID, devices and product data. A first-time link is hands-free for the user, but only when an operator independently verifies and records the exact (Account subject, verified email, existing Zibblu UUID) tuple in openurain_legacy_owner_mappings. The expected issuer is always the main domain. If the old account has a verified recovery email it must agree. An independently verified tuple can also cover a legacy account without a recovery email. Email equality alone never authorizes a link, and a conflicting old user or revoked account is rejected. An established link uses immutable issuer/subject; email changes do not move it. No end user is prompted to claim anything.
+Migration 0015 keeps the existing account UUID, devices and product data. A first-time link is hands-free for the user, but only when an operator independently verifies and records the exact (Account subject, verified email, existing Zibblu UUID) tuple in openurain_legacy_owner_mappings. The expected issuer is always the main domain. If the old account has a verified recovery email it must agree. An independently verified tuple can also cover a legacy account without a recovery email. Email equality alone never authorizes a link, and a conflicting old user or revoked account is rejected. An established link uses immutable issuer/subject; email changes do not move it. No end user is prompted to claim anything.
 
 ## New Zibblu users
 
