@@ -141,7 +141,7 @@ jobs:
 
       - name: Stage Windows FFmpeg for the desktop video test
         working-directory: apps/desktop
-        run: npm run stage:ffmpeg:windows
+        run: npm run stage:ffmpeg:windows -- -CiPinnedArchive
 
       - name: Test desktop Rust
         run: cargo test --locked -p zibblu-desktop --features custom-protocol --lib
