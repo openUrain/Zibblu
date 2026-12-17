@@ -1,3 +1,4 @@
+mod account_sign_in;
 mod accounts;
 mod chats;
 mod devices;
@@ -35,23 +36,25 @@ struct App {
     lan_authority: Arc<lan_credentials::Authority>,
     retention: retention::Retention,
     recovery: Option<recovery::Recovery>,
+    account_sign_in: Option<account_sign_in::AccountSignIn>,
 }
 
 pub async fn router(db: PgPool) -> anyhow::Result<Router> {
-    build_router(db, retention::Retention::default(), None).await
+    build_router(db, retention::Retention::default(), None, None).await
 }
 
 pub async fn router_with_retention(
     db: PgPool,
     retention: retention::Retention,
 ) -> anyhow::Result<Router> {
-    build_router(db, retention, recovery::Recovery::from_env()?).await
+    build_router(db, retention, recovery::Recovery::from_env()?, account_sign_in::AccountSignIn::from_env()?).await
 }
 
 async fn build_router(
     db: PgPool,
     retention: retention::Retention,
     recovery: Option<recovery::Recovery>,
+    account_sign_in: Option<account_sign_in::AccountSignIn>,
 ) -> anyhow::Result<Router> {
     sqlx::migrate!().run(&db).await?;
     let lan_authority = Arc::new(lan_credentials::Authority::load(&db).await?);
@@ -61,6 +64,10 @@ async fn build_router(
         .route("/v1/sync", get(upgrade_required))
         .route("/v2/register", post(accounts::register))
         .route("/v2/login", post(accounts::login))
+        .route("/v2/openurain", get(account_sign_in::availability))
+        .route("/v2/openurain/start", post(account_sign_in::start))
+        .route("/v2/openurain/finish", post(account_sign_in::finish))
+        .route("/v2/openurain/redeem", post(account_sign_in::redeem))
         .route("/v1/account/recovery-email", get(recovery::email).delete(recovery::unbind))
         .route("/v1/account/recovery-email/code", post(recovery::send_binding_code))
         .route("/v1/account/recovery-email/verify", post(recovery::bind))
@@ -152,6 +159,7 @@ async fn build_router(
             lan_authority,
             retention,
             recovery,
+            account_sign_in,
         }))
 }
 

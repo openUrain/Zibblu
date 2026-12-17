@@ -1,3 +1,4 @@
+mod account_sign_in;
 mod ai_context;
 mod ai_prompts;
 mod chat_prefs;

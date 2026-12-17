@@ -83,6 +83,26 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
   const [failure, setFailure] = useState(notice);
   const [busy, setBusy] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
+  const [accountAvailable, setAccountAvailable] = useState(false);
+  const [browserSignIn, setBrowserSignIn] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setAccountAvailable(false);
+    if (desktop) void api.accountSignInAvailable(server)
+      .then(available => { if (active) setAccountAvailable(available); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [server]);
+
+  async function signInWithOpenUrain() {
+    if (busy) return;
+    setBusy(true);
+    setBrowserSignIn(true);
+    setFailure("");
+    try { signedIn(await api.loginWithOpenUrain()); }
+    catch (error) { setFailure(errorMessage(error)); }
+    finally { setBrowserSignIn(false); setBusy(false); }
+  }
   const [resetOpen, setResetOpen] = useState(false);
   const autoRestored = useRef(false);
   const account = useSaved ? saved : undefined;
@@ -253,6 +273,12 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
         <button className="text-button" type="button" disabled={busy} onClick={() => setResetOpen(true)}>
           {t("Forgot password?", "忘记密码？")}
         </button>
+      </div>}
+      {official && accountAvailable && <div className="signin-qr-row">
+        <button className="button subtle" type="button" disabled={busy} onClick={() => void signInWithOpenUrain()}>
+          {t("Sign in with openUrain", "使用 openUrain 账号登录")}
+        </button>
+        {browserSignIn && <p className="muted" role="status">{t("Continue in your browser, then return to Zibblu.", "请在浏览器完成登录，然后返回 Zibblu。")}</p>}
       </div>}
       {desktop && !register && <div className="signin-qr-row">
         <button className="button subtle" type="button" disabled={busy} onClick={() => setQrOpen(true)}>

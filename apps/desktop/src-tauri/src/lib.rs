@@ -208,6 +208,8 @@ pub fn run() {
             commands::app_language,
             commands::set_app_language,
             commands::login,
+            commands::account_sign_in_available,
+            commands::login_with_openurain,
             commands::recovery_email,
             commands::send_binding_code,
             commands::verify_recovery_email,

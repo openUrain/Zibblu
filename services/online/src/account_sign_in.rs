@@ -1,0 +1,517 @@
+use crate::{App, Error, Result, accounts, chats::lock_message_feed, devices};
+use axum::{Json, extract::State, http::StatusCode};
+use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::HashMap,
+    env,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+};
+use uuid::Uuid;
+use zibblu_core::{ClientPlatform, Session, User};
+
+const ISSUER: &str = "https://openurain.com";
+const CALLBACK: &str = "http://127.0.0.1:18712/callback";
+const AUTH_URL: &str = "https://openurain.com/oauth/v2/authorize";
+const TOKEN_URL: &str = "https://openurain.com/oauth/v2/token";
+const JWKS_URL: &str = "https://openurain.com/oauth/v2/keys";
+const LIFETIME: Duration = Duration::from_secs(300);
+
+#[derive(Clone)]
+pub(crate) struct AccountSignIn {
+    client_id: String,
+    http: reqwest::Client,
+    pending: Arc<Mutex<HashMap<String, Pending>>>,
+    upstream: Arc<tokio::sync::Semaphore>,
+    grants: Arc<Mutex<HashMap<String, Grant>>>,
+}
+
+struct Grant {
+    user: User,
+    challenge: String,
+    platform: ClientPlatform,
+    started: Instant,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Authorized {
+    user: User,
+    grant: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Redeem {
+    grant: String,
+    verifier: String,
+    device_key: String,
+}
+
+struct Pending {
+    nonce: String,
+    challenge: String,
+    device: Vec<u8>,
+    platform: ClientPlatform,
+    started: Instant,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Start {
+    challenge: String,
+    device_key: String,
+    platform: ClientPlatform,
+}
+
+#[derive(Serialize)]
+pub(crate) struct Started {
+    authorization_url: String,
+    state: String,
+}
+
+#[derive(Deserialize)]
+pub(crate) struct Finish {
+    code: String,
+    state: String,
+    verifier: String,
+    device_key: String,
+}
+
+impl AccountSignIn {
+    pub(crate) fn from_env() -> anyhow::Result<Option<Self>> {
+        let client_id = match env::var("ZIBBLU_ACCOUNT_OIDC_CLIENT_ID") {
+            Ok(value) => value,
+            Err(env::VarError::NotPresent) => return Ok(None),
+            Err(error) => return Err(error.into()),
+        };
+        anyhow::ensure!(
+            protocol_value(&client_id, 1, 200),
+            "Invalid dedicated Account client ID"
+        );
+        let http = reqwest::Client::builder()
+            .https_only(true)
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(8))
+            .build()?;
+        Ok(Some(Self {
+            client_id,
+            http,
+            pending: Arc::default(),
+            grants: Arc::default(),
+            upstream: Arc::new(tokio::sync::Semaphore::new(8)),
+        }))
+    }
+}
+
+fn protocol_value(value: &str, min: usize, max: usize) -> bool {
+    (min..=max).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
+}
+
+fn random_value() -> String {
+    format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
+}
+
+pub(crate) async fn availability(State(app): State<App>) -> Result<StatusCode> {
+    app.account_sign_in.as_ref().ok_or_else(Error::missing)?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn start(
+    State(app): State<App>,
+    Json(input): Json<Start>,
+) -> Result<Json<Started>> {
+    let config = app.account_sign_in.as_ref().ok_or_else(Error::missing)?;
+    let device = devices::credential_hash(&input.device_key)?;
+    if !protocol_value(&input.challenge, 43, 43)
+        || URL_SAFE_NO_PAD
+            .decode(&input.challenge)
+            .map_or(true, |bytes| bytes.len() != 32)
+        || !matches!(
+            input.platform,
+            ClientPlatform::Windows | ClientPlatform::Linux
+        )
+    {
+        return Err(Error::bad("Unsupported Account sign-in request."));
+    }
+    let state = random_value();
+    let nonce = random_value();
+    let mut url = reqwest::Url::parse(AUTH_URL).map_err(|_| Error::internal())?;
+    url.query_pairs_mut().extend_pairs([
+        ("client_id", config.client_id.as_str()),
+        ("redirect_uri", CALLBACK),
+        ("response_type", "code"),
+        ("scope", "openid email"),
+        ("state", &state),
+        ("nonce", &nonce),
+        ("code_challenge", &input.challenge),
+        ("code_challenge_method", "S256"),
+    ]);
+    let mut awaiting = config.pending.lock().map_err(|_| Error::internal())?;
+    awaiting.retain(|_, item| item.started.elapsed() < LIFETIME && item.device != device);
+    if awaiting.len() >= 1024 {
+        return Err(Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Account sign-in is busy. Try again shortly.",
+        ));
+    }
+    awaiting.insert(
+        state.clone(),
+        Pending {
+            nonce,
+            challenge: input.challenge,
+            device,
+            platform: input.platform,
+            started: Instant::now(),
+        },
+    );
+    Ok(Json(Started {
+        authorization_url: url.into(),
+        state,
+    }))
+}
+
+#[derive(Deserialize)]
+struct TokenResponse {
+    id_token: String,
+}
+
+#[derive(Deserialize)]
+struct KeySet {
+    keys: Vec<RsaJwk>,
+}
+
+#[derive(Deserialize)]
+struct RsaJwk {
+    kid: Option<String>,
+    alg: Option<String>,
+    kty: String,
+    #[serde(rename = "use")]
+    usage: Option<String>,
+    n: Option<String>,
+    e: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum Aud {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+#[derive(Deserialize)]
+struct Claims {
+    iss: String,
+    sub: String,
+    aud: Aud,
+    azp: Option<String>,
+    iat: u64,
+    nonce: String,
+    email: Option<String>,
+    email_verified: Option<bool>,
+}
+
+fn validate_identity(id_token: &str, set: KeySet, client: &str, nonce: &str) -> Result<Claims> {
+    let invalid = Error::unauthorized;
+    let header = decode_header(id_token).map_err(|_| invalid())?;
+    if header.alg != Algorithm::RS256 {
+        return Err(invalid());
+    }
+    let kid = header.kid.ok_or_else(invalid)?;
+    let mut matching = set
+        .keys
+        .iter()
+        .filter(|key| key.kid.as_deref() == Some(kid.as_str()));
+    let key = matching.next().ok_or_else(invalid)?;
+    if matching.next().is_some()
+        || key.kty != "RSA"
+        || key.alg.as_deref().is_some_and(|alg| alg != "RS256")
+        || key.usage.as_deref().is_some_and(|usage| usage != "sig")
+    {
+        return Err(invalid());
+    }
+    let n = key.n.as_deref().ok_or_else(invalid)?;
+    let e = key.e.as_deref().ok_or_else(invalid)?;
+    if URL_SAFE_NO_PAD
+        .decode(n)
+        .map_or(true, |bytes| bytes.len() < 256 || bytes.len() > 1024)
+    {
+        return Err(invalid());
+    }
+    let decoder = DecodingKey::from_rsa_components(n, e).map_err(|_| invalid())?;
+    let mut validation = Validation::new(Algorithm::RS256);
+    validation.set_issuer(&[ISSUER]);
+    validation.set_audience(&[client]);
+    validation.set_required_spec_claims(&["iss", "sub", "aud", "exp", "iat"]);
+    validation.validate_nbf = true;
+    validation.leeway = 30;
+    let claims = decode::<Claims>(id_token, &decoder, &validation)
+        .map_err(|_| invalid())?
+        .claims;
+    let audiences = match &claims.aud {
+        Aud::Single(one) => vec![one.as_str()],
+        Aud::Multiple(many) => many.iter().map(String::as_str).collect(),
+    };
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|_| Error::internal())?
+        .as_secs();
+    if claims.iss != ISSUER
+        || audiences.len() != 1
+        || !audiences.contains(&client)
+        || claims.azp.as_deref().is_some_and(|azp| azp != client)
+        || claims.nonce != nonce
+        || claims.iat > now + 30
+        || claims.iat.saturating_add(330) < now
+        || claims.sub.trim().is_empty()
+        || claims.sub.len() > 255
+    {
+        return Err(invalid());
+    }
+    Ok(claims)
+}
+
+async fn bounded_json<T: serde::de::DeserializeOwned>(
+    mut response: reqwest::Response,
+) -> Result<T> {
+    if !response.status().is_success() {
+        return Err(Error::unauthorized());
+    }
+    let mut raw = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| Error::unauthorized())? {
+        if raw.len() + chunk.len() > 64 * 1024 {
+            return Err(Error::unauthorized());
+        }
+        raw.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&raw).map_err(|_| Error::unauthorized())
+}
+
+pub(crate) async fn finish(
+    State(app): State<App>,
+    Json(input): Json<Finish>,
+) -> Result<Json<Authorized>> {
+    let config = app.account_sign_in.as_ref().ok_or_else(Error::missing)?;
+    let device = devices::credential_hash(&input.device_key)?;
+    if !protocol_value(&input.verifier, 43, 128)
+        || !protocol_value(&input.state, 64, 64)
+        || input.code.is_empty()
+        || input.code.len() > 2048
+        || !input.code.bytes().all(|b| b.is_ascii_graphic())
+    {
+        return Err(Error::unauthorized());
+    }
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(input.verifier.as_bytes()));
+    let _permit = config.upstream.clone().try_acquire_owned().map_err(|_| {
+        Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Account sign-in is busy. Try again shortly.",
+        )
+    })?;
+    let pending = {
+        let mut waiting = config.pending.lock().map_err(|_| Error::internal())?;
+        match waiting.get(&input.state) {
+            Some(saved)
+                if saved.started.elapsed() < LIFETIME
+                    && saved.device == device
+                    && saved.challenge == challenge =>
+            {
+                waiting
+                    .remove(&input.state)
+                    .ok_or_else(Error::unauthorized)?
+            }
+            _ => return Err(Error::unauthorized()),
+        }
+    };
+    let token = bounded_json::<TokenResponse>(
+        config
+            .http
+            .post(TOKEN_URL)
+            .form(&[
+                ("grant_type", "authorization_code"),
+                ("client_id", &config.client_id),
+                ("redirect_uri", CALLBACK),
+                ("code", &input.code),
+                ("code_verifier", &input.verifier),
+            ])
+            .send()
+            .await
+            .map_err(|_| Error::unauthorized())?,
+    )
+    .await?;
+    let keys = bounded_json::<KeySet>(
+        config
+            .http
+            .get(JWKS_URL)
+            .send()
+            .await
+            .map_err(|_| Error::unauthorized())?,
+    )
+    .await?;
+    let claims = validate_identity(&token.id_token, keys, &config.client_id, &pending.nonce)?;
+    let mut tx = app.db.begin().await?;
+    lock_message_feed(&mut tx).await?;
+    let id: Option<Uuid> = sqlx::query_scalar("SELECT link_openurain_legacy_account($1,$2,$3,$4)")
+        .bind(&claims.iss)
+        .bind(&claims.sub)
+        .bind(&claims.email)
+        .bind(claims.email_verified)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|error| {
+            if error
+                .as_database_error()
+                .and_then(|e| e.code())
+                .is_some_and(|code| code == "23505" || code == "23514")
+            {
+                Error::unauthorized()
+            } else {
+                error.into()
+            }
+        })?;
+    let id = id.ok_or_else(Error::unauthorized)?;
+    let handle =
+        sqlx::query_scalar("SELECT handle FROM accounts WHERE id = $1 AND revoked_at IS NULL")
+            .bind(id)
+            .fetch_one(&mut *tx)
+            .await?;
+    let user = User { id, handle };
+    tx.commit().await?;
+    let mut grants = config.grants.lock().map_err(|_| Error::internal())?;
+    grants.retain(|_, grant| grant.started.elapsed() < Duration::from_secs(45));
+    if grants.len() >= 1024 {
+        return Err(Error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Account sign-in is busy. Try again shortly.",
+        ));
+    }
+    let grant = random_value();
+    grants.insert(
+        grant.clone(),
+        Grant {
+            user: user.clone(),
+            challenge,
+            platform: pending.platform,
+            started: Instant::now(),
+        },
+    );
+    Ok(Json(Authorized { user, grant }))
+}
+
+pub(crate) async fn redeem(
+    State(app): State<App>,
+    Json(input): Json<Redeem>,
+) -> Result<Json<Session>> {
+    let config = app.account_sign_in.as_ref().ok_or_else(Error::missing)?;
+    let device = devices::credential_hash(&input.device_key)?;
+    if !protocol_value(&input.grant, 64, 64) || !protocol_value(&input.verifier, 43, 128) {
+        return Err(Error::unauthorized());
+    }
+    let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(input.verifier.as_bytes()));
+    let grant = {
+        let mut grants = config.grants.lock().map_err(|_| Error::internal())?;
+        match grants.get(&input.grant) {
+            Some(saved)
+                if saved.started.elapsed() < Duration::from_secs(45)
+                    && saved.challenge == challenge =>
+            {
+                grants
+                    .remove(&input.grant)
+                    .ok_or_else(Error::unauthorized)?
+            }
+            _ => return Err(Error::unauthorized()),
+        }
+    };
+    let mut tx = app.db.begin().await?;
+    lock_message_feed(&mut tx).await?;
+    let handle = sqlx::query_scalar(
+        "SELECT handle FROM accounts WHERE id = $1 AND revoked_at IS NULL FOR UPDATE",
+    )
+    .bind(grant.user.id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(Error::unauthorized)?;
+    let session = accounts::issue_session(
+        &mut tx,
+        &app,
+        User {
+            id: grant.user.id,
+            handle,
+        },
+        &device,
+        grant.platform.as_str(),
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(Json(session))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use argon2::password_hash::rand_core::OsRng;
+    use jsonwebtoken::{EncodingKey, Header, encode};
+    use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn signed_provider_claims_are_bound_to_issuer_audience_nonce_and_key() {
+        let private = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
+        let der = private.to_pkcs1_der().unwrap();
+        let mut header = Header::new(Algorithm::RS256);
+        header.kid = Some("fixture".into());
+        let signer = EncodingKey::from_rsa_der(der.as_bytes());
+        let signed = |value: &Value| encode(&header, value, &signer).unwrap();
+        let jwk = json!({"n":URL_SAFE_NO_PAD.encode(private.n().to_bytes_be()), "e":URL_SAFE_NO_PAD.encode(private.e().to_bytes_be()),
+            "kid":"fixture", "alg":"RS256", "kty":"RSA","use":"sig"});
+        let keys = || serde_json::from_value::<KeySet>(json!({"keys":[jwk.clone()]})).unwrap();
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let good = json!({"iss":ISSUER,"sub":"test-user","aud":"zibblu-test","nonce":"expected","iat":now,"exp":now+90,
+            "email":"owner@example.test","email_verified":true});
+        let accepted =
+            validate_identity(&signed(&good), keys(), "zibblu-test", "expected").ok().expect("valid signed fixture");
+        assert_eq!(accepted.email_verified, Some(true));
+        for (field, value) in [
+            ("iss", json!("https://account.openurain.com")),
+            ("aud", json!("different-app")),
+            ("nonce", json!("different-nonce")),
+            ("exp", json!(now.saturating_sub(31))),
+            ("azp", json!("other-client")),
+            ("aud", json!(["zibblu-test", "other-client"])),
+            ("iat", json!(now + 60)),
+            ("email_verified", json!("true")),
+        ] {
+            let mut altered = good.clone();
+            altered[field] = value;
+            assert!(
+                validate_identity(&signed(&altered), keys(), "zibblu-test", "expected").is_err(),
+                "{field}"
+            );
+        }
+        let ambiguous =
+            serde_json::from_value::<KeySet>(json!({"keys":[jwk.clone(),jwk.clone()]})).unwrap();
+        assert!(validate_identity(&signed(&good), ambiguous, "zibblu-test", "expected").is_err());
+        let mut altered = signed(&good).into_bytes();
+        let signature = altered.iter().rposition(|byte| *byte == b'.').unwrap() + 1;
+        altered[signature] = if altered[signature] == b'A' {
+            b'B'
+        } else {
+            b'A'
+        };
+        assert!(
+            validate_identity(
+                std::str::from_utf8(&altered).unwrap(),
+                keys(),
+                "zibblu-test",
+                "expected"
+            )
+            .is_err()
+        );
+    }
+}
