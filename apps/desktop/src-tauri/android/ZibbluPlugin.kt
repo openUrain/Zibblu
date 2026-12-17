@@ -15,11 +15,15 @@ import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
+import app.tauri.plugin.Channel
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 
+@InvokeArg class AccountLinkReceiverArgs {
+    lateinit var handler: Channel
+}
 @InvokeArg class LayoutArgs {
     var backEnabled: Boolean? = null
 }
@@ -38,7 +42,27 @@ import java.io.File
 class ZibbluPlugin(activity: Activity) : Plugin(activity) {
     private val host = activity as MainActivity
 
+    private var accountLinkReceiver: Channel? = null
+
     override fun load(webView: WebView) { host.mainWebView = webView }
+
+    @Command fun setAccountLinkReceiver(invoke: Invoke) {
+        val args = invoke.parseArgs(AccountLinkReceiverArgs::class.java)
+        host.runOnUiThread {
+            accountLinkReceiver = args.handler
+            invoke.resolve()
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        if (intent.action != Intent.ACTION_VIEW) return
+        val url = intent.data ?: return
+        if (url.scheme == "https" && url.encodedAuthority == "zibblu-api.openurain.com" &&
+            url.encodedPath == "/openurain/callback/android" && url.fragment == null) {
+            val value = url.toString()
+            if (value.length <= 8192) accountLinkReceiver?.sendObject(value)
+        }
+    }
 
     @Command fun layout(invoke: Invoke) {
         val args = invoke.parseArgs(LayoutArgs::class.java)

@@ -788,9 +788,8 @@ pub(crate) async fn login(
 
 #[tauri::command]
 pub(crate) async fn account_sign_in_available(server: String) -> bool {
-    matches!(client_platform(), ClientPlatform::Windows | ClientPlatform::Linux)
-        && server.trim_end_matches('/') == OFFICIAL_SERVER
-        && Client::account_sign_in_available(OFFICIAL_SERVER).await
+    server.trim_end_matches('/') == OFFICIAL_SERVER
+        && Client::account_sign_in_available(OFFICIAL_SERVER, client_platform()).await
 }
 
 #[tauri::command]
@@ -799,18 +798,47 @@ pub(crate) async fn login_with_openurain(
     state: State<'_, Desktop>,
 ) -> Result<SignedIn> {
     use tauri_plugin_opener::OpenerExt;
-    if !matches!(client_platform(), ClientPlatform::Windows | ClientPlatform::Linux) {
-        return Err(anyhow!("This platform cannot use Account sign-in yet").into());
+    #[cfg(mobile)]
+    {
+        if state.session.lock().await.is_some() {
+            return Err(anyhow!("Sign out before changing accounts").into());
+        }
+        #[cfg(target_os = "android")]
+        crate::android::install_account_link_receiver(&app)?;
+        let platform = client_platform();
+        let mut returns = app.state::<crate::account_link::AccountLinks>().begin()?;
+        let pending = zibblu_core::client::AccountBrowserSignIn::begin(OFFICIAL_SERVER, platform).await?;
+        returns.ensure_not_canceled()?;
+        app.opener().open_url(pending.browser_url(), None::<&str>)?;
+        let callback = tokio::time::timeout(
+            Duration::from_secs(255),
+            returns.receive(&pending),
+        ).await.map_err(|_| anyhow!("Account sign-in timed out"))??;
+        let mut session = state.session.lock().await;
+        if session.is_some() {
+            return Err(anyhow!("An account is already signed in").into());
+        }
+        let client = pending.finish_app_link(&state.data, callback.as_str()).await?;
+        Ok(state.finish_sign_in(app, &mut session, client).await)
     }
-    let mut session = state.session.lock().await;
-    if session.is_some() {
-        return Err(anyhow!("Sign out before changing accounts").into());
+    #[cfg(desktop)]
+    {
+        let mut session = state.session.lock().await;
+        if session.is_some() {
+            return Err(anyhow!("Sign out before changing accounts").into());
+        }
+        let client = Client::login_with_account(&state.data, OFFICIAL_SERVER, client_platform(), |url| {
+            app.opener().open_url(url, None::<&str>)?;
+            Ok(())
+        }).await?;
+        Ok(state.finish_sign_in(app, &mut session, client).await)
     }
-    let client = Client::login_with_account(&state.data, OFFICIAL_SERVER, client_platform(), |url| {
-        app.opener().open_url(url, None::<&str>)?;
-        Ok(())
-    }).await?;
-    Ok(state.finish_sign_in(app, &mut session, client).await)
+}
+
+#[cfg(mobile)]
+#[tauri::command]
+pub(crate) fn cancel_openurain_sign_in(app: AppHandle) {
+    app.state::<crate::account_link::AccountLinks>().cancel();
 }
 
 #[tauri::command]
