@@ -10,7 +10,7 @@ install -m 644 "$native/AndroidManifest.xml" "$project/src/main/AndroidManifest.
 install -m 644 "$native/file_paths.xml" "$project/src/main/res/xml/file_paths.xml"
 icons=$(mktemp -d)
 trap 'rm -r -- "$icons"' EXIT
-npm run tauri -- icon src-tauri/icons/icon.png --output "$icons"
+npm run tauri -- icon src-tauri/icons/icon.svg --output "$icons"
 cp -R "$icons/android/." "$project/src/main/res/"
 # Use the stable SDK available to the Android build and keep the Gradle output reproducible.
 sed -i -E 's/(compileSdk|targetSdk) = [0-9]+/\1 = 36/' "$project/build.gradle.kts"

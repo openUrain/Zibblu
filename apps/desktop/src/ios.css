@@ -105,19 +105,18 @@
 .mobile .contact-name > svg:last-child { margin-inline-start: auto; }
 .mobile .profile-content { padding: 12px 0 max(16px, var(--input-bottom)); }
 .mobile .profile-content:focus-within { margin-bottom: var(--keyboard-inset); padding-bottom: 16px; }
-.mobile .profile-content > :not(.profile-rows, .profile-cover, .profile-direct) { margin-inline: 16px; }
+.mobile .profile-content > :not(.profile-rows, .profile-direct) { margin-inline: 16px; }
 .mobile .contact-profile .profile-row { padding-inline: 16px; }
 
 .mobile :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) { font-size: max(16px, 1rem); }
 .mobile textarea { resize: none; }
 .mobile :is(.chat-header, .chat-list-head, .composer-bar, .dialog-head, .profile-header, .chat-list-title, .settings-heading) :is(.icon-button, .square-primary),
 .mobile :is(.dialog-actions, .private-actions, .drawer-actions, .phone-me) button,
-.mobile :is(.choice, .drawer-action, .pick-contact, .ai-settings-row, .ai-mention-option, .app-menu button, .ai-file-chips .icon-button, .ai-job-cancel, .profile-content .button) {
+.mobile :is(.choice, .drawer-action, .pick-contact, .ai-mention-option, .app-menu button, .ai-file-chips .icon-button, .ai-job-cancel, .profile-content .button) {
   min-height: 44px;
 }
 .mobile :is(.chat-header, .chat-list-head, .composer-bar, .dialog-head, .chat-list-title, .settings-heading) :is(.icon-button, .square-primary),
 .mobile :is(.ai-file-chips .icon-button, .ai-job-cancel) { min-width: 44px; }
-.mobile .choice-indicator { width: 22px; }
 .mobile .choice { border-radius: 4px; }
 .mobile .choice > span:not(.avatar, .switch-track) { flex: 1; }
 .mobile .setting-switch > .switch-track { flex: none; width: 51px; height: 31px; }
@@ -128,7 +127,8 @@
 .mobile .message-avatar { display: grid; place-items: center; flex: none; width: 44px; height: 44px; margin: -6px; }
 .mobile .message-delivery:not(:has(> :not(.sr-only))) { display: none; }
 .mobile .message-delivery { width: 32px; height: 36px; inset-inline-end: calc(100% + 2px); }
-.mobile .mine .message-body:has(.message-delivery > :not(.sr-only)) { max-width: min(83%, 630px, 100% - 64px); }
+/* Reserve the same gutter before the delayed indicator appears and after acknowledgement. */
+.mobile .mine .message-body:has(.message-delivery) { max-width: min(83%, 630px, 100% - 64px); }
 .mobile .rich-code-actions > button.icon-button {
   width: 44px; min-width: 44px; height: 44px; margin: -6px -4px; border-radius: 0;
 }
@@ -137,7 +137,6 @@
 .mobile .builtin-effort .builtin-effort-button, .mobile .builtin-attach-button,
 .mobile .builtin-model-trigger, .mobile .builtin-popover-item { min-width: 44px; min-height: 44px; }
 .mobile .builtin-popover-inline-actions .text-button { min-height: 44px; }
-.mobile .builtin-effort-control input[type="range"] { height: 44px; }
 .mobile .builtin-chat-chip { height: 46px; }
 .mobile .builtin-chat-chip-remove { width: 44px; height: 44px; }
 
@@ -148,22 +147,29 @@
 .mobile .chat-view .composer-plus { width: 44px; min-width: 44px; height: 44px; }
 .mobile .composer-bar { padding: 2px 0; }
 .mobile .send-button { min-height: 44px; }
+.mobile .composer .button.send-button.send-icon-button, .mobile .chat-view .composer-input .composer-plus {
+  width: 44px; min-width: 44px; height: 44px; min-height: 44px;
+}
+.mobile .chat-view .composer-input:has(.send-icon-button) { --composer-leading: 44px; --composer-text-inset: 12px; border-radius: 27px; }
+.mobile .chat-list-title .icon-button, .mobile .chat-header .icon-button { min-width: 44px; height: 44px; }
+.mobile .app-menu button, .mobile .drawer-action, .mobile .dialog-head .icon-button { min-height: 44px; }
+.mobile .dialog-head .icon-button { min-width: 44px; }
 .mobile .chat-header { min-height: 52px; gap: 4px; padding-inline: 6px 8px; }
 .mobile .chat-header .button { min-height: 44px; }
 @media (max-width: 480px) {
-  .mobile .builtin-assistant .chat-header { min-height: 60px; }
-  .mobile .builtin-heading { display: grid; grid-template-columns: minmax(0, 1fr); gap: 0; }
-  .mobile .builtin-model-trigger { position: relative; padding-inline: 0 4px; min-height: 26px; height: 26px; }
-  .mobile .builtin-model-trigger::before { content: ""; position: absolute; inset: -15px -1px -5px; }
+  .mobile .builtin-heading:has(.builtin-model-picker) {
+    display: grid; grid-template-columns: auto minmax(0, 1fr); row-gap: 0;
+  }
+  .mobile .builtin-heading .assistant-avatar { grid-row: span 2; }
+  .mobile .builtin-heading:has(.builtin-model-picker) h2 { max-width: 100%; padding-top: 6px; }
+  .mobile .builtin-model-picker { max-width: 100%; }
+  .mobile .builtin-model-trigger { padding-inline: 0 4px; }
   .mobile .private-chat .chat-header { flex-wrap: wrap; padding-block: 4px 8px; row-gap: 0; }
   .mobile .private-chat .chat-heading { display: contents; }
   .mobile .private-chat .chat-heading h2 { flex: 1; min-width: 0; }
   .mobile .private-chat .chat-heading [role="status"] { order: 1; flex-basis: 100%; text-align: center; }
   .mobile .private-chat .chat-header .button { padding-inline: 10px; font-size: 14px; }
   .mobile .composer .send-button { min-width: 64px; width: auto; }
-}
-@media (max-width: 360px) {
-  .mobile .chat-file-card:not(:has(.verified, .inline-error)) .file-download-actions button:not(:disabled) span { display: none; }
 }
 .mobile .segmented { width: 100%; }
 .mobile .segmented-item { flex: 1 1 0; min-width: 0; min-height: 44px; padding: 6px 8px; font-size: .8125rem; }
@@ -215,6 +221,7 @@
 .mobile .drawer-members .drawer-action:has(.avatar) {
   display: grid; justify-items: center; gap: 4px; text-align: center; overflow-wrap: anywhere;
 }
+.mobile .drawer-members ul .drawer-action > .drawer-chevron { display: none; }
 
 .mobile .mobile-split dialog.dialog-page[open] { inset-inline-start: calc(var(--phone-left) + var(--split-width)); }
 

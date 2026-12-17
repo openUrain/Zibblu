@@ -11,7 +11,7 @@
 <p><strong>A calmer place for conversations, resumable files, and private LAN sessions.</strong></p>
 
 <p>
-  <a href="https://github.com/openUrain/Zibblu/releases/tag/v0.1.15"><img src="https://img.shields.io/badge/Release-v0.1.15-6744b4?style=flat-square" alt="Release v0.1.15"></a>
+  <a href="https://github.com/openUrain/Zibblu/releases/tag/v0.1.15"><img src="https://img.shields.io/badge/Release-v0.1.15-076ede?style=flat-square" alt="Release v0.1.15"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20%C2%B7%20Linux%20%C2%B7%20Android%20%C2%B7%20iOS-241b3d?style=flat-square" alt="Windows, Linux, Android, and iOS">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-4e4663?style=flat-square" alt="License Apache-2.0"></a>
 </p>
@@ -33,11 +33,11 @@
 <br>
 
 <p align="center">
-  <a href="assets/showcase/02-desktop-chat.png">
-    <img src="assets/showcase/02-desktop-chat.png" width="96%" alt="Zibblu Windows three-pane desktop conversation showing chat list, Markdown message rendering, and floating composer">
+  <a href="assets/showcase/preview-chat.png">
+    <img src="assets/showcase/preview-chat.png" width="96%" alt="Zibblu chat with an unread group, a muted group and a PDF file card">
   </a>
   <br>
-  <sub>Windows desktop client · Three-pane conversation workspace · Click to inspect full screenshot</sub>
+  <sub>Windows interface preview · Sample conversations · The current release may look different</sub>
 </p>
 
 <br>
@@ -51,18 +51,18 @@
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <a href="assets/showcase/04-compact-chat.png">
-        <img src="assets/showcase/04-compact-chat.png" alt="Zibblu compact desktop window with Markdown formatting and explicit @assistant AI context selector" width="88%">
+      <a href="assets/showcase/preview-compact.png">
+        <img src="assets/showcase/preview-compact.png" alt="A compact Zibblu conversation with a PDF map" width="88%">
       </a>
       <br>
-      <sub><strong>Compact layout &amp; read-only AI</strong> — Rich Markdown rendering with explicit per-request <code>@name</code> context selection.</sub>
+      <sub><strong>Compact chat</strong> · Open a downloaded document from its card. Choose Save As to keep a separate copy.</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <a href="assets/showcase/03-private-lan.png">
-        <img src="assets/showcase/03-private-lan.png" alt="Zibblu dark Private LAN mode discovering devices on the local network" width="88%">
+      <a href="assets/showcase/preview-private.png">
+        <img src="assets/showcase/preview-private.png" alt="Preview of a private chat on a local network" width="88%">
       </a>
       <br>
-      <sub><strong>Private LAN mode</strong> — Dedicated dark surface for opt-in, encrypted direct local-network text sessions.</sub>
+      <sub><strong>Private LAN chat</strong> · A separate dark view for encrypted text after both people agree to connect.</sub>
     </td>
   </tr>
 </table>
@@ -72,7 +72,15 @@
 - **Local-first history.** Ordinary messages received by a device are stored in its local SQLite profile, keeping saved conversations readable offline.
 - **Resumable, verified file sharing.** Send files and folders, resume interrupted downloads, and verify completed transfers with SHA-256 integrity checks.
 - **Private LAN chat.** Start a separate, consent-based, mutual-TLS encrypted text session directly between verified devices on an allowed local network—with no internet relay or silent fallback.
-- **Scoped read-only AI.** Mention a configured assistant (`@name`) in an ordinary chat, review the exact messages, optional text files, and provider disclosure for that single request. Assistants cannot modify history or files, and cloud AI has no access to Private LAN sessions.
+- **Read-only AI.** In a regular Windows chat, ask `@name` about that conversation. Searching another conversation needs your approval. In Zibblu Assistant, attach chats or turn on the globe for one web question on supported models. Your AI provider may charge for this. Private LAN chats stay out of cloud AI.
+
+### In the Windows preview
+
+Select the folder icon in Files to locate a document on your computer. Right-click and choose **Save as** to keep an editable copy.
+
+Open a video and choose the scissors. Right-click a clip and choose **Unlink** to edit the soundtrack separately. Select the audio clip to fade either end. Press **Ctrl+M** to export an MP4, or use **Export audio** for M4A, MP3 or WAV.
+
+[![Video editor with linked picture and sound tracks](assets/showcase/preview-editor.png)](assets/showcase/preview-editor.png)
 
 <br>
 
@@ -96,7 +104,7 @@
 | **Android** | arm64-v8a (test-signed APK) | [Zibblu_0.1.15_android-arm64-v8a-debug.apk](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_android-arm64-v8a-debug.apk) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
 | **iOS** | iOS 16.4+ · arm64 (unsigned IPA) | [Zibblu_0.1.15_ios-arm64-unsigned.ipa](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_ios-arm64-unsigned.ipa) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
 
-Install and launch Zibblu, then sign in or create an account on **Zibblu Online**. To connect to your own compatible server, choose **Advanced** at sign-in and enter its HTTPS origin. Verify every download against [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS):
+Sign in or create an account on **Zibblu Online**. To use a compatible server, enter its HTTPS origin under **Advanced** in v0.1.15 or select **+** beside the server icons in the preview. Verify every download against [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS):
 
 - **Windows**: The setup executable is unsigned and installs Microsoft WebView2 on demand if missing.
 - **Linux**: Install on Debian / Ubuntu amd64 with `sudo apt install ./Zibblu_0.1.15_linux-amd64.deb`.
@@ -104,11 +112,22 @@ Install and launch Zibblu, then sign in or create an account on **Zibblu Online*
 - **iOS**: The `.ipa` is unsigned and must be signed with your own Apple Developer certificate or sideloading tool (such as AltStore, SideStore, or Sideloadly).
 
 <p align="center">
-  <a href="assets/showcase/01-sign-in.png">
-    <img src="assets/showcase/01-sign-in.png" alt="Zibblu Windows sign-in and account selection screen" width="760">
+  <a href="assets/showcase/preview-signin.png">
+    <img src="assets/showcase/preview-signin.png" alt="Choose a server, enter a password or switch to a QR code" width="316">
+  </a>
+  <a href="assets/showcase/preview-accounts.png">
+    <img src="assets/showcase/preview-accounts.png" alt="Saved accounts for the selected server and the Add account tile" width="316">
   </a>
   <br>
-  <sub>Windows sign-in · Switch accounts or connect directly to a self-hosted server</sub>
+  <sub>Windows preview · Select a server, then sign in or choose a saved account</sub>
+</p>
+
+<p align="center">
+  <a href="assets/showcase/preview-settings.png">
+    <img src="assets/showcase/preview-settings.png" alt="General settings with language choices and close button previews" width="640">
+  </a>
+  <br>
+  <sub>Windows preview · Settings opens in a separate window so you can keep chatting.</sub>
 </p>
 
 <br>

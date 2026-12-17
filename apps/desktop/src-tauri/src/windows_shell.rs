@@ -8,7 +8,10 @@ use std::{
     fs::{File, TryLockError},
     os::windows::ffi::{OsStrExt, OsStringExt},
     path::Path,
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread,
     time::Duration,
 };
@@ -28,7 +31,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     GetDiskFreeSpaceExW, GetVolumeNameForVolumeMountPointW, GetVolumePathNameW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, IsIconic, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindowAsync,
+    FindWindowW, IsIconic, IsWindowVisible, SW_HIDE, SW_RESTORE, SW_SHOW, SetForegroundWindow,
+    ShowWindowAsync,
 };
 
 const TRAY_ID: &str = "zibblu-tray";
@@ -128,44 +132,174 @@ pub(crate) fn claim_profile(data: &Path) -> anyhow::Result<Option<(File, String)
     anyhow::bail!("Another Zibblu instance is already using this data directory.");
 }
 
-pub(crate) fn center_on_startup(
+#[derive(Default)]
+struct MainLayout {
+    workspace_requested: AtomicBool,
+    frame: Mutex<MainFrame>,
+}
+
+#[derive(Default)]
+struct MainFrame {
+    workspace: bool,
+    restored_size: Option<LogicalSize<f64>>,
+    maximized: bool,
+}
+
+pub(crate) fn initial_main_window(app: &AppHandle, workspace: &WindowConfig) -> WindowConfig {
+    app.manage(MainLayout::default());
+    crate::utility_window::sign_in_config(workspace)
+}
+
+pub(crate) fn set_workspace_visible(app: &AppHandle, workspace: bool) {
+    let layout = app.state::<MainLayout>();
+    layout
+        .workspace_requested
+        .store(workspace, Ordering::Release);
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || apply_pending_layout(&handle));
+}
+
+pub(crate) fn apply_pending_layout(app: &AppHandle) {
+    let Some(layout) = app.try_state::<MainLayout>() else {
+        return;
+    };
+    // Changing the frame can itself dispatch a resize event.
+    let Ok(mut frame) = layout.frame.try_lock() else {
+        return;
+    };
+    let workspace = layout.workspace_requested.load(Ordering::Acquire);
+    if workspace == frame.workspace {
+        return;
+    }
+    let Some(window) = app.get_webview_window("main") else {
+        return;
+    };
+    let Ok(handle) = window.hwnd() else {
+        return;
+    };
+    // The tray hides the HWND outside Tauri. Resizing a maximized or minimized
+    // window can show it, so defer until the user actually restores the window.
+    if unsafe { IsWindowVisible(handle.0) == 0 || IsIconic(handle.0) != 0 } {
+        return;
+    }
+    if let Err(error) = frame.switch(&window, workspace) {
+        eprintln!("Could not change the main window layout: {error}");
+    }
+}
+
+impl MainFrame {
+    fn switch(&mut self, window: &WebviewWindow, workspace: bool) -> tauri::Result<()> {
+        let config = &window.app_handle().config().app.windows[0];
+        let maximized = window.is_maximized()?;
+        if maximized {
+            window.unmaximize()?;
+        }
+        let target = if workspace {
+            let mut target = config.clone();
+            if let Some(size) = self.restored_size {
+                target.width = size.width;
+                target.height = size.height;
+            }
+            target
+        } else {
+            self.maximized = maximized;
+            self.restored_size = Some(window.inner_size()?.to_logical(window.scale_factor()?));
+            crate::utility_window::sign_in_config(config)
+        };
+        window.set_resizable(target.resizable)?;
+        window.set_maximizable(target.maximizable)?;
+        place_main_window(window, &target, false)?;
+        if workspace && self.maximized {
+            window.maximize()?;
+        }
+        self.workspace = workspace;
+        Ok(())
+    }
+}
+
+pub(crate) fn place_main_window(
     window: &WebviewWindow,
     config: &WindowConfig,
+    startup: bool,
 ) -> tauri::Result<()> {
+    let minimum = LogicalSize::new(
+        config.min_width.unwrap_or_default(),
+        config.min_height.unwrap_or_default(),
+    );
+    let requested = LogicalSize::new(
+        config.width.max(minimum.width),
+        config.height.max(minimum.height),
+    );
     let Some(monitor) = window.current_monitor()?.or(window.primary_monitor()?) else {
-        return Ok(());
+        window.set_min_size(Some(minimum))?;
+        return window.set_size(requested);
     };
     let area = monitor.work_area();
+    let scale = monitor.scale_factor();
+    let size = requested.to_physical::<u32>(scale);
     let inner = window.inner_size()?;
     let outer = window.outer_size()?;
+    let center = if startup {
+        PhysicalPosition::new(
+            area.position.x + (area.size.width / 2) as i32,
+            area.position.y + (area.size.height / 2) as i32,
+        )
+    } else {
+        let origin = window.outer_position()?;
+        PhysicalPosition::new(
+            origin.x + (outer.width / 2) as i32,
+            origin.y + (outer.height / 2) as i32,
+        )
+    };
+    let frame = PhysicalSize::new(
+        outer.width.saturating_sub(inner.width),
+        outer.height.saturating_sub(inner.height),
+    );
     let available = PhysicalSize::new(
-        area.size
-            .width
-            .saturating_sub(outer.width.saturating_sub(inner.width)),
-        area.size
-            .height
-            .saturating_sub(outer.height.saturating_sub(inner.height)),
+        area.size.width.saturating_sub(frame.width),
+        area.size.height.saturating_sub(frame.height),
     );
     let fitted = PhysicalSize::new(
-        inner.width.min(available.width),
-        inner.height.min(available.height),
+        size.width.min(available.width),
+        size.height.min(available.height),
     );
-    if fitted != inner {
-        let max_logical = fitted.to_logical::<f64>(monitor.scale_factor());
+    let position = |outer: PhysicalSize<u32>| {
+        PhysicalPosition::new(
+            (center.x - (outer.width / 2) as i32).clamp(
+                area.position.x,
+                area.position.x + area.size.width.saturating_sub(outer.width) as i32,
+            ),
+            (center.y - (outer.height / 2) as i32).clamp(
+                area.position.y,
+                area.position.y + area.size.height.saturating_sub(outer.height) as i32,
+            ),
+        )
+    };
+    // Move the small window before growing it near a display edge. Growing
+    // first can move most of the HWND onto a monitor with a different DPI.
+    let growing = fitted.width > inner.width || fitted.height > inner.height;
+    let destination = position(PhysicalSize::new(
+        fitted.width + frame.width,
+        fitted.height + frame.height,
+    ));
+    if growing {
+        window.set_position(destination)?;
+    }
+    if !startup || fitted != size {
+        let max_logical = available.to_logical::<f64>(scale);
         window.set_min_size(Some(LogicalSize::new(
-            config.min_width.unwrap_or_default().min(max_logical.width),
-            config
-                .min_height
-                .unwrap_or_default()
-                .min(max_logical.height),
+            minimum.width.min(max_logical.width),
+            minimum.height.min(max_logical.height),
         )))?;
+    }
+    if fitted != inner {
         window.set_size(fitted)?;
     }
-    let outer = window.outer_size()?;
-    window.set_position(PhysicalPosition::new(
-        area.position.x + (area.size.width.saturating_sub(outer.width) / 2) as i32,
-        area.position.y + (area.size.height.saturating_sub(outer.height) / 2) as i32,
-    ))
+    let actual = position(window.outer_size()?);
+    if !growing || actual != destination {
+        window.set_position(actual)?;
+    }
+    Ok(())
 }
 
 fn show_main(window: HWND) {

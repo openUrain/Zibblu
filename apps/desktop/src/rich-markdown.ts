@@ -1,4 +1,5 @@
-import type { Element, Root as HtmlRoot } from "hast";
+import type { Element, ElementContent, Root as HtmlRoot } from "hast";
+import type { WebSource } from "./ai-api";
 import { fromHtmlIsomorphic } from "hast-util-from-html-isomorphic";
 import katex from "katex";
 import type { Nodes, Root } from "mdast";
@@ -27,7 +28,7 @@ const normalMessages = new WeakMap<object, ParsedMessage>();
 const maxSource = 64 * 1024;
 const maxNodes = 4096;
 const maxSummary = 140;
-const markdownHints = /[\\`_*~#[\]<>$&|]|(?:^|\n)(?:[ \t]{2}|[-+]|\d{1,9}[.)] )|https?:\/\/|www\./i;
+const markdownHints = /[【】\\`_*~#[\]<>$&|]|(?:^|\n)(?:[ \t]{2}|[-+]|\d{1,9}[.)] )|https?:\/\/|www\./i;
 
 export function safeWebUrl(source: string) {
   if (!/^https?:\/\//i.test(source) || source.length > 4096) return undefined;
@@ -89,15 +90,64 @@ function parse(source: string, key?: object): ParsedMessage {
   return result;
 }
 
-export function renderMessage(source: string, key?: object): HtmlRoot | null {
-  const parsed = parse(source, key);
-  if (parsed.rendered !== undefined) return parsed.rendered;
-  try {
-    parsed.rendered = parsed.tree ? renderer.runSync(parsed.tree) : null;
-  } catch {
-    parsed.rendered = null;
+// A provider may return a plain [1] and a separate URL annotation. Do not
+// infer citations from numbering, change shared text, or mutate cached markup.
+function citeMarkers(tree: HtmlRoot, source: string, sources: WebSource[]): HtmlRoot {
+  if (!sources.some(item => item.marks?.length)) return tree;
+  // Provider positions count characters. HAST offsets count UTF-16 code units.
+  const offsets = [0];
+  for (const char of source) offsets.push(offsets[offsets.length - 1] + char.length);
+  const marks = new Map<number, { end: number; href: string }>();
+  for (const item of sources) {
+    const href = safeWebUrl(item.url);
+    if (!href) continue;
+    for (const [first, last] of item.marks ?? []) {
+      if (!(first >= 0 && last > first && last - first <= 7 && last < offsets.length)) continue;
+      const start = offsets[first], end = offsets[last];
+      if (!/^(?:\[\d{1,3}\]|\[\[\d{1,3}\]\]|【\d{1,3}】)$/.test(source.slice(start, end))) continue;
+      const old = marks.get(start);
+      // Conflicting annotations have no unambiguous destination.
+      marks.set(start, { end, href: old && (old.href !== href || old.end !== end) ? "" : href });
+    }
   }
-  return parsed.rendered;
+  if (!marks.size) return tree;
+  const ordered = [...marks.entries()].sort(([a], [b]) => a - b);
+  function decorate(node: Element): Element {
+    if (["a", "pre", "code", "span", "math"].includes(node.tagName)) return node;
+    const children: ElementContent[] = [];
+    for (const child of node.children) {
+      const start = child.position?.start.offset;
+      if (child.type !== "text" || start === undefined || !source.startsWith(child.value, start)) {
+        children.push(child.type === "element" ? decorate(child) : child);
+        continue;
+      }
+      const finish = start + child.value.length;
+      let cursor = start;
+      for (const [index, { end, href }] of ordered) {
+        if (index >= finish) break;
+        if (!href || index < cursor || end > finish) continue;
+        if (index > cursor) children.push({ type: "text", value: source.slice(cursor, index) });
+        children.push({ type: "element", tagName: "a", properties: { href },
+          children: [{ type: "text", value: source.slice(index, end) }] });
+        cursor = end;
+      }
+      if (cursor < finish) children.push({ type: "text", value: source.slice(cursor, finish) });
+    }
+    return { ...node, children };
+  }
+  return { ...tree, children: tree.children.map(child => child.type === "element" ? decorate(child) : child) };
+}
+
+export function renderMessage(source: string, key?: object, webSources?: WebSource[]): HtmlRoot | null {
+  const parsed = parse(source, key);
+  if (parsed.rendered === undefined) {
+    try {
+      parsed.rendered = parsed.tree ? renderer.runSync(parsed.tree) : null;
+    } catch {
+      parsed.rendered = null;
+    }
+  }
+  return parsed.rendered && webSources?.length ? citeMarkers(parsed.rendered, source, webSources) : parsed.rendered;
 }
 
 export function reuseMessageRendering(previous: object, current: object, source: string | null) {

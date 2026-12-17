@@ -8,7 +8,7 @@ fi
 
 icons=$(mktemp -d)
 trap 'rm -rf "$icons"' EXIT
-npm run tauri -- icon src-tauri/icons/icon.png --ios-color '#6343aa' --output "$icons"
+npm run tauri -- icon src-tauri/icons/icon.svg --ios-color '#087cf0' --output "$icons"
 cp "$icons"/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
 cp src-tauri/ios/ZibbluNative.swift src-tauri/ios/PrivacyInfo.xcprivacy src-tauri/gen/apple/Sources/
 

@@ -70,6 +70,9 @@ pub struct Transfer {
     pub error: Option<String>,
     #[serde(default)]
     pub sharer: Option<User>,
+    // Only the activity is exposed to the UI. The chosen path stays in the native job.
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub saving_as: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<i64>,
 }
@@ -103,6 +106,8 @@ struct Job {
     #[serde(flatten)]
     transfer: Transfer,
     destination: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    background: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     overwrite: Option<OverwriteTarget>,
     #[serde(default)]
@@ -159,9 +164,11 @@ impl Job {
                 received: 0,
                 error: None,
                 sharer: None,
+                saving_as: false,
                 created_at: None,
             },
             destination: None,
+            background: false,
             overwrite: None,
             publishing: false,
             retry_at: 0,
@@ -176,6 +183,128 @@ impl Job {
 }
 
 impl Client {
+    pub fn enable_auto_downloads(&self) {
+        self.auto_downloads.store(true, Ordering::Relaxed);
+    }
+
+    pub(super) fn should_auto_download(&self, message: &Message, now: i64) -> bool {
+        if message.sender.id == self.user.id
+            || message.ai_provider.is_some()
+            || message.recalled
+            || message.expired.is_some()
+            || message.expires_at.is_some_and(|expiry| expiry <= now)
+        {
+            return false;
+        }
+        let Some(file) = &message.attachment else {
+            return false;
+        };
+        // Match the client's media gallery, including formats with no inline preview.
+        file.kind == crate::AttachmentKind::Folder
+            || !file.name.rsplit_once('.').is_some_and(|(_, ext)| {
+                matches!(
+                    ext.to_ascii_lowercase().as_str(),
+                    "png"
+                        | "apng"
+                        | "jpg"
+                        | "jpeg"
+                        | "gif"
+                        | "webp"
+                        | "bmp"
+                        | "avif"
+                        | "heic"
+                        | "heif"
+                        | "tif"
+                        | "tiff"
+                        | "svg"
+                        | "ico"
+                        | "mp4"
+                        | "m4v"
+                        | "webm"
+                        | "mov"
+                        | "avi"
+                        | "mkv"
+                        | "wmv"
+                        | "flv"
+                        | "mpg"
+                        | "mpeg"
+                        | "3gp"
+                        | "ogv"
+                )
+            })
+    }
+
+    pub(super) async fn queue_incoming_file(
+        db: &mut SqliteConnection,
+        message: Message,
+    ) -> Result<bool> {
+        let Some(file) = message.attachment else {
+            return Ok(false);
+        };
+        let mut job = Job::new(file, message.conversation_id, Direction::Download);
+        job.background = true;
+        job.transfer.status = TransferStatus::Queued;
+        job.transfer.sharer = Some(message.sender);
+        // Use the final directory and message state, after same-page recalls and deduplication.
+        let inserted = sqlx::query(
+            "INSERT OR IGNORE INTO transfers (id, direction, payload)
+             SELECT ?1, 'download', ?2 FROM preview_eligible p
+             WHERE p.seq = ?3 AND p.attachment_id = ?1
+               AND NOT EXISTS (SELECT 1 FROM cancelled_downloads WHERE id = ?1)
+               AND NOT EXISTS (SELECT 1 FROM conversation_prefs
+                   WHERE conversation_id = p.conversation_id AND hidden_at_seq >= ?3)
+               AND NOT EXISTS (SELECT 1 FROM media_refs r JOIN media_files f ON f.id = r.file_id
+                   WHERE r.ref_kind = 'message' AND r.ref_id = CAST(?3 AS TEXT)
+                     AND r.variant = 'attachment' AND f.status = 'available')",
+        )
+        .bind(job.transfer.attachment.id.to_string())
+        .bind(serde_json::to_string(&job)?)
+        .bind(message.seq)
+        .execute(db)
+        .await?;
+        Ok(inserted.rows_affected() > 0)
+    }
+
+    pub(super) async fn cancel_message_download(
+        db: &mut SqliteConnection,
+        id: &str,
+        recalled: bool,
+        cancelled: &mut Vec<Uuid>,
+    ) -> Result<()> {
+        // Local deletion preserves an explicit Save As. A recall also stops pending exports.
+        let deleted = sqlx::query(
+            "DELETE FROM transfers WHERE id = ? AND direction = 'download'
+             AND (? OR json_extract(payload, '$.destination') IS NULL)",
+        )
+        .bind(id)
+        .bind(recalled)
+        .execute(&mut *db)
+        .await?;
+        if recalled || deleted.rows_affected() > 0 {
+            sqlx::query("INSERT OR IGNORE INTO cancelled_downloads (id) VALUES (?)")
+                .bind(id)
+                .execute(db)
+                .await?;
+            cancelled.push(Uuid::parse_str(id)?);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn finish_cancelled_downloads(
+        &self,
+        workers: &HashMap<JobKey, Active>,
+        downloads: Vec<Uuid>,
+    ) {
+        for id in downloads {
+            let key = (id, Direction::Download);
+            if let Some(active) = workers.get(&key) {
+                active.stop.store(true, Ordering::Relaxed);
+            } else {
+                let _ = fs::remove_file(self.spool(key)).await;
+            }
+        }
+    }
+
     pub async fn hide_pending_upload(&self, conversation: Uuid, id: Uuid) -> Result<()> {
         self.ensure_open()?;
         let prepare = self.prepare_gate.lock().await;
@@ -299,6 +428,7 @@ impl Client {
                     AND json_extract(payload, '$.status') <> 'complete'")
                     .bind(id).bind(&chat).execute(&mut *tx).await?;
                 if !delete_chat {
+                    Self::cancel_message_download(&mut tx, id, false, &mut downloads).await?;
                     // An already requested external save owns its original independently of the message.
                     sqlx::query("INSERT OR IGNORE INTO media_refs (file_id, ref_kind, ref_id, conversation_id, attachment_id, variant, created_at)
                         SELECT r.file_id, 'download', ?1, r.conversation_id, r.attachment_id, r.variant, ?3
@@ -347,14 +477,7 @@ impl Client {
             media_store::cleanup_unreferenced_video_partials_in_tx(&mut tx, &chat, &mut media_paths).await?;
         }
         tx.commit().await?;
-        for id in downloads {
-            let key = (id, Direction::Download);
-            if let Some(active) = workers.get(&key) {
-                active.stop.store(true, Ordering::Relaxed);
-            } else {
-                let _ = fs::remove_file(self.spool(key)).await;
-            }
-        }
+        self.finish_cancelled_downloads(&workers, downloads).await;
         drop(workers);
         {
             let jobs = self.original_video_jobs.lock().await;
@@ -442,31 +565,94 @@ impl Client {
         let job = self.job((id, Direction::Download)).await?
             .filter(|job| job.transfer.status == TransferStatus::Complete && job.transfer.attachment == file)
             .context("Save this attachment before opening it")?;
-        let path = job.destination.context("The save location is unavailable")?;
-        let verified = tokio::task::spawn_blocking(move || verify_file(&path, &file).ok().map(|()| (path, file)))
-            .await?;
+        let Some(path) = job.destination else {
+            return Ok(None);
+        };
+        let verified = tokio::task::spawn_blocking(move || {
+            verify_file(&path, &file).ok().map(|()| (path, file))
+        })
+        .await?;
         self.ensure_open()?;
         let Some((path, file)) = verified else { return Ok(None) };
         ensure!(self.attachment(id).await?.attachment == Some(file), "This attachment is unavailable");
         Ok(Some(path))
     }
 
+    pub async fn verified_attachment_path(&self, id: Uuid) -> Result<Option<PathBuf>> {
+        let message = self.preview_attachment(id).await?;
+        let file = message
+            .attachment
+            .filter(Attachment::is_valid)
+            .context("Invalid attachment")?;
+        let Some((row, path, _)) = self
+            .verified_media_path(
+                message.conversation_id,
+                message.seq,
+                Some(id),
+                MediaVariant::for_attachment(&file),
+                &file.sha256,
+                false,
+            )
+            .await?
+        else {
+            if message.local_file {
+                self.history_changed();
+            }
+            return Ok(None);
+        };
+        // Hash against the message itself. A matching cache index alone cannot authorize opening a file.
+        let verified = tokio::task::spawn_blocking(move || {
+            verify_file(&path, &file).ok().map(|()| (path, file))
+        })
+        .await?;
+        let Some((path, file)) = verified else {
+            self.mark_media_status(row, "corrupted").await;
+            self.history_changed();
+            return Ok(None);
+        };
+        let current = self.preview_attachment(id).await?;
+        ensure!(
+            current.seq == message.seq
+                && current.conversation_id == message.conversation_id
+                && current.attachment.as_ref() == Some(&file),
+            "This attachment is unavailable"
+        );
+        Ok(Some(path))
+    }
+
     pub async fn transfers(&self) -> Result<Vec<Transfer>> {
+        self.read_transfers(true).await
+    }
+
+    /// The timeline already reports managed files through Message::local_file.
+    pub async fn transfers_for_ui(&self) -> Result<Vec<Transfer>> {
+        self.read_transfers(false).await
+    }
+
+    async fn read_transfers(&self, include_managed_files: bool) -> Result<Vec<Transfer>> {
         let rows: Vec<(String, Option<String>)> = sqlx::query_as(
             "SELECT t.payload, json_extract(i.payload, '$.sender') FROM transfers t
              LEFT JOIN inbox i ON t.id = i.attachment_id
              WHERE (json_extract(t.payload, '$.status') <> 'complete'
                 OR NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.attachment_id = t.id))
+                AND (? OR t.direction <> 'download' OR json_extract(t.payload, '$.status') <> 'complete'
+                    OR json_extract(t.payload, '$.destination') IS NOT NULL
+                    OR EXISTS (SELECT 1 FROM media_refs r WHERE r.attachment_id = t.id
+                        AND r.ref_kind = 'message' AND r.variant IN ('image_original', 'video_original')))
                 AND NOT EXISTS (SELECT 1 FROM local_suppressed_sends s WHERE s.kind = 'upload' AND t.direction = 'upload' AND s.id = t.id)
                 AND ((t.direction = 'download' AND json_extract(t.payload, '$.status') <> 'complete')
                     OR NOT EXISTS (SELECT 1 FROM local_deleted_messages d WHERE d.attachment_id = t.id))
              ORDER BY t.rowid DESC",
         )
+        .bind(include_managed_files)
         .fetch_all(&self.db)
         .await?;
         rows.into_iter()
             .map(|(json, sender)| {
-                let mut transfer = serde_json::from_str::<Job>(&json)?.transfer;
+                let job = serde_json::from_str::<Job>(&json)?;
+                let mut transfer = job.transfer;
+                transfer.saving_as =
+                    job.destination.is_some() && transfer.direction == Direction::Download;
                 if transfer.sharer.is_none() {
                     transfer.sharer = if transfer.direction == Direction::Upload {
                         Some(self.user.clone())
@@ -1385,7 +1571,11 @@ impl Client {
         id: Uuid,
         destination: PathBuf,
     ) -> Result<Transfer> {
-        self.queue_download_to(id, destination, None).await
+        self.queue_download_to(id, Some(destination), None).await
+    }
+
+    pub async fn queue_managed_download(self: &Arc<Self>, id: Uuid) -> Result<Transfer> {
+        self.queue_download_to(id, None, None).await
     }
 
     #[cfg(windows)]
@@ -1397,32 +1587,65 @@ impl Client {
         // Only pass a path returned by the native save dialog with overwrite confirmation.
         let path = destination.clone();
         let overwrite = tokio::task::spawn_blocking(move || overwrite_target(&path, 0)).await??;
-        self.queue_download_to(id, destination, overwrite).await
+        self.queue_download_to(id, Some(destination), overwrite)
+            .await
     }
 
     async fn queue_download_to(
         self: &Arc<Self>,
         id: Uuid,
-        destination: PathBuf,
+        destination: Option<PathBuf>,
         overwrite: Option<OverwriteTarget>,
     ) -> Result<Transfer> {
         let _prepare = self.prepare_gate.lock().await;
         self.ensure_open()?;
-        if overwrite.is_none() {
-            ensure_new_destination(&destination)?;
+        if let Some(path) = &destination
+            && overwrite.is_none()
+        {
+            ensure_new_destination(path)?;
         }
-        let message = self.attachment(id).await?;
+        let key = (id, Direction::Download);
+        let mut workers = self.workers.lock().await;
+        let mut existing = self.job(key).await?;
+        if let Some(job) = &existing {
+            if destination.is_none()
+                && (workers.contains_key(&key)
+                    || (job.destination.is_some()
+                        && !matches!(
+                            job.transfer.status,
+                            TransferStatus::Complete | TransferStatus::Expired
+                        )))
+            {
+                self.preview_attachment(id).await?;
+                return Ok(job.transfer.clone());
+            }
+            // A user-selected export can take over the partial file without competing for its spool.
+            if destination.is_some()
+                && job.destination.is_none()
+                && let Some(active) = workers.remove(&key)
+            {
+                active.stop.store(true, Ordering::Relaxed);
+                drop(workers);
+                active.task.await?;
+                self.ensure_open()?;
+                workers = self.workers.lock().await;
+                existing = self.job(key).await?;
+            }
+        }
+        let message = if destination.is_some() {
+            self.attachment(id).await?
+        } else {
+            self.preview_attachment(id).await?
+        };
         let file = message
             .attachment
             .filter(Attachment::is_valid)
             .context("Invalid attachment")?;
-        let key = (id, Direction::Download);
-        let mut workers = self.workers.lock().await;
         ensure!(
             !workers.contains_key(&key),
             "Pause this transfer before choosing another filename"
         );
-        let mut job = match self.job(key).await? {
+        let mut job = match existing {
             Some(job)
                 if !matches!(
                     job.transfer.status,
@@ -1436,7 +1659,8 @@ impl Client {
                 Job::new(file, message.conversation_id, Direction::Download)
             }
         };
-        job.destination = Some(destination);
+        job.destination = destination;
+        job.background = false;
         job.overwrite = overwrite;
         job.publishing = false;
         job.retry_at = 0;
@@ -1471,7 +1695,7 @@ impl Client {
         if workers.contains_key(&key)
             || matches!(
                 job.transfer.status,
-                TransferStatus::Complete | TransferStatus::Expired
+                TransferStatus::Complete | TransferStatus::Expired | TransferStatus::Running
             )
         {
             return Ok(job.transfer);
@@ -1489,6 +1713,7 @@ impl Client {
             workers.len() < MAX_RUNNING,
             "Pause a running transfer or wait for it to finish"
         );
+        job.background = false;
         self.launch(job, &mut workers).await
     }
 
@@ -1834,7 +2059,8 @@ impl Client {
                 json_extract(payload, '$.direct_forward.request.batch_id'),
                 id
              ))
-             FROM transfers WHERE json_extract(payload, '$.status') <> 'complete'",
+             FROM transfers WHERE json_extract(payload, '$.status') <> 'complete'
+               AND json_extract(payload, '$.background') IS NOT 1",
         )
         .fetch_one(&self.db)
         .await?;
@@ -1988,6 +2214,12 @@ impl Client {
                     job.retry_at = unix_millis() + 2_000;
                 }
             }
+            if job.background
+                && client.closed.load(Ordering::Relaxed)
+                && job.transfer.status == TransferStatus::Paused
+            {
+                job.transfer.status = TransferStatus::Queued;
+            }
             {
                 let mut workers = client.workers.lock().await;
                 let complete = job.transfer.status == TransferStatus::Complete;
@@ -2046,9 +2278,12 @@ impl Client {
             if available > 0 {
                 let rows: Vec<String> = sqlx::query_scalar(
                     "SELECT payload FROM transfers WHERE json_extract(payload, '$.status') = 'queued'
-                     AND coalesce(json_extract(payload, '$.retry_at'), 0) <= ? ORDER BY rowid LIMIT 16",
+                     AND coalesce(json_extract(payload, '$.retry_at'), 0) <= ?
+                     AND (? OR json_extract(payload, '$.background') IS NOT 1)
+                     ORDER BY coalesce(json_extract(payload, '$.background'), 0), rowid LIMIT 16",
                 )
                 .bind(unix_millis())
+                .bind(self.auto_downloads.load(Ordering::Relaxed))
                 .fetch_all(&self.db)
                 .await?;
                 for row in rows {
@@ -2056,6 +2291,10 @@ impl Client {
                         break;
                     }
                     let job: Job = serde_json::from_str(&row)?;
+                    // Background work goes last and leaves a slot for the next user action.
+                    if job.background && !workers.is_empty() {
+                        break;
+                    }
                     if !workers.contains_key(&job.key()) {
                         if job.transfer.direction == Direction::Upload && self.is_suppressed_upload(job.key().0).await? {
                             let confirmed: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM local_deleted_messages WHERE attachment_id = ?)")
@@ -2485,7 +2724,15 @@ impl Client {
     async fn download(&self, job: &mut Job, stop: &Arc<AtomicBool>) -> Result<TransferStatus> {
         let attachment = job.transfer.attachment.clone();
         let id = attachment.id;
-        let destination = job.destination.clone().context("Choose a save location")?;
+        let managed = job.destination.is_none();
+        if managed {
+            let message = self.preview_attachment(id).await?;
+            ensure!(
+                message.attachment.as_ref() == Some(&attachment)
+                    && message.conversation_id == job.transfer.conversation_id,
+                "This attachment is no longer available"
+            );
+        }
         let (seq, conv_str): (i64, String) =
             sqlx::query_as("SELECT seq, conversation_id FROM inbox WHERE attachment_id = ?1
                 UNION ALL SELECT seq, conversation_id FROM local_deleted_messages WHERE attachment_id = ?1")
@@ -2494,16 +2741,25 @@ impl Client {
                 .await?
                 .context("This attachment is no longer available")?;
         let conversation_id = Uuid::parse_str(&conv_str)?;
-        let is_hidden: bool =
-            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM hidden_messages WHERE seq = ?1)
-                OR EXISTS(SELECT 1 FROM local_deleted_messages WHERE seq = ?1)")
-                .bind(seq)
-                .fetch_one(&self.db)
-                .await?;
-        let revoked: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM recall_tombstones WHERE message_seq = ?1)
-            OR EXISTS(SELECT 1 FROM cancelled_downloads WHERE id = ?2)")
-            .bind(seq).bind(id.to_string()).fetch_one(&self.db).await?;
-        ensure!(!revoked && conversation_id == job.transfer.conversation_id, "This attachment is no longer available");
+        let is_hidden: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM hidden_messages WHERE seq = ?1)
+                OR EXISTS(SELECT 1 FROM local_deleted_messages WHERE seq = ?1)",
+        )
+        .bind(seq)
+        .fetch_one(&self.db)
+        .await?;
+        let revoked: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM recall_tombstones WHERE message_seq = ?1)
+            OR EXISTS(SELECT 1 FROM cancelled_downloads WHERE id = ?2)",
+        )
+        .bind(seq)
+        .bind(id.to_string())
+        .fetch_one(&self.db)
+        .await?;
+        ensure!(
+            !revoked && (!managed || !is_hidden) && conversation_id == job.transfer.conversation_id,
+            "This attachment is no longer available"
+        );
         let variant = MediaVariant::for_attachment(&attachment);
         let spool = self.spool(job.key());
         let has_local_ack: bool =
@@ -2511,8 +2767,11 @@ impl Client {
                 .bind(id.to_string())
                 .fetch_one(&self.db)
                 .await?;
-        if !job.publishing && job.overwrite.is_none() {
-            ensure_new_destination(&destination)?;
+        if let Some(destination) = &job.destination
+            && !job.publishing
+            && job.overwrite.is_none()
+        {
+            ensure_new_destination(destination)?;
         }
         let existing_cached = if is_hidden {
             let row: Option<(i64, String)> = sqlx::query_as(
@@ -2607,7 +2866,15 @@ impl Client {
             }
             output.sync_all().await.map_err(save_io_error)?;
             drop(output);
+            if managed {
+                ensure!(
+                    self.ensure_message_authorized_for_cache(conversation_id, seq)
+                        .await?,
+                    "This attachment is no longer available"
+                );
+            }
             if is_hidden || self.is_locally_deleted(seq).await? {
+                ensure!(!managed, "This attachment is no longer available");
                 let check_spool = spool.clone();
                 let check_att = attachment.clone();
                 if let Err(error) =
@@ -2650,7 +2917,7 @@ impl Client {
                         (Some(file_id), path, !has_local_ack)
                     }
                     Err(error) => {
-                        if self.is_locally_deleted(seq).await? {
+                        if !managed && self.is_locally_deleted(seq).await? {
                             // A single-message deletion may race the cache commit; retry the independent export.
                             return Ok(TransferStatus::Queued);
                         }
@@ -2663,7 +2930,7 @@ impl Client {
         };
         // Pin an active download ref so hiding the message cannot delete the backing file mid-export.
         let download_ref_id = id.to_string();
-        if let Some(file_id) = cached_file_id {
+        if !managed && let Some(file_id) = cached_file_id {
             self.pin_task_media_ref(
                 file_id,
                 "download",
@@ -2682,33 +2949,28 @@ impl Client {
                 OR EXISTS(SELECT 1 FROM cancelled_downloads WHERE id = ?2)")
                 .bind(seq).bind(id.to_string()).fetch_one(&self.db).await?;
             ensure!(!revoked, "This attachment is no longer available");
-            let recovering = job.publishing;
-            job.publishing = true;
-            self.store_job(job).await?;
-            let file = attachment.clone();
-            let overwrite = job.overwrite.clone();
-            let stop = stop.clone();
-            let saved = tokio::task::spawn_blocking(move || {
-                publish_download(
-                    &cached,
-                    &destination,
-                    &file,
-                    overwrite.as_ref(),
-                    recovering,
-                    &stop,
-                )
-            })
-            .await?;
-            let published = match saved {
-                Ok(published) => published,
-                Err(error) => {
+            if let Some(destination) = job.destination.clone() {
+                let recovering = job.publishing;
+                job.publishing = true;
+                self.store_job(job).await?;
+                let file = attachment.clone();
+                let overwrite = job.overwrite.clone();
+                let stop = stop.clone();
+                let saved = tokio::task::spawn_blocking(move || {
+                    publish_download(
+                        &cached,
+                        &destination,
+                        &file,
+                        overwrite.as_ref(),
+                        recovering,
+                        &stop,
+                    )
+                })
+                .await?;
+                if !matches!(saved, Ok(true)) {
                     job.publishing = false;
-                    return Err(error);
+                    return saved.map(|_| TransferStatus::Paused);
                 }
-            };
-            if !published {
-                job.publishing = false;
-                return Ok(TransferStatus::Paused);
             }
             let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
             let visible: bool = sqlx::query_scalar(
@@ -2748,7 +3010,8 @@ impl Client {
             Ok(TransferStatus::Complete)
         }
         .await;
-        if cached_file_id.is_some()
+        if !managed
+            && cached_file_id.is_some()
             && (matches!(&result, Ok(TransferStatus::Complete))
                 || !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM local_deleted_messages WHERE seq = ?)")
                     .bind(seq).fetch_one(&self.db).await?)
@@ -2929,6 +3192,42 @@ fn stage_publication(source: &Path, destination: &Path, attachment: &Attachment,
     Ok(temp.into_temp_path())
 }
 
+#[cfg(windows)]
+pub fn mark_internet_download(path: &Path) -> std::io::Result<()> {
+    let mut stream = path.as_os_str().to_owned();
+    stream.push(":Zone.Identifier");
+    std::fs::write(stream, b"[ZoneTransfer]\r\nZoneId=3\r\n")
+}
+
+#[cfg(windows)]
+pub fn mark_export(path: &Path) -> std::io::Result<()> {
+    use std::{os::windows::io::AsRawHandle, ptr::null_mut};
+    use windows_sys::Win32::{
+        Storage::FileSystem::GetVolumeInformationByHandleW,
+        System::SystemServices::FILE_NAMED_STREAMS,
+    };
+    // Removable destinations such as FAT32 cannot store alternate streams. A failure on a
+    // volume that supports them must abort before replacing the user's existing file.
+    let file = std::fs::File::open(path)?;
+    let mut flags = 0;
+    let known = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            null_mut(),
+            0,
+            null_mut(),
+            null_mut(),
+            &mut flags,
+            null_mut(),
+            0,
+        )
+    };
+    if known != 0 && flags & FILE_NAMED_STREAMS == 0 {
+        return Ok(());
+    }
+    mark_internet_download(path)
+}
+
 fn publish_download(
     source: &Path,
     destination: &Path,
@@ -2941,6 +3240,8 @@ fn publish_download(
         return Ok(true);
     }
     let temp = stage_publication(source, destination, attachment, ".tmp")?;
+    #[cfg(windows)]
+    mark_export(&temp).map_err(save_io_error)?;
     if stop.load(Ordering::Relaxed) {
         return Ok(false);
     }
@@ -3066,7 +3367,23 @@ mod tests {
         assert!(publish(reconfirmed.as_ref(), true)?);
         assert!(publish(reconfirmed.as_ref(), true)?);
         verify_file(&destination, &file)?;
-        assert_eq!(fs::read_dir(root.path())?.count(), 2);
+        let zone = |path: &Path| {
+            let mut stream = path.as_os_str().to_owned();
+            stream.push(":Zone.Identifier");
+            fs::read(stream)
+        };
+        assert_eq!(zone(&destination)?, b"[ZoneTransfer]\r\nZoneId=3\r\n");
+        let separate = root.path().join("new export.txt");
+        assert!(publish_download(
+            &source, &separate, &file, None, false, &stop
+        )?);
+        verify_file(&separate, &file)?;
+        assert_eq!(zone(&separate)?, zone(&destination)?);
+        assert_eq!(
+            zone(&source).unwrap_err().kind(),
+            std::io::ErrorKind::NotFound
+        );
+        assert_eq!(fs::read_dir(root.path())?.count(), 3);
         Ok(())
     }
 

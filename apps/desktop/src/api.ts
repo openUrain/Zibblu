@@ -1,16 +1,19 @@
 import { convertFileSrc, invoke } from "@tauri-apps/api/core";
 import type { AiProvider, AiSource } from "./ai-api";
-import type { VideoExportProgress, VideoProbeInfo } from "./media-viewer-types";
+import type { AudioExportFormat, VideoEditPlan, VideoExportProgress, VideoProbeInfo } from "./media-viewer-types";
 import type { AppLanguage } from "./locale";
 import { appLanguage } from "./locale";
-import { chineseErrorMessage } from "./app-errors";
+import { chineseErrorMessage, englishErrorMessage } from "./app-errors";
 
-export type User = { id: string; handle: string };
+export type User = { id: string; handle: string; gender?: "female" | "male" | null };
 export type Session = { user: User; server: string; notice?: string };
 export type Device = { id: string; last_seen_at: number; current: boolean };
+export type LoginServer = { address: string; note: string; icon?: number[] };
+export type SettingsCover = { version: string; expires_at: number };
+export type SettingsData = { user: User; server: string; assistants: boolean; directory: Directory; own_cover: SettingsCover | null };
 export type SavedAccount = { user: User; server: string; avatar: number[] | null };
 export type CloseAction = "exit" | "tray";
-export type Preferences = { server: string; official_server: string; private_quiet: boolean; close_action?: CloseAction; saved_account?: SavedAccount; active_session?: Session; app_language?: AppLanguage };
+export type Preferences = { server: string; official_server: string; private_quiet: boolean; close_action?: CloseAction; saved_account?: SavedAccount; saved_accounts?: SavedAccount[]; active_session?: Session; app_language?: AppLanguage };
 export type Conversation = {
   id: string; title: string | null; members: User[]; activity_at: number; preview: string | null;
   preview_attachment_kind?: Attachment["kind"];
@@ -84,6 +87,7 @@ export type Transfer = {
   attachment: Attachment; conversation_id: string; direction: "upload" | "download";
   status: "running" | "queued" | "paused" | "failed" | "expired" | "complete"; received: number; error: string | null;
   sharer: User | null;
+  saving_as?: boolean;
   created_at?: number;
 };
 export type OriginalDownloadStatus = {
@@ -101,6 +105,7 @@ export type ViewerVideoState = {
   original_download?: OriginalDownloadStatus;
 };
 export type ViewerSelection = {
+  switch_request?: string;
   conversation_id: string;
   seq: number;
   file: Attachment;
@@ -152,6 +157,22 @@ export type SyncUpdate = {
   directory: Directory; assistant_chat?: Conversation; recalled: number[]; deleted: number[]; server_now: number; revision: number; latest_ai_seq: number;
 };
 
+// Only retry a rejected bridge dispatch. Native creation already handles its own
+// failures and serializes requests for the same window.
+async function openUtility(tool: "add-server" | "settings", assistants = false) {
+  for (let attempt = 0; ; attempt++) {
+    try { return await invoke<void>("open_utility", { tool, assistants }); }
+    catch (error) {
+      const message = typeof error === "string" ? error
+        : error && typeof error === "object" && "message" in error ? error.message : undefined;
+      if (message !== "runtime error: failed to send message to the webview"
+        && message !== "runtime error: failed to receive message from webview") throw error;
+      if (attempt) throw new Error("Could not open the window. Please try again.");
+      await new Promise(resolve => setTimeout(resolve, 100));
+    }
+  }
+}
+
 export const api = {
   preferences: () => invoke<Preferences>("preferences"),
   setCloseAction: (action: CloseAction) => invoke<void>("set_close_action", { action }),
@@ -169,6 +190,13 @@ export const api = {
   resetPassword: (server: string, grant: string, password: string) => invoke<void>("reset_password", { server, grant, password }),
   restoreSession: (account: SavedAccount) => invoke<Session>("restore_session", { accountId: account.user.id, server: account.server }),
   logout: () => invoke<void>("logout"),
+  switchAccount: () => invoke<void>("switch_account"),
+  forgetAccount: (account: SavedAccount) => invoke<void>("forget_account", { accountId: account.user.id, server: account.server }),
+  listServers: () => invoke<LoginServer[]>("list_servers"),
+  submitServer: (address: string, note: string) => invoke<LoginServer & { selected: boolean }>("submit_server", { address, note }),
+  removeServer: (address: string) => invoke<void>("remove_server", { address }),
+  openUtility,
+  settingsData: () => invoke<SettingsData>("settings_data"),
   directory: () => invoke<Directory>("directory"),
   membershipConversations: () => invoke<Conversation[]>("membership_conversations"),
   sync: () => invoke<SyncUpdate>("sync"),
@@ -279,8 +307,11 @@ export const api = {
   viewerCancelOriginalVideo: (id: string) => invoke<void>("viewer_cancel_original_video", { id }),
   viewerVideoProbe: (id: string) => invoke<VideoProbeInfo>("viewer_video_probe", { id }),
   viewerVideoThumbnails: (id: string, count?: number) => invoke<string[]>("viewer_video_thumbnails", { id, count }),
-  viewerStartVideoExport: (id: string, startSec: number, endSec: number, durationSec: number) =>
-    invoke<VideoExportProgress>("viewer_start_video_export", { id, startSec, endSec, durationSec }),
+  viewerVideoPeaks: (id: string) => invoke<number[]>("viewer_video_peaks", { id }),
+  viewerStartVideoExport: (id: string, plan: VideoEditPlan, format: AudioExportFormat | "mp4") =>
+    invoke<VideoExportProgress>("viewer_start_video_export", { id, plan, format }),
+  viewerSaveVideoExport: (id: string, exportId: string) =>
+    invoke<boolean>("viewer_save_video_export", { id, exportId }),
   viewerVideoExportStatus: (exportId: string) =>
     invoke<VideoExportProgress | null>("viewer_video_export_status", { exportId }),
   viewerCancelVideoExport: (exportId: string) =>
@@ -324,6 +355,7 @@ export const api = {
     invoke<boolean>("viewer_save_edited_image", bytes, { headers: { "zibblu-source-id": id } }),
   save: (id: string) => invoke<Transfer | null>("save_attachment", { id }),
   exportSavedAttachment: (id: string) => invoke<void>("export_saved_attachment", { id }),
+  revealSaved: (id: string) => invoke<void>("reveal_saved_attachment", { id }),
   openSaved: (id: string) => invoke<boolean>("open_saved_attachment", { id }),
   transfers: () => invoke<Transfer[]>("transfers"),
   transferAction: (action: "pause" | "resume" | "discard", transfer: Transfer) =>
@@ -347,5 +379,5 @@ export function errorMessage(error: unknown): string {
   const message = typeof error === "string" ? error
     : typeof error === "object" && error !== null && "message" in error && typeof error.message === "string"
       ? error.message : "Something went wrong. Try again.";
-  return appLanguage() === "zh-CN" ? chineseErrorMessage(message) : message;
+  return appLanguage() === "zh-CN" ? chineseErrorMessage(message) : englishErrorMessage(message);
 }

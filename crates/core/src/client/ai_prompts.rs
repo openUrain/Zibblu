@@ -1,4 +1,5 @@
 use super::Client;
+use crate::assistant::AiWebSource;
 use crate::{AiProvider, MAX_AI_PROMPT_BYTES};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
@@ -40,6 +41,8 @@ pub struct AiLocalReply {
     pub created_at: i64,
     #[serde(default)]
     pub sources: Vec<AiLocalSource>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub web_sources: Vec<AiWebSource>,
 }
 
 fn parse_ai_provider(value: &str) -> Result<AiProvider> {
@@ -157,6 +160,16 @@ impl Client {
 
 pub const ZIBBLU_ASSISTANT: Uuid = Uuid::nil();
 
+pub(super) async fn ensure_web_source_column(db: &mut SqliteConnection) -> Result<()> {
+    let exists: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM pragma_table_info('ai_local_replies') WHERE name = 'web_sources')",
+    ).fetch_one(&mut *db).await?;
+    if !exists {
+        sqlx::query("ALTER TABLE ai_local_replies ADD COLUMN web_sources TEXT").execute(db).await?;
+    }
+    Ok(())
+}
+
 async fn ensure_ai_history(db: &mut SqliteConnection, user: Uuid, conversation: Uuid) -> Result<()> {
     if !cfg!(full_client) || conversation != ZIBBLU_ASSISTANT {
         super::ai_context::ensure_normal_chat(db, user, conversation).await?;
@@ -168,7 +181,7 @@ async fn list_ai_replies_in_tx(
     db: &mut SqliteConnection, conversation: Option<Uuid>, id: Option<Uuid>,
 ) -> Result<Vec<AiLocalReply>> {
     let rows = sqlx::query(
-        "SELECT r.id, r.prompt_id, p.conversation_id, p.provider, r.text, r.sources, r.created_at
+        "SELECT r.id, r.prompt_id, p.conversation_id, p.provider, r.text, r.sources, r.web_sources, r.created_at
          FROM ai_local_replies r JOIN ai_local_prompts p ON p.id = r.prompt_id
          WHERE (?1 IS NULL OR p.conversation_id = ?1) AND (?2 IS NULL OR r.id = ?2)
          ORDER BY r.created_at, r.id",
@@ -177,22 +190,37 @@ async fn list_ai_replies_in_tx(
     .bind(id.map(|id| id.to_string()))
     .fetch_all(db).await?;
     rows.into_iter().map(|row| {
+        let conversation_id = Uuid::parse_str(row.try_get("conversation_id")?)?;
+        let sources: Vec<AiLocalSource> = serde_json::from_str(row.try_get("sources")?)?;
+        let web_sources = if conversation_id == ZIBBLU_ASSISTANT && sources.is_empty() {
+            row.try_get::<Option<&str>, _>("web_sources")?.map(serde_json::from_str).transpose()?.unwrap_or_default()
+        } else {
+            Vec::new()
+        };
         Ok(AiLocalReply {
             id: Uuid::parse_str(row.try_get("id")?)?,
             prompt_id: Uuid::parse_str(row.try_get("prompt_id")?)?,
-            conversation_id: Uuid::parse_str(row.try_get("conversation_id")?)?,
+            conversation_id,
             provider: parse_ai_provider(row.try_get("provider")?)?,
             text: row.try_get("text")?,
-            sources: serde_json::from_str(row.try_get("sources")?)?,
+            sources,
+            web_sources,
             created_at: row.try_get("created_at")?,
         })
     }).collect()
 }
 
 async fn insert_ai_reply_in_tx(db: &mut SqliteConnection, reply: &AiLocalReply) -> Result<bool> {
+    let web_sources = if reply.web_sources.is_empty() {
+        None
+    } else {
+        ensure!(reply.conversation_id == ZIBBLU_ASSISTANT && reply.sources.is_empty(),
+            "Web search cannot include chats or files.");
+        Some(serde_json::to_string(&reply.web_sources)?)
+    };
     let result = sqlx::query(
-        "INSERT OR IGNORE INTO ai_local_replies (id, prompt_id, text, sources, created_at)
-         SELECT ?1, id, ?2, ?3, ?4 FROM ai_local_prompts
+        "INSERT OR IGNORE INTO ai_local_replies (id, prompt_id, text, sources, created_at, web_sources)
+         SELECT ?1, id, ?2, ?3, ?4, ?8 FROM ai_local_prompts
          WHERE id = ?5 AND conversation_id = ?6 AND provider = ?7 AND reply_deleted = 0",
     )
     .bind(reply.id.to_string())
@@ -202,6 +230,7 @@ async fn insert_ai_reply_in_tx(db: &mut SqliteConnection, reply: &AiLocalReply) 
     .bind(reply.prompt_id.to_string())
     .bind(reply.conversation_id.to_string())
     .bind(reply.provider.as_str())
+    .bind(web_sources)
     .execute(db).await?;
     Ok(result.rows_affected() != 0)
 }
@@ -279,6 +308,23 @@ mod tests {
     use crate::User;
 
     #[tokio::test]
+    async fn adding_web_sources_preserves_existing_reply_rows() -> Result<()> {
+        use sqlx::Connection;
+        let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+        sqlx::raw_sql(
+            "CREATE TABLE ai_local_replies (text TEXT NOT NULL, sources TEXT NOT NULL);
+             INSERT INTO ai_local_replies VALUES ('old reply', '[{\"number\":1}]');",
+        ).execute(&mut db).await?;
+        ensure_web_source_column(&mut db).await?;
+        ensure_web_source_column(&mut db).await?;
+        let row: (String, String, Option<String>) = sqlx::query_as(
+            "SELECT text, sources, web_sources FROM ai_local_replies",
+        ).fetch_one(&mut db).await?;
+        assert_eq!(row, ("old reply".into(), r#"[{"number":1}]"#.into(), None));
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn ai_prompts_persist_locally_with_membership_check_and_cleanup() -> Result<()> {
         use sqlx::{Connection, sqlite::SqliteConnectOptions};
         let profile = tempfile::tempdir()?;
@@ -308,6 +354,7 @@ mod tests {
         .execute(&mut db)
         .await?;
 
+        ensure_web_source_column(&mut db).await?;
         let user = User {
             id: Uuid::new_v4(),
             handle: "alice".into(),
@@ -367,11 +414,17 @@ mod tests {
             provider: p2.provider,
             text: "本机回复".into(),
             created_at: 201,
+            web_sources: Vec::new(),
             sources: vec![AiLocalSource {
                 number: 1, conversation_id: chat, seq: 5, attachment_id: None,
                 label: "Alice".into(), created_at: 100,
             }],
         };
+        let mut mixed = reply.clone();
+        mixed.web_sources.push(AiWebSource { title: "Example".into(), url: "https://example.org/".into(), marks: Vec::new() });
+        assert!(insert_ai_reply_in_tx(&mut db, &mixed).await.is_err());
+        mixed.sources.clear();
+        assert!(insert_ai_reply_in_tx(&mut db, &mixed).await.is_err());
         assert!(insert_ai_reply_in_tx(&mut db, &reply).await?);
         assert!(!insert_ai_reply_in_tx(&mut db, &reply).await?);
         db.close().await?;

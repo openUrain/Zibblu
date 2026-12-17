@@ -2,44 +2,45 @@ import { FloatingField } from "./floating-field";
 import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import {
-  ArrowRight, Bot, CircleUserRound, FolderOpen, HardDrive, Info, LogOut, Menu, MessageCircle, MessageSquare,
-  Monitor, Radar, RefreshCw, Search, Settings, UserRoundPlus, UsersRound, X,
+  AddressBook, ArrowRight, Bot, CircleUserRound, FolderOpen, HardDrive, Info, LogOut, Menu, MessageCircle, MessageSquare,
+  Devices, Monitor, RefreshCw, Settings, UserRoundPlus, UsersRound, X,
   ChevronLeft, ChevronRight, UserRound,
-} from "lucide-react";
+} from "./icons";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { ai, builtinAssistantId } from "./ai-api";
-import type { AiJob, AiPrompt, AiReply, Assistant } from "./ai-api";
-import { AssistantSettings, builtinAssistantName, useBuiltinRemark } from "./ai";
+import { useChatAiHistory } from "./chat-ai-history";
+import { AssistantSettings, builtinAssistantName, useAssistantDirectory, useBuiltinRemark } from "./ai";
 import { AiTermsDialog, aiTermsLabel } from "./ai-terms";
 import { BuiltinAssistant } from "./builtin-assistant";
 import { StorageSettings } from "./storage-settings";
 import { RecoveryEmailSettings } from "./account-recovery";
 import { api, errorMessage, isExpired } from "./api";
-import type { AddDraftsResult, CloseAction, Conversation, ConversationRequest, Device, Directory, Draft, DropOffer, Profile, Session, SyncUpdate, Transfer, User } from "./api";
-import { mediaKind } from "./attachment-media";
-import { Blank, Brand, Choice, Dialog, GroupAvatar, People, PersonAvatar, SegmentedControl, chatName, dateTimeLabel, displayName } from "./common";
+import type { AddDraftsResult, CloseAction, Conversation, ConversationRequest, Device, Directory, Draft, DropOffer, Profile, Session, SettingsCover, SyncUpdate, Transfer, User } from "./api";
+import { Blank, Brand, Choice, Dialog, GroupAvatar, People, PersonAvatar, SegmentedControl, ServerClockOffset, chatName, ChatTime, displayName } from "./common";
 import { orderContacts } from "./contact-order";
-import { actions, appLanguage, t } from "./locale";
+import { actions, appLanguage, forwardNotice, savedLabel, t } from "./locale";
+import { STATUS_DELAY_MS, useDelayedStatus } from "./use-delayed-status";
 import type { AppLanguage } from "./locale";
 import { ChatList, ChatView } from "./chat";
 import { FilesView } from "./files";
 import { exclusivePrivateRoom, NearbyDevices, PrivateChatView, PrivateInvitationOverlay, PrivateTargets, privateSessionActive, usePrivateRooms } from "./private-chat";
-import { QrContent, ScanQr, ShareQr } from "./qr";
+import { ScanQr, ShareQr } from "./qr";
+import { AddContact } from "./add-contact";
 import type { SharedCode } from "./qr";
-import { AssistantContact, ProfileView } from "./profile";
+import { AssistantContact, ProfileView, SettingsProfileCover } from "./profile";
 import { useMenu, useMenuAnchor, useRowMenu } from "./context-menu";
 import { CloseActionChoices, WindowControls, WindowDrag, windows } from "./window-chrome";
-import { phone, useMobileSplit, useMobileBack } from "./ios";
+import { useMobileSplit, useMobileBack } from "./ios";
 import { android, desktop, fullClient, ios, mobile } from "./platform";
 import { WorkspaceSearchField } from "./workspace-search";
-import { Selector } from "./selector";
+import { PrivacyScene } from "./settings-scenes";
 import { ChatHistoryCache } from "./chat-history-cache";
 import { ImageCache, ProfileCache } from "./workspace-cache";
 import { WorkspaceImages } from "./workspace-image";
 
 const pages = [
-  { name: "Chats", Icon: MessageSquare }, { name: "Contacts", Icon: UsersRound },
+  { name: "Chats", Icon: MessageSquare }, { name: "Contacts", Icon: AddressBook },
   { name: "Files", Icon: FolderOpen },
 ] as const;
 type Navigation = typeof pages[number]["name"] | "Me" | "Settings";
@@ -56,16 +57,15 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
 }) {
   const [nav, setNav] = useState<Navigation>("Chats");
   const [openAssistants, setOpenAssistants] = useState(false);
+  const [settingsVisible, setSettingsVisible] = useState(false);
   const wideMobile = useMobileSplit();
+  const narrowChat = useSyncExternalStore(subscribeWindowWidth, () => narrowWindow.matches);
   const openMenu = useMenu();
   const menuAnchor = useMenuAnchor();
   const railMenu = useRef<HTMLButtonElement>(null);
   const [about, setAbout] = useState(false);
-  const [assistants, setAssistants] = useState<Assistant[]>([]);
-  const [assistantFailure, setAssistantFailure] = useState("");
-  const [aiPrompts, setAiPrompts] = useState<AiPrompt[]>([]);
-  const [aiJobs, setAiJobs] = useState<AiJob[]>([]);
-  const [aiReplies, setAiReplies] = useState<AiReply[]>([]);
+  const aiDirectory = useAssistantDirectory();
+  const { assistants } = aiDirectory;
   const [deletingChat, setDeletingChat] = useState<Conversation>();
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [deleteError, setDeleteError] = useState("");
@@ -97,6 +97,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   const [clockOffset, setClockOffset] = useState(0);
   const [avatarValidated, setAvatarValidated] = useState(currentHour);
   const [selected, setSelected] = useState<string>();
+  const aiHistory = useChatAiHistory(selected);
   const [chatPage, setChatPage] = useState<{ id: string; page: "details" | "search" }>();
   const [mobileChat, setMobileChat] = useState(false);
   const [privateView, setPrivateView] = useState<{ id: string; conversation?: string | null }>();
@@ -123,10 +124,10 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     const timer = window.setTimeout(() => setSendFailures(queue => queue.slice(1)), 5000);
     return () => window.clearTimeout(timer);
   }, [visibleFailure]);
-  const [viewerSentNotice, setViewerSentNotice] = useState("");
+  const [viewerSentNotice, setViewerSentNotice] = useState<{ sent: number; queued: number }>();
   useEffect(() => {
     if (!viewerSentNotice) return;
-    const timer = window.setTimeout(() => setViewerSentNotice(""), 4000);
+    const timer = window.setTimeout(() => setViewerSentNotice(undefined), 4000);
     return () => window.clearTimeout(timer);
   }, [viewerSentNotice]);
   const [toast, setToast] = useState<{ id: number; text: string; tone: "status" | "error" }>();
@@ -203,6 +204,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   }
 
   const directoryContact = directory.contacts.find(person => person.id === selectedContact?.id);
+  const quickContact = quickProfile && directory.contacts.find(person => person.id === quickProfile.user.id);
   const selectedAssistant = assistantAvailable && selectedContact?.id === builtinAssistantId;
   const invalidateContact = useCallback((id: string) => {
     profiles.retain(key => !key.startsWith(id + "/"));
@@ -213,9 +215,17 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   useEffect(() => {
     if (selectedContact && !directoryContact && !selectedAssistant) invalidateContact(selectedContact.id);
   }, [selectedContact, directoryContact, selectedAssistant, invalidateContact]);
+  useEffect(() => {
+    if (!quickProfile?.fromContacts || quickContact) return;
+    invalidateContact(quickProfile.user.id);
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) {
+        document.querySelector<HTMLInputElement>('.contacts-screen input[type="search"]')?.focus({ preventScroll: true });
+      }
+    });
+  }, [quickProfile, quickContact, invalidateContact]);
 
   function openContactCard(user: User) {
-    setSelectedContact({ id: user.id, narrowDetail: false });
     setQuickProfile({ user, point: profilePoint.current, fromContacts: true });
   }
 
@@ -317,15 +327,6 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     });
   }, [privateRooms]);
 
-  useEffect(() => {
-    let current = true;
-    const refreshSettings = () => void ai.assistants().then(value => { if (current) setAssistants(value); })
-      .catch(error => { if (current) setAssistantFailure(errorMessage(error)); });
-    refreshSettings();
-    const unlisten = listen("zibblu-assistant-settings", refreshSettings);
-    return () => { current = false; void unlisten.then(stop => stop()); };
-  }, []);
-
   const apply = useCallback((update: SyncUpdate) => {
     if (signingOut.current || update.revision < appliedRevision.current) return;
     appliedRevision.current = update.revision;
@@ -385,15 +386,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     const sent = listen<{ sent: number; queued: number }>("viewer-media-sent", event => {
       void refreshLocal();
       void api.transfers().then(setTransfers).catch(() => {});
-      const { sent: sentCount, queued: queuedCount } = event.payload;
-      const total = sentCount + queuedCount;
-      if (total > 0) {
-        setViewerSentNotice(
-          sentCount > 0 && queuedCount === 0
-            ? t(`Sent to ${sentCount} chat${sentCount > 1 ? "s" : ""}`, `已发送到 ${sentCount} 个会话`)
-            : t(`Added to send queue (${total} chat${total > 1 ? "s" : ""})`, `已加入发送队列（${total} 个会话）`),
-        );
-      }
+      if (event.payload.sent || event.payload.queued) setViewerSentNotice(event.payload);
     });
     return () => { void sent.then(unlisten => unlisten()); };
   }, [refreshLocal]);
@@ -409,48 +402,6 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     });
     return () => { void updated.then(unlisten => unlisten()); };
   }, [refreshLocal, changed]);
-
-  const loadAiForChat = useCallback(async (convId: string) => {
-    try {
-      const [prompts, jobs, replies] = await Promise.all([
-        ai.prompts(convId),
-        ai.jobs(convId),
-        ai.replies(convId),
-      ]);
-      return { prompts, jobs, replies };
-    } catch {
-      return undefined;
-    }
-  }, []);
-
-  useEffect(() => {
-    if (!selected) {
-      setAiPrompts([]);
-      setAiJobs([]);
-      setAiReplies([]);
-      return;
-    }
-    const target = selected;
-    let current = true;
-    let order = 0;
-    const syncAi = () => {
-      const ticket = ++order;
-      void loadAiForChat(target).then(state => {
-        if (!current || !state || ticket !== order) return;
-        setAiPrompts(state.prompts);
-        setAiJobs(state.jobs);
-        setAiReplies(state.replies);
-      });
-    };
-    syncAi();
-    const unlisten = listen<string | undefined>("zibblu-ai-changed", event => {
-      if (!event.payload || event.payload === target) syncAi();
-    });
-    return () => {
-      current = false;
-      void unlisten.then(fn => fn());
-    };
-  }, [selected, loadAiForChat]);
 
   useEffect(() => {
     if (nav !== "Settings") return;
@@ -541,7 +492,21 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     return () => { void drop.then(unlisten => unlisten()); void error.then(unlisten => unlisten()); };
   }, [activeId, mobileChat, privateOpen, appendDraftResult]);
 
+  useEffect(() => {
+    if (!desktop) return;
+    const status = listen<boolean>("zibblu-settings-window", ({ payload }) => setSettingsVisible(payload));
+    const receipts = listen<boolean>("zibblu-read-preference", ({ payload }) => {
+      setDirectory(previous => ({ ...previous, read_receipts: payload }));
+      void refresh();
+    });
+    return () => { void status.then(stop => stop()); void receipts.then(stop => stop()); };
+  }, [refresh]);
+
   function navigate(page: Navigation, assistants = false) {
+    if (desktop && page === "Settings") {
+      void api.openUtility("settings", assistants).catch(error => setFailure(errorMessage(error)));
+      return;
+    }
     privateSelection.current += 1;
     setProfile(undefined);
     setOpenAssistants(assistants);
@@ -683,9 +648,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     else await api.clearHistory(conversation);
     historyCache.discard(conversation);
     setDraft(conversation, previous => entire ? { text: "" } : { ...previous, quote: undefined, nonce: undefined });
-    setAiPrompts(previous => previous.filter(item => item.conversation_id !== conversation));
-    setAiJobs(previous => previous.filter(item => item.conversation_id !== conversation));
-    setAiReplies(previous => previous.filter(reply => reply.conversation_id !== conversation));
+    aiHistory.clear(conversation);
     if (entire) {
       setSelected(previous => previous === conversation ? undefined : previous);
       setChatPage(undefined);
@@ -722,6 +685,18 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     setSendingChats(new Set(sendingChatsRef.current));
   }, []);
 
+  async function switchAccount() {
+    if (signingOut.current) return;
+    signingOut.current = true;
+    setLeaving(true);
+    try { await api.switchAccount(); signedOut(); }
+    catch (error) {
+      setLeaving(false);
+      signingOut.current = false;
+      setFailure(errorMessage(error));
+    }
+  }
+
   async function signOut() {
     if (signingOut.current) return;
     signingOut.current = true;
@@ -735,9 +710,8 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   const connected = connection === "Connected";
   const invitation = privateRooms.find(room => room.id === prompt && room.id !== privateId);
   const attention: Partial<Record<Navigation, string>> = {
-    Chats: directory.conversations.some(chat => chat.unread > 0 || chat.manual_unread) ? t("Unread messages", "有未读消息") : undefined,
+    Chats: directory.conversations.some(chat => !chat.muted && (chat.unread > 0 || chat.manual_unread)) ? t("Unread messages", "有未读消息") : undefined,
     Contacts: directory.pending_contacts.some(request => request.incoming) ? t("Pending contact requests", "有待处理的联系人申请") : undefined,
-    Files: transfers.some(transfer => transfer.status !== "complete" && !mediaKind(transfer.attachment)) ? t("Unfinished transfers", "有未完成的传输") : undefined,
   };
 
   const conversationOpen = nav === "Chats" && mobileChat && (!!active || builtinActive || privateOpen);
@@ -765,6 +739,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   const desktopContacts = !mobile && nav === "Contacts";
   const chatProfile = nav === "Chats";
   const profileVersion = (id: string) => JSON.stringify([directory.names[id], directory.remarks[id], directory.avatars[id]]);
+  const ownProfile = nav === "Settings" ? profiles.get(session.user.id + "/own") : undefined;
   const profilePage = profile && <ProfileView key={profile.id} user={profile} session={session}
     cache={profiles} directoryVersion={profileVersion(profile.id)}
     reconnecting={connection === "Reconnecting"}
@@ -773,9 +748,9 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     refresh={refresh} close={closeProfile} edited={profileEdited}
     message={() => create({ kind: "direct", contact_id: profile.id })} />;
   const viewSelection = privateSelection.current;
-  const imageScope = useMemo(() => fullClient ? { cache: images, clockOffset, previewAccess,
-    avatarExpires: avatarValidated + 24 * hour } : undefined, [images, clockOffset, previewAccess, avatarValidated]);
-  return <WorkspaceImages.Provider value={imageScope}>
+  const imageScope = useMemo(() => fullClient ? { cache: images, previewAccess,
+    avatarExpires: avatarValidated + 24 * hour } : undefined, [images, previewAccess, avatarValidated]);
+  return <ServerClockOffset.Provider value={clockOffset}><WorkspaceImages.Provider value={imageScope}>
     <People.Provider value={{ remarks: names, avatars: directory.avatars, online: connected, open: openProfile }}>
   <main onClickCapture={event => {
     const target = (event.target as Element).closest("button")?.getBoundingClientRect();
@@ -791,20 +766,21 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
         <button key={name} aria-label={tabLabel(name)} title={tabLabel(name)}
           aria-describedby={attention[name] ? `rail-status-${name}` : undefined}
           aria-current={nav === name ? "page" : undefined} onClick={() => navigate(name)}>
-          <span className="rail-icon">{nav !== name ? <Icon size={22} strokeWidth={1.9} />
-            : desktop ? <WindowsActiveRailIcon name={name} /> : <ActiveRailIcon name={name} />}
+          <span className="rail-icon"><Icon size={24} fill={nav === name ? "currentColor" : "none"} />
             {attention[name] && <span className="rail-dot" aria-hidden="true" />}
           </span><span>{tabLabel(name)}</span>
         </button>)}</div>
       <button className="rail-settings icon-button" title={t("Settings", "设置")} aria-label={t("Settings", "设置")}
-        aria-current={nav === "Settings" ? "page" : undefined} onClick={() => navigate("Settings")}>
-        <Settings size={22} />
+        aria-haspopup="dialog" data-open={settingsVisible}
+        aria-description={settingsVisible ? t("Bring settings to the front", "将已打开的设置窗口置于前台") : undefined} onClick={() => navigate("Settings")}>
+        <Settings size={23} fill={settingsVisible ? "currentColor" : "none"} />
       </button>
       <button className="rail-menu icon-button" ref={railMenu} title={t("Menu", "菜单")} aria-label={t("Menu", "菜单")} aria-haspopup="menu"
         aria-expanded={menuAnchor !== undefined && menuAnchor === railMenu.current}
         onClick={event => openMenu(event.currentTarget, [
           { label: t("About Zibblu", "关于 Zibblu"), icon: <Info size={17} />, action: () => setAbout(true) },
-          { label: t("Sign out", "退出登录"), icon: <LogOut size={17} />, divider: true, danger: true, action: () => void signOut(), disabled: leaving },
+          { label: t("Switch account", "切换账号"), icon: <UsersRound size={17} />, divider: true, action: () => void switchAccount(), disabled: leaving },
+          { label: t("Sign out", "退出登录"), icon: <LogOut size={17} />, danger: true, action: () => void signOut(), disabled: leaving },
         ])}><Menu size={23} /></button>
     </nav>
     {mobile && <nav className="phone-tabs" aria-label={t("Main navigation", "主导航")}>
@@ -812,8 +788,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
         const selectedTab = name === nav || (name === "Me" && nav === "Settings");
         return <button key={name} aria-current={selectedTab ? "page" : undefined}
           aria-describedby={attention[name] ? `rail-status-${name}` : undefined} onClick={() => navigate(name)}>
-          <span className="rail-icon">{selectedTab && name !== "Me" ? <ActiveRailIcon name={name} />
-            : <Icon size={22} fill={selectedTab ? "currentColor" : "none"} />}
+          <span className="rail-icon"><Icon size={24} fill={selectedTab ? "currentColor" : "none"} />
             {attention[name] && <span className="rail-dot" aria-hidden="true" />}
           </span><span>{tabLabel(name)}</span>
         </button>;
@@ -846,7 +821,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
         {t("A message from deleted history could not be sent.", "已删除聊天记录中的一条消息发送失败。")}
       </div>}
       {viewerSentNotice && <div className="viewer-sent-toast" role="status">
-        {viewerSentNotice}
+        {forwardNotice(viewerSentNotice)}
       </div>}
       {toast && !failure && <div key={toast.id} className={"top-toast" + (toast.tone === "error" ? " top-toast-error" : "")}
         role={toast.tone === "error" ? "alert" : "status"}>
@@ -882,18 +857,16 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
             setDraft={change => setDraft("private/" + privateId, previous => ({ text: change(previous.text) }))}
             back={backFromChat} showCode={showPrivateCode} onClosed={invalidated => privateClosed(privateId, viewSelection, invalidated)}
             switchMode={pairedPrivate && !exclusiveRoom ? returnToNormal : undefined} />
-          : builtinActive ? <BuiltinAssistant own={session.user} assistants={assistants} chats={directory.conversations}
-            prompts={aiPrompts.filter(item => item.conversation_id === builtinAssistantId)}
-            replies={aiReplies.filter(item => item.conversation_id === builtinAssistantId)}
-            jobs={aiJobs.filter(item => item.conversation_id === builtinAssistantId)}
+          : builtinActive ? <BuiltinAssistant own={session.user} hidden={hidden} recalled={recalled} assistants={assistants} chats={directory.conversations}
+            {...aiHistory.history}
             settings={() => navigate("Settings", true)} refresh={refresh} back={() => setMobileChat(false)} />
           : active ? <ChatView key={active.id + ":" + (active.joined_after ?? "")} chat={active}
             own={session.user} server={session.server} revision={revision} profileOpen={!!profile} historyCache={historyCache}
             privateRoom={availablePrivate}
-            visibleOnNarrow={mobileChat}
+            paneVisible={mobileChat || (mobile ? wideMobile : !narrowChat)}
             requested={chatPage?.id === active.id ? chatPage : undefined}
             sourceFocus={sourceFocus?.conversation === active.id ? sourceFocus : undefined}
-            latestAiSeq={latestAiSeq} recalled={recalled} clockOffset={clockOffset}
+            latestAiSeq={latestAiSeq} recalled={recalled}
             hidden={hidden} hide={seq => hide(active.id, seq)} removeHistory={entire => removeHistory(active.id, entire)} readReceipts={directory.read_receipts && connected && !profile && !quickProfile}
             draft={drafts[active.id] ?? { text: "" }} setDraft={change => setDraft(active.id, change)}
             sending={sendingChats.has(active.id)} beginSending={() => beginSending(active.id)} endSending={() => endSending(active.id)}
@@ -902,9 +875,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
             pickAttachments={kind => pickAttachments(active.id, kind)} openPrivate={() => void invitePrivate(active)}
             aiChat={{
               assistants, settings: () => navigate("Settings", true),
-              prompts: aiPrompts.filter(prompt => prompt.conversation_id === active.id),
-              jobs: aiJobs.filter(job => job.conversation_id === active.id),
-              replies: aiReplies.filter(reply => reply.conversation_id === active.id),
+              ...aiHistory.history,
               cancelJob: id => void ai.cancelJob(id).catch(error => setFailure(errorMessage(error))),
               dismissJob: id => void ai.dismissJob(id).catch(error => setFailure(errorMessage(error))),
               dismiss: id => void ai.dismissReply(id).catch(error => setFailure(errorMessage(error))),
@@ -925,16 +896,17 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
         <header className="workspace-heading"><h1>{tabLabel("Me")}</h1></header>
         <button className="phone-profile drawer-action" onClick={() => openProfile(session.user)}>
           <PersonAvatar user={session.user} large />
-          <span><strong>{displayName(session.user, names)}</strong><small className="muted">@{session.user.handle}</small></span><ChevronRight size={20} />
+          <span><strong>{displayName(session.user, names)}</strong>
+            {displayName(session.user, names) !== session.user.handle && <small className="muted">@{session.user.handle}</small>}</span><ChevronRight size={20} />
         </button>
         <div className="phone-me-actions">
-          <button className="drawer-action" onClick={() => setNearby(true)}><Radar size={19} />{t("Nearby", "附近设备")}{" "}<ChevronRight size={17} /></button>
           <button className="drawer-action" onClick={() => navigate("Settings")}><Settings size={19} />{t("Settings", "设置")}{" "}<ChevronRight size={17} /></button>
           <button className="drawer-action" onClick={() => setAbout(true)}><Info size={19} />{t("About Zibblu", "关于 Zibblu")}{" "}<ChevronRight size={17} /></button>
         </div>
         <button className="drawer-action danger" disabled={leaving} onClick={() => void signOut()}><LogOut size={19} />{t("Sign out", "退出登录")}</button>
       </section>}
       {nav === "Settings" && <SettingsView {...{ session, privateQuiet, setPrivateQuiet, closeAction, setCloseAction, language, setLanguage }}
+        cover={ownProfile?.profile.cover ? { version: ownProfile.profile.cover, expires_at: ownProfile.expires_at } : undefined}
         back={mobile ? () => navigate("Me") : undefined} openAssistants={openAssistants} notify={notify}
         readReceipts={directory.read_receipts} setReadReceipts={async enabled => {
           await api.setReadReceipts(enabled);
@@ -955,10 +927,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
             return report;
           }}
         />}
-        assistantSettings={<AssistantSettings assistants={assistants} failure={assistantFailure} onNotice={notify} changed={next => {
-          setAssistants(next);
-          setAssistantFailure("");
-        }} />} />}
+        assistantSettings={<AssistantSettings {...aiDirectory} onNotice={notify} />} />}
       {!chatProfile && profilePage}
       {desktop && directoryContact && <ProfileView key={directoryContact.id} active={desktopContacts}
         cache={profiles} directoryVersion={profileVersion(directoryContact.id)}
@@ -980,10 +949,10 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
       </section>}
       </div>
     </div>
-    {quickProfile && (!quickProfile.fromContacts || directoryContact?.id === quickProfile.user.id)
-      && <ProfileView key={quickProfile.user.id} popup point={quickProfile.point} user={quickProfile.user} session={session}
+    {quickProfile && (!quickProfile.fromContacts || quickContact)
+      && <ProfileView key={quickProfile.user.id} popup point={quickProfile.point} user={quickContact ?? quickProfile.user} session={session}
       cache={profiles} directoryVersion={profileVersion(quickProfile.user.id)}
-      relationVersion={directory.contacts.some(person => person.id === quickProfile.user.id) ? "contact"
+      relationVersion={quickContact ? "contact"
         : directory.pending_contacts.find(request => request.user.id === quickProfile.user.id)?.request_id ?? "other"}
       reconnecting={connection === "Reconnecting"} refresh={refresh} close={() => setQuickProfile(undefined)}
       edited={profileEdited} onContactUnavailable={quickProfile.fromContacts ? invalidateContact : undefined} />}
@@ -1006,10 +975,12 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
     }} />}
     {newContact && <AddContact session={session} directory={directory} refresh={refresh} close={() => setNewContact(false)} />}
     {deletingChat && <Dialog title={t("Delete chat", "删除聊天")} close={() => setDeletingChat(undefined)} closeDisabled={deleteBusy}>
-      <p>{deletingChat.id === builtinAssistantId ? t("Clear the assistant history on this device?", "确认清除本设备的助手聊天记录？") : t(
-        `Delete local chat history for ${chatName(deletingChat, session.user.id, names)}? Contacts, group membership, and unsent messages are preserved.`,
-        `确认删除「${chatName(deletingChat, session.user.id, names)}」在本设备的聊天记录？联系人关系、群成员身份和尚未发送的待发消息不会丢失。`,
-      )}</p>
+      <p>{deletingChat.id === builtinAssistantId ? t("Clear assistant history on this device?", "清除本机的助手聊天记录？") : <>
+        {t(`Delete chat history and drafts for “${chatName(deletingChat, session.user.id, names)}” on this device? `,
+          `删除本机「${chatName(deletingChat, session.user.id, names)}」的聊天记录和草稿？`)}
+        {deletingChat.title ? t("You’ll stay in the group. ", "不会退出群聊。") : t("You’ll keep this contact. ", "联系人会保留。")}
+        {t("Pending messages and files will still be sent.", "待发的消息和文件会继续发送。")}
+      </>}</p>
       {deleteError && <p className="inline-error" role="alert">{deleteError}</p>}
       <div className="dialog-actions">
         <button type="button" className="button subtle" disabled={deleteBusy} onClick={() => setDeletingChat(undefined)}>
@@ -1030,7 +1001,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
       </div>
     </Dialog>}
     {invitation && <PrivateInvitationOverlay key={invitation.id} room={invitation} />}
-  </main></People.Provider></WorkspaceImages.Provider>;
+  </main></People.Provider></WorkspaceImages.Provider></ServerClockOffset.Provider>;
 }
 
 function mergeDirectory(previous: Directory, next: Directory): Directory {
@@ -1047,30 +1018,6 @@ function mergeDirectory(previous: Directory, next: Directory): Directory {
     ? previous : { ...next, contacts, conversations, pending_contacts, remarks, names, avatars };
 }
 
-function WindowsActiveRailIcon({ name }: { name: typeof pages[number]["name"] }) {
-  if (name === "Chats") return <MessageSquare size={22} strokeWidth={1.9} fill="currentColor" />;
-  if (name === "Contacts") return <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor"
-    strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path fill="currentColor" d="M18 21a8 8 0 0 0-16 0Z" />
-    <circle fill="currentColor" cx="10" cy="8" r="5" />
-    <path d="M22 20c0-3.37-2-6.5-4-8a5 5 0 0 0-.45-8.3" />
-  </svg>;
-  return <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" stroke="currentColor"
-    strokeWidth={1.9} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <path d="M20 10a2 2 0 0 1 1.94 2.5l-1.54 6a2 2 0 0 1-1.95 1.5H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h3.9a2 2 0 0 1 1.69.9l.81 1.2a2 2 0 0 0 1.67.9H18a2 2 0 0 1 2 2v2Z" />
-    <path className="rail-icon-detail" fill="none" d="m6 14 1.5-2.9A2 2 0 0 1 9.24 10H19" />
-  </svg>;
-}
-
-function ActiveRailIcon({ name }: { name: typeof pages[number]["name"] }) {
-  const paths = {
-    Chats: "M5 3h14a3 3 0 0 1 3 3v11a3 3 0 0 1-3 3H8l-5 2V6a3 3 0 0 1 2-3Z",
-    Contacts: "M10 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm0 2a8 8 0 0 0-8 7h16a8 8 0 0 0-8-7Zm7-9a3.5 3.5 0 0 1 0 7h-1a6 6 0 0 0 0-7h1Zm1 9a7 7 0 0 1 5 7h-3a10 10 0 0 0-3-7h1Z",
-    Files: "M2 6a2 2 0 0 1 2-2h5l3 3h7a2 2 0 0 1 2 2v1H7a3 3 0 0 0-3 2l-2 5V6Zm5 6h14a1.5 1.5 0 0 1 1.4 2l-2.2 5a2 2 0 0 1-1.8 1H4l2.4-7a.7.7 0 0 1 .6-1Z",
-  };
-  return <svg width="22" height="22" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d={paths[name]} /></svg>;
-}
-
 function About({ close }: { close: () => void }) {
   const [terms, setTerms] = useState(false);
   const [version, setVersion] = useState("");
@@ -1082,121 +1029,6 @@ function About({ close }: { close: () => void }) {
   </Dialog>;
 }
 
-function AddContact({ session, directory, refresh, close }: {
-  session: Session; directory: Directory; refresh: () => Promise<void>; close: () => void;
-}) {
-  const { remarks } = useContext(People);
-  const [handle, setHandle] = useState("");
-  const [found, setFound] = useState<User>();
-  const [applying, setApplying] = useState(false);
-  const [profile, setProfile] = useState<Profile>();
-  const [failure, setFailure] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [queued, setQueued] = useState<ReadonlySet<string>>(() => new Set());
-  const resultButton = useRef<HTMLButtonElement>(null);
-  const applicationHeading = useRef<HTMLHeadingElement>(null);
-  const returning = useRef(false);
-
-  useLayoutEffect(() => {
-    if (applying) applicationHeading.current?.focus();
-    else if (returning.current) {
-      returning.current = false;
-      resultButton.current?.focus();
-    }
-  }, [applying]);
-
-  function back() {
-    returning.current = true;
-    setApplying(false);
-    setProfile(undefined);
-    setFailure("");
-  }
-
-  async function openApplication(user: User) {
-    setApplying(true);
-    setFailure("");
-    setBusy(true);
-    try { setProfile((await api.profile(user.id)).profile); }
-    catch (error) { setFailure(errorMessage(error)); }
-    finally { setBusy(false); }
-  }
-
-  async function send(event: FormEvent<HTMLFormElement>, user: User) {
-    event.preventDefault();
-    if (busy) return;
-    const greeting = String(new FormData(event.currentTarget).get("greeting") ?? "");
-    setBusy(true);
-    setFailure("");
-    try {
-      await api.addContact(user.id, greeting);
-      setQueued(previous => new Set(previous).add(user.id));
-      void refresh();
-    } catch (error) { setFailure(errorMessage(error)); }
-    finally { setBusy(false); }
-  }
-
-  const target = applying ? found : undefined;
-  const pending = target && directory.pending_contacts.find(item => item.user.id === target.id);
-  const relation = target && directory.contacts.some(user => user.id === target.id) ? "contact"
-    : pending ? pending.incoming ? "incoming" : "outgoing" : profile?.relation;
-  const waiting = target && queued.has(target.id);
-  const notice = relation === "contact" ? t("Already in your contacts.", "已是联系人。")
-    : relation === "own" ? t("This is your account.", "这是你的账号。")
-    : relation === "outgoing" ? t("Contact request sent.", "好友请求已发送。")
-    : relation === "incoming" ? t("Respond to this request in Contacts.", "在联系人中处理此请求。")
-    : waiting ? t("Contact request queued for sending.", "好友请求正在等待发送。") : undefined;
-
-  return <Dialog className="add-friend" title={target ? t("Contact request", "添加申请") : t("Add friend", "添加朋友")}
-    mobilePage close={target && mobile ? back : close} closeDisabled={busy}>
-    {target ? <>
-      <div className="profile-person">
-        <PersonAvatar user={target} version={profile?.avatar} large />
-        <div>
-          <h2 ref={applicationHeading} tabIndex={-1}>{remarks[target.id] || profile?.display_name || target.handle}</h2>
-          <small className="muted">@{target.handle}</small>
-        </div>
-      </div>
-      <form onSubmit={event => void send(event, target)}>
-        {notice && <p className="muted" role="status">{notice}</p>}
-        {!profile && busy && <p className="muted" role="status">{t("Loading profile…", "正在读取资料…")}</p>}
-        {relation === "stranger" && !waiting && <FloatingField multiline name="greeting"
-          label={t("Verification message", "验证消息")} maxLength={200} rows={2} readOnly={busy} />}
-        {failure && <p className="inline-error" role="alert">{failure}</p>}
-        <div className="dialog-actions">
-          {!mobile && <button type="button" className="button subtle" disabled={busy} onClick={back}>
-            {t("Back to search", "返回搜索")}
-          </button>}
-          {!profile && failure && <button type="button" className="button primary" onClick={() => void openApplication(target)}>{actions.retry}</button>}
-          {relation === "stranger" && !waiting && <button className="button primary" type="submit" disabled={busy}>
-            {busy ? t("Sending…", "发送中…") : t("Send request", "发送申请")}
-          </button>}
-        </div>
-      </form>
-    </> : <div className="contact-search">
-      <form onSubmit={async event => {
-        event.preventDefault();
-        if (busy || !handle.trim()) return;
-        setBusy(true);
-        setFailure("");
-        setFound(undefined);
-        try { setFound(await api.findUser(handle.trim())); }
-        catch (error) { setFailure(errorMessage(error)); }
-        finally { setBusy(false); }
-      }}>
-        <FloatingField fieldClass="search" label={t("Contact username", "联系人账号")} prefixIcon={<Search size={17} />} value={handle}
-          onChange={event => { setHandle(event.target.value); setFound(undefined); setFailure(""); }} maxLength={32} required readOnly={busy} autoFocus={!found} />
-        <button className="button primary" disabled={busy || !handle.trim()} type="submit">
-          {busy ? t("Searching…", "搜索中…") : t("Search", "搜索")}
-        </button>
-      </form>
-      {phone && <QrContent code={{ kind: "contact", name: t("My QR code", "我的二维码"), value: session.user.handle }} server={session.server} />}
-      {found && <button type="button" className="drawer-action search-result" ref={resultButton} onClick={() => void openApplication(found)}>
-        <PersonAvatar user={found} /><span>{displayName(found, remarks)} <small>@{found.handle}</small></span><ChevronRight size={17} aria-hidden />
-      </button>}
-      {failure && <p className="inline-error" role="alert">{failure}</p>}
-    </div>}
-  </Dialog>;
-}
 
 function Contacts({ active, directory, own, selected, refresh, create, reopenGroup, addContact, details, openAvatar, assistant, openAssistant }: {
   active: boolean; openAvatar: (user: User) => void; own: string;
@@ -1248,6 +1080,7 @@ function Contacts({ active, directory, own, selected, refresh, create, reopenGro
   })))
     .filter(({ user, name }) => matches(user.handle) || matches(name));
   if (!desktop) filtered.sort((a, b) => a.name.localeCompare(b.name, appLanguage()));
+  const requests = pending_contacts.filter(({ user }) => matches(user.handle) || matches(displayName(user, remarks)));
   const groups = new Map<string, typeof filtered>();
   for (const entry of filtered) {
     const group = groups.get(entry.letter);
@@ -1262,7 +1095,7 @@ function Contacts({ active, directory, own, selected, refresh, create, reopenGro
     {mobile && <header className="workspace-heading"><h1>{tabLabel("Contacts")}</h1></header>}
     <form className="chat-list-head" role={desktop ? "search" : undefined} onSubmit={event => {
       event.preventDefault();
-      if (!query || matchingHiddenGroups.length) return;
+      if (!query || matchingHiddenGroups.length || requests.length) return;
       if (filtered.length === 1) details(filtered[0].user);
     }}>
       <WorkspaceSearchField label={t("Search contacts", "搜索联系人")} otherIconSize={17}
@@ -1293,10 +1126,10 @@ function Contacts({ active, directory, own, selected, refresh, create, reopenGro
         </div>)}
       </div>
     </section>}
-    {!query && pending_contacts.length > 0 && <section>
+    {requests.length > 0 && <section>
       <h2 className="section-title">{t("Contact requests", "新的朋友")}</h2>
       <div className="contact-requests">
-        {pending_contacts.map(({ user, incoming, greeting, request_id }) => <div className="contact-row" key={user.id}>
+        {requests.map(({ user, incoming, greeting, request_id }) => <div className="contact-row" key={user.id}>
           <button className="person-link contact-name" aria-current={selected === user.id || undefined} onClick={() => open?.(user)}>
             <PersonAvatar user={user} /><span><strong>{displayName(user, remarks)}</strong>
               <small>{incoming ? t("Wants to connect", "请求添加你为联系人") : t("Waiting for approval", "等待通过")}</small>
@@ -1321,12 +1154,12 @@ function Contacts({ active, directory, own, selected, refresh, create, reopenGro
         {letter && <h2 className="contact-group-letter">{letter}</h2>}
         {entries.map(({ user, name, showHandle }) => {
           const builtin = user.id === builtinAssistantId;
-          const avatar = builtin ? <span className="avatar ai-builtin-avatar"><Bot size={20} aria-hidden /></span>
+          const avatar = builtin ? <Brand avatar />
             : <PersonAvatar user={user} />;
           const message = builtin ? openAssistant : () => void perform(() => create({ kind: "direct", contact_id: user.id }));
           return <div className="contact-row" key={user.id}>
-            {desktop && <button className="contact-avatar icon-button" type="button" aria-haspopup={builtin ? undefined : "dialog"}
-              onClick={() => builtin ? details(user) : openAvatar(user)}
+            {desktop && !builtin && <button className="contact-avatar icon-button" type="button" aria-haspopup="dialog"
+              onClick={() => openAvatar(user)}
               aria-label={t("View profile", "查看资料") + " " + name}>{avatar}</button>}
             <button className="person-link contact-name" aria-current={selected === user.id || undefined}
               data-contact-id={desktop ? user.id : undefined} onClick={() => details(user)}
@@ -1334,14 +1167,14 @@ function Contacts({ active, directory, own, selected, refresh, create, reopenGro
                 { label: t("View profile", "查看资料"), icon: <UserRound size={17} />, action: () => details(user) },
                 { label: t("Message", "发消息"), icon: <MessageSquare size={17} />, action: message },
               ])}>
-              {!desktop && avatar}
+              {(!desktop || builtin) && avatar}
               {showHandle ? <span className="contact-identity"><strong>{name}</strong><small>{builtin ? "" : "@"}{user.handle}</small></span> : <strong>{name}</strong>}
               {mobile && <ChevronRight size={20} aria-hidden />}
             </button>
           </div>;
         })}
       </div>)}
-    </div> : matchingHiddenGroups.length === 0 ? <p className="list-empty muted" role={desktop ? "status" : undefined}>{desktop ? emptyText
+    </div> : matchingHiddenGroups.length === 0 && !requests.length ? <p className="list-empty muted" role={desktop ? "status" : undefined}>{desktop ? emptyText
       : query ? t("No matching contacts.", "没有匹配的联系人。") : t("No contacts yet.", "暂无联系人。")}</p> : null}
     </div>
   </section>;
@@ -1412,8 +1245,10 @@ function subscribeWindowWidth(update: () => void) {
   return () => narrowWindow.removeEventListener("change", update);
 }
 
-function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, setReadReceipts, closeAction, setCloseAction, language, setLanguage, storageSettings, assistantSettings, back, openAssistants, notify }: {
+export function SettingsView({ standalone = false, session, cover, privateQuiet, setPrivateQuiet, readReceipts, setReadReceipts, closeAction, setCloseAction, language, setLanguage, storageSettings, assistantSettings, back, openAssistants, notify }: {
+  standalone?: boolean;
   session: Session;
+  cover?: SettingsCover | null;
   closeAction?: CloseAction; setCloseAction: (action: CloseAction) => Promise<void>;
   language: AppLanguage; setLanguage: (language: AppLanguage) => Promise<void>;
   privateQuiet: boolean; setPrivateQuiet: (quiet: boolean) => Promise<void>;
@@ -1425,26 +1260,43 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
   notify: (text: string, tone?: "status" | "error") => void;
 }) {
   const { remarks } = useContext(People);
+  const account = { id: "account", label: t("Account & devices", "账号与设备"), Icon: CircleUserRound } as const;
+  const general = { id: "general", label: t("General", "通用"), Icon: Settings } as const;
   const sections = [
-    { id: "account", label: t("Account and devices", "账号与设备"), Icon: CircleUserRound },
-    { id: "general", label: t("General", "通用"), Icon: Settings },
+    general, account,
     { id: "chat_privacy", label: t("Chat & privacy", "聊天与隐私"), Icon: MessageCircle },
     { id: "storage", label: t("Storage", "存储空间"), Icon: HardDrive },
     { id: "assistants", label: t("AI assistants", "AI 助理"), Icon: Bot },
   ] as const;
   type Section = typeof sections[number]["id"];
-  type Operation = "preferences" | "devices" | "retire";
+  type Operation = "preferences" | "retire";
   const split = useMobileSplit();
   const narrow = useSyncExternalStore(subscribeWindowWidth, () => narrowWindow.matches);
-  const compact = mobile ? !split : narrow;
-  const [section, setSection] = useState<Section>(openAssistants ? "assistants" : "account");
+  const compact = mobile ? !split : narrow && !standalone;
+  const [section, setSection] = useState<Section>(openAssistants ? "assistants" : sections[0].id);
   const [nested, setNested] = useState(openAssistants);
+  useEffect(() => {
+    if (!desktop) return;
+    const switchSection = listen("zibblu-focus-assistants", () => {
+      if (pendingRef.current) return;
+      setRetiring(undefined);
+      setFailure(undefined);
+      setSection("assistants");
+      setNested(true);
+    });
+    return () => { void switchSection.then(stop => stop()); };
+  }, []);
   const detailOpen = !compact || nested;
   const [pending, setPending] = useState<Operation>();
   const pendingRef = useRef<Operation>(undefined);
+  const showSaving = useDelayedStatus(pending === "preferences");
   const [failure, setFailure] = useState<{ operation: Operation; message: string; retry: () => void }>();
   const [deviceList, setDeviceList] = useState<Device[]>();
   const [retiring, setRetiring] = useState<Device>();
+  const [loadingDevices, setLoadingDevices] = useState(false);
+  const [deviceError, setDeviceError] = useState("");
+  const [deviceRefresh, setDeviceRefresh] = useState(0);
+  const deviceRow = useRef<HTMLElement | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const currentSection = useRef<HTMLButtonElement>(null);
   const focusAfterNavigation = useRef(false);
@@ -1458,11 +1310,12 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
   const run = useCallback(async (operation: Operation, change: () => Promise<void>, doneNotice?: string) => {
     if (pendingRef.current) return;
     pendingRef.current = operation;
+    const started = performance.now();
     setPending(operation);
     setFailure(undefined);
     try {
       await change();
-      if (doneNotice) notify(doneNotice);
+      if (doneNotice && (operation !== "preferences" || performance.now() - started >= STATUS_DELAY_MS)) notify(doneNotice);
     } catch (error) {
       setFailure({ operation, message: errorMessage(error), retry: () => void run(operation, change, doneNotice) });
     } finally {
@@ -1471,16 +1324,32 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
     }
   }, [notify]);
 
-  const loadDevices = useCallback(() => run("devices", async () => setDeviceList(await api.devices())), [run]);
-
+  // Looking up other devices must never lock the rest of Settings. Discard
+  // late reads when navigating away, including a response from an older visit.
   useEffect(() => {
-    if (section === "account" && detailOpen && deviceList === undefined) {
-      void loadDevices();
-    }
-  }, [section, detailOpen, deviceList, loadDevices]);
+    if (section !== "account" || !detailOpen) return;
+    let active = true;
+    setDeviceError("");
+    setLoadingDevices(true);
+    void api.devices().then(items => {
+      if (active) setDeviceList(items);
+    }).catch(error => {
+      if (active) setDeviceError(errorMessage(error));
+    }).finally(() => { if (active) setLoadingDevices(false); });
+    return () => { active = false; };
+  }, [section, detailOpen, deviceRefresh]);
+
+  function cancelRetire() {
+    if (pending) return;
+    setRetiring(undefined);
+    setFailure(undefined);
+    const row = deviceRow.current;
+    requestAnimationFrame(() => row?.querySelector<HTMLButtonElement>(".device-remove")?.focus());
+  }
 
   function goBack() {
     if (pending) return;
+    if (retiring) { cancelRetire(); return; }
     if (compact && detailOpen) {
       focusAfterNavigation.current = true;
       setNested(false);
@@ -1493,108 +1362,123 @@ function SettingsView({ session, privateQuiet, setPrivateQuiet, readReceipts, se
     <p className="inline-error" role="alert">{failure.message}</p>
     <button className="button subtle small" type="button" onClick={failure.retry}>{actions.retry}</button>
   </div>;
-  return <section className={"settings-page settings-screen" + (compact ? " settings-compact" : "")}>
+  return <section className={"settings-page settings-screen" + (compact ? " settings-compact" : "")}
+    onKeyDown={event => {
+      if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || !retiring
+        || (event.target as Element).closest("dialog")) return;
+      event.preventDefault();
+      cancelRetire();
+    }}>
     <header className="workspace-heading settings-heading">
       {(back || (compact && detailOpen)) && <button className="icon-button settings-back" aria-label={actions.back} onClick={goBack}
         aria-disabled={!!pending}><ChevronLeft size={24} /></button>}
       <h1 ref={heading} tabIndex={-1}>{compact && detailOpen ? sectionLabel : settingTitle}</h1>
     </header>
     <nav className="settings-nav" hidden={compact && detailOpen} aria-label={settingTitle}>
-      {sections.map(({ id, label, Icon }) => <button key={id} className="drawer-action" type="button"
+      {sections.map(({ id, label, Icon }) => <button key={id} className="drawer-action" type="button" title={standalone ? label : undefined}
         ref={id === section ? currentSection : undefined}
         aria-current={id === section && detailOpen ? "page" : undefined} aria-disabled={!!pending} onClick={() => {
           if (pending) return;
           focusAfterNavigation.current = compact && !detailOpen;
           setRetiring(undefined);
+          setFailure(undefined);
           setSection(id);
           setNested(true);
         }}>
         <Icon size={20} /><span>{label}</span>{compact && <ChevronRight size={16} />}
       </button>)}
     </nav>
-    <div className="settings-detail" key={section} hidden={!detailOpen}>
+    <div className="settings-detail" key={section} data-section={section} hidden={!detailOpen}>
+      {!compact && <h2 className="settings-page-title">{sectionLabel}</h2>}
       {section === "account" && <>
         <section className="settings-group">
-          <h2>{t("Account", "账号")}</h2>
-          <div className="settings-row settings-identity">
+          <div className="settings-identity">
+            <SettingsProfileCover id={session.user.id} cover={cover} />
             <PersonAvatar user={session.user} large />
-            <div><strong>{displayName(session.user, remarks)}</strong><small>@{session.user.handle}</small></div>
+            <div className="identity-text">
+              <strong dir="auto">{displayName(session.user, remarks)}</strong>
+              {displayName(session.user, remarks) !== session.user.handle && <span dir="auto">@{session.user.handle}</span>}
+              <bdi dir="ltr">{session.server}</bdi>
+            </div>
           </div>
-          <dl className="settings-row settings-server">
-            <dt>{t("Server address", "服务器地址")}</dt><dd>{session.server}</dd>
-          </dl>
           <RecoveryEmailSettings />
         </section>
         <section className="settings-group">
           <div className="settings-group-head">
             <h2>{t("Active devices", "活跃设备")}</h2>
-            <button className="icon-button settings-refresh" type="button" aria-label={t("Refresh devices", "刷新设备列表")}
-              title={t("Refresh devices", "刷新设备列表")} disabled={!!pending} onClick={() => void loadDevices()}>
+            <button className="icon-button settings-refresh" type="button" aria-label={deviceError ? actions.retry : t("Refresh devices", "刷新设备列表")}
+              title={deviceError ? actions.retry : t("Refresh devices", "刷新设备列表")} disabled={!!pending || loadingDevices || !!retiring} onClick={() => setDeviceRefresh(n => n + 1)}>
               <RefreshCw size={15} />
             </button>
           </div>
-          {pending === "devices" && !deviceList && <p className="settings-row muted" role="status">{t("Loading devices…", "正在加载设备…")}</p>}
+          {loadingDevices && !deviceList && <p className="settings-row muted" role="status">{t("Loading devices…", "正在加载设备…")}</p>}
           {deviceList?.map(device => <div className="settings-row settings-device-row" key={device.id}>
-            <Monitor size={17} className="muted" aria-hidden="true" />
+            <span className="device-symbol">{device.current && desktop ? <Monitor size={19} /> : <Devices size={20} />}</span>
             <div className="settings-device-info">
-              <strong>{device.current ? t("This device", "此设备") : t("Device", "设备") + " " + device.id.slice(0, 8)}</strong>
-              <small>{dateTimeLabel(device.last_seen_at)}</small>
+              <strong>{device.current ? t("This device", "此设备") : t("Other device", "其他设备")}</strong>
+              <small>{t("Last active ", "最近活跃 ")}<ChatTime value={device.last_seen_at} />
+                {!device.current && " · " + device.id.slice(0, 6)}
+              </small>
+              {failure?.operation === "retire" && retiring?.id === device.id
+                && <small role="alert" className="inline-error">{failure.message}</small>}
             </div>
-            {device.current ? <span className="settings-device-tag">{t("Current", "当前")}</span>
-              : retiring?.id === device.id ? <div className="settings-device-confirm">
+            {!device.current && (retiring?.id === device.id ? <div className="settings-device-confirm">
                 <button className="button subtle small" type="button" disabled={!!pending}
-                  onClick={() => { setRetiring(undefined); setFailure(undefined); }}>{t("Cancel", "取消")}</button>
+                  autoFocus onClick={cancelRetire}>{actions.cancel}</button>
                 <button className="button danger small" type="button" disabled={!!pending}
                   onClick={() => void run("retire", async () => {
                     await api.retireDevice(device.id);
                     setDeviceList(current => current?.filter(item => item.id !== device.id));
                     setRetiring(undefined);
-                  }, t("Device retired", "已移除设备"))}>{t("Retire", "确认移除")}</button>
+                  }, t("Device removed", "已移除设备"))}>{t("Remove", "确认移除")}</button>
               </div>
-              : <button className="text-button danger" type="button" disabled={!!pending} onClick={() => {
-                setRetiring(device); setFailure(undefined);
-              }}>{t("Retire", "移除")}</button>}
+              : <button className="icon-button device-remove" type="button" disabled={!!pending || loadingDevices}
+                aria-label={t("Remove device", "移除设备") + " " + device.id.slice(0, 6)}
+                title={t("Remove device", "移除设备")}
+                onClick={event => {
+                  deviceRow.current = event.currentTarget.parentElement;
+                  setRetiring(device);
+                  setFailure(undefined);
+                }}><X size={17} /></button>)}
           </div>)}
-          {retryError("devices")}
-          {retryError("retire")}
+          {deviceError && <p className="inline-error" role="alert">{deviceError}</p>}
         </section>
       </>}
-      {section === "general" && <>
-        <section className="settings-group">
-          {!compact && <h2>{sectionLabel}</h2>}
-          <label className="settings-row settings-language">
-            <span>{t("App language", "应用语言")}</span>
-            <Selector value={language} aria-disabled={!!pending}
-              onChange={event => {
-                const next = event.currentTarget.value === "zh-CN" ? "zh-CN" : "en";
-                void run("preferences", () => setLanguage(next), actions.saved);
-              }}>
-              <option value="zh-CN" lang="zh-CN">简体中文</option>
-              <option value="en" lang="en">English</option>
-            </Selector>
-          </label>
-          {windows && <div className="settings-row" aria-disabled={!!pending}>
-            <CloseActionChoices action={closeAction} choose={action => void run("preferences", () => setCloseAction(action), actions.saved)} disabled={!!pending} />
-          </div>}
-        </section>
-      </>}
-      {section === "chat_privacy" && <section className="settings-group">
-          {!compact && <h2>{sectionLabel}</h2>}
-          <label className="choice setting-switch settings-row">
-            <span>{t("Read receipts", "消息回执")}<small>{t("Both people must enable receipts to share delivery and read status in direct chats.", "双方都开启后，才会在单聊中共享送达和已读状态。")}</small></span>
-            <input type="checkbox" role="switch" checked={readReceipts} aria-disabled={!!pending}
-              onChange={event => { const enabled = event.target.checked; void run("preferences", () => setReadReceipts(enabled), actions.saved); }} />
-            <span className="switch-track" aria-hidden="true" />
-          </label>
-          <label className="choice setting-switch settings-row">
-            <span>{t("Pause private invitation pop-ups", "暂停私聊邀请弹窗")}<small>{t("Review pending invitations from the chat’s ghost button or the Private chats list.", "可通过会话的幽灵按钮或私密聊天列表查看待处理邀请。")}</small></span>
-            <input type="checkbox" role="switch" checked={privateQuiet} aria-disabled={!!pending}
-              onChange={event => { const quiet = event.target.checked; void run("preferences", () => setPrivateQuiet(quiet), actions.saved); }} />
-            <span className="switch-track" aria-hidden="true" />
-          </label>
-        </section>}
+      {section === "general" && <section className="settings-group general-preferences">
+        <div className="settings-language">
+          <h3>{t("App language", "应用语言")}</h3>
+          <SegmentedControl<AppLanguage> label={t("App language", "应用语言")} value={language}
+            disabled={!!pending} onChange={next => void run("preferences", () => setLanguage(next), savedLabel(next))}
+            options={[
+              { value: "zh-CN", label: <span lang="zh-CN">简体中文</span> },
+              { value: "en", label: <span lang="en">English</span> },
+            ]} />
+        </div>
+        {windows && <CloseActionChoices showDefault action={closeAction} choose={action =>
+          void run("preferences", () => setCloseAction(action), actions.saved)} disabled={!!pending} />}
+      </section>}
+      {section === "chat_privacy" && <section className="settings-group privacy-preferences">
+        <label className="choice setting-switch settings-row">
+          <PrivacyScene />
+          <span className="privacy-text">{t("Read receipts", "消息回执")}
+            <small>{t("Show delivery and read status in direct chats when both people opt in.", "双方开启后，单聊显示送达与已读状态。")}</small>
+          </span>
+          <input type="checkbox" role="switch" checked={readReceipts} aria-disabled={!!pending}
+            onChange={event => { const enabled = event.target.checked; void run("preferences", () => setReadReceipts(enabled), actions.saved); }} />
+          <span className="switch-track" aria-hidden="true" />
+        </label>
+        <label className="choice setting-switch settings-row">
+          <PrivacyScene quiet />
+          <span className="privacy-text">{t("Hide private invite pop-ups", "暂停私密聊天邀请弹窗")}
+            <small>{t("Invitations still appear in Private chats.", "邀请仍保留在私密聊天中。")}</small>
+          </span>
+          <input type="checkbox" role="switch" checked={privateQuiet} aria-disabled={!!pending}
+            onChange={event => { const quiet = event.target.checked; void run("preferences", () => setPrivateQuiet(quiet), actions.saved); }} />
+          <span className="switch-track" aria-hidden="true" />
+        </label>
+      </section>}
       {["general", "chat_privacy"].includes(section) && <>
-        {pending === "preferences" && <div className="settings-feedback settings-save-status" role="status">{actions.saving}</div>}
+        {showSaving && <div className="settings-feedback settings-save-status" role="status">{actions.saving}</div>}
         {retryError("preferences")}
       </>}
       {section === "storage" && storageSettings}

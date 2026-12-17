@@ -148,7 +148,8 @@ pub(crate) async fn preview_image_bytes(
 ) -> CommandResult<tauri::ipc::Response> {
     let bytes = async {
         ensure!(
-            crate::chat_window::is_chat_or_main_window(window.label()),
+            crate::chat_window::is_chat_or_main_window(window.label())
+                || (window.label() == "settings" && profile_version.is_some()),
             "Open the preview in a chat window"
         );
         let client = state.client().await.map_err(|_| anyhow::anyhow!("Sign in to preview media"))?;

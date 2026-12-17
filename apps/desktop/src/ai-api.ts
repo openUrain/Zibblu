@@ -42,7 +42,7 @@ export type AiJob = {
   prompt_id: string;
   conversation_id: string;
   provider: AiProvider;
-  phase: "downloading" | "preparing" | "searching" | "generating" | "failed";
+  phase: "downloading" | "preparing" | "searching" | "web_searching" | "generating" | "failed";
   status_text: string;
   progress?: [number, number] | null;
   error?: string | null;
@@ -50,6 +50,7 @@ export type AiJob = {
   access?: { id: string; name: string; endpoint: string } | null;
 };
 export type AiSource = { number: number; conversation_id: string; seq: number; attachment_id?: string | null; label: string; created_at: number };
+export type WebSource = { title: string; url: string; marks?: [number, number][] };
 export type AiReply = {
   id: string;
   prompt_id: string;
@@ -58,6 +59,7 @@ export type AiReply = {
   text: string;
   created_at: number;
   sources?: AiSource[];
+  web_sources?: WebSource[];
 };
 
 export const aiProviders = {
@@ -69,15 +71,15 @@ export const aiProviders = {
 export const builtinAssistantId = "00000000-0000-0000-0000-000000000000";
 
 export type BuiltinSelection = { provider: AiProvider; model: string; effort: string | null };
-export type BuiltinModel = { selection: BuiltinSelection; efforts: string[] };
+export type BuiltinModel = { selection: BuiltinSelection; efforts: string[]; web_search: boolean };
 
 export const ai = {
   terms: (language: AppLanguage) => invoke<AiTerms>("ai_terms", { language }),
   acceptTerms: (text: string) => invoke<void>("ai_accept_terms", { text }),
   openBuiltinSettings: () => invoke<void>("ai_open_builtin_settings"),
   builtinModel: (selection?: BuiltinSelection) => invoke<BuiltinModel | null>("ai_builtin_model", { selection }),
-  startBuiltin: (selection: BuiltinSelection, endpoint: string | null, prompt: string, conversations: string[] = []) =>
-    invoke<void>("ai_start_builtin", { selection, endpoint, prompt, conversations }),
+  startBuiltin: (selection: BuiltinSelection, endpoint: string | null, prompt: string, conversations: string[] = [], webSearch = false) =>
+    invoke<void>("ai_start_builtin", { selection, endpoint, prompt, conversations, ...(webSearch && { webSearch }) }),
   locateSource: (conversation: string, seq: number) => invoke<Message>("ai_locate_source", { conversation, seq }),
   deleteLocal: (conversation: string, id: string, kind: "prompt" | "reply" | "job") =>
     invoke<void>("ai_delete_local", { conversation, id, kind }),

@@ -33,11 +33,13 @@ test("the packaged WebView uses local content and the native IPC connection", ()
 test("capabilities expose local events and bounded window controls", () => {
   const windows = {
     main: "main",
+    settings: "settings",
+    "add-server": "add-server",
     "chat-window": "chat-*",
     "image-viewer": "image-viewer",
     "private-invitation": "private-invitation",
   };
-  const platforms = { "private-invitation": ["windows"], "chat-window": ["windows", "linux"],
+  const platforms = { settings: ["windows", "linux"], "add-server": ["windows", "linux"], "private-invitation": ["windows"], "chat-window": ["windows", "linux"],
     "image-viewer": ["windows", "linux"] };
   const directory = new URL("capabilities/", root);
   const files = readdirSync(directory).sort();

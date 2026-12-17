@@ -19,7 +19,6 @@
     "jsqr": "^1.4.0",
     "katex": "^0.19.1",
     "lowlight": "^3.3.0",
-    "lucide-react": "^0.577.0",
     "mdast-util-from-markdown": "^2.1.0",
     "micromark-util-character": "^2.1.1",
     "micromark-util-symbol": "^2.0.1",
@@ -47,6 +46,8 @@
     "vite": "^7.2.2"
   },
   "overrides": {
-    "micromark-extension-math": { "katex": "$katex" }
+    "micromark-extension-math": {
+      "katex": "$katex"
+    }
   }
 }

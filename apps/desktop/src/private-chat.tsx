@@ -1,15 +1,16 @@
-import { FloatingField } from "./floating-field";
+import { ComposerInput } from "./composer-input";
 import { RichMessage } from "./rich-message";
-import { ArrowDown, ArrowLeft, Copy, Ghost, QrCode, Send, UserPlus } from "lucide-react";
+import { LatestJump } from "./timeline-jumps";
+import { ArrowLeft, Copy, Ghost, QrCode, UserPlus } from "./icons";
 import { listen } from "@tauri-apps/api/event";
 import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { api, errorMessage } from "./api";
 import { copyText, useRowMenu } from "./context-menu";
-import { fullClient, ios, mobile, windows } from "./platform";
+import { fullClient, ios, windows } from "./platform";
 import { t } from "./locale";
-import type { Conversation, Directory, Discovery, NearbyDevice, PrivateList, PrivateMessage, PrivateSummary, User } from "./api";
-import { Avatar, Blank, Choice, Dialog, People, PersonAvatar, displayName, messageTimeLabel, startsTimeGroup } from "./common";
+import type { Conversation, Directory, PrivateList, PrivateMessage, PrivateSummary, User } from "./api";
+import { Avatar, Blank, Choice, Dialog, People, PersonAvatar, displayName, ChatTime, startsTimeGroup } from "./common";
 
 export function usePrivateRooms() {
   const [list, setList] = useState<PrivateList>({ rooms: [], prompt: null });
@@ -84,13 +85,13 @@ export function PrivateInvitationOverlay({ room }: { room: PrivateSummary }) {
 }
 
 const privatePhaseLabels: Record<PrivateSummary["phase"], [string, string]> = {
-  discovering: ["Finding LAN devices", "正在查找局域网设备"],
-  waiting: ["Waiting for approval", "等待同意"],
+  discovering: ["Finding nearby devices", "正在查找附近设备"],
+  waiting: ["Waiting for acceptance", "等待对方接受"],
   invited: ["Invitation", "邀请"],
-  authenticating: ["Verifying account consent", "正在验证账号授权"],
+  authenticating: ["Checking account approval", "正在核对账号授权"],
   connected: ["Connected", "已连接"],
-  suspended: ["LAN connection interrupted", "局域网连接已中断"],
-  reconnecting: ["Reconnecting on LAN", "正在重新连接局域网"],
+  suspended: ["Local network disconnected", "局域网连接已断开"],
+  reconnecting: ["Reconnecting on the local network", "正在通过局域网重连"],
   missed: ["Missed invitation", "错过邀请"],
   failed: ["Connection interrupted", "连接已中断"],
   ended: ["Ended", "已结束"],
@@ -119,10 +120,10 @@ function InvitePrompt({ room, compact = false }: { room: PrivateSummary; compact
   }
 
   return <div className={"private-invite" + (compact ? " compact" : "")}>
-    <Avatar name={displayName(room.host, names)} large />
+    <Avatar seed={room.host.id} gender={room.host.gender} name={displayName(room.host, names)} large />
     <div className="invite-heading">
       <h2>{displayName(room.host, names)}</h2>
-      <p>{t("Private chat invitation · LAN only", "私密聊天邀请 · 仅局域网")}</p>
+      <p>{t("Private chat invitation · Local network only", "私密聊天邀请 · 仅限局域网")}</p>
     </div>
     {room.invited.length > 1 && <ul className="invitees" aria-label={t("Invited accounts", "受邀账号")} tabIndex={compact ? 0 : undefined}>
       {room.invited.map(person => <li key={person.id}>{displayName(person, names)}</li>)}
@@ -142,7 +143,7 @@ export function PrivateTargets({ people, close, start }: {
   const [selected, setSelected] = useState<string[]>([]);
   const [failure, setFailure] = useState("");
   const [busy, setBusy] = useState(false);
-  return <Dialog title={t("Invite to private chat", "邀请加入私密聊天")} close={() => { if (!busy) close(); }}>
+  return <Dialog title={t("Invite to private chat", "邀请加入私密聊天")} close={close} closeDisabled={busy}>
     <fieldset className="dialog-contacts"><legend>{t("Group members", "群成员")}</legend>
       {people.map(person => <Choice key={person.id} disabled={busy} checked={selected.includes(person.id)}
         onChange={event => setSelected(previous => event.target.checked
@@ -154,86 +155,16 @@ export function PrivateTargets({ people, close, start }: {
     <div className="dialog-actions">
       <button className="button subtle" disabled={busy} onClick={close}>{t("Cancel", "取消")}</button>
       <button className="button primary" disabled={busy || selected.length === 0} onClick={async () => {
+        setFailure("");
         setBusy(true);
         try { await start(selected); }
         catch (error) { setFailure(errorMessage(error)); setBusy(false); }
-      }}>{t("Send invitation", "发送邀请")}</button>
+      }}>{busy ? t("Sending…", "发送中…") : t("Send invitation", "发送邀请")}</button>
     </div>
   </Dialog>;
 }
 
-export function NearbyDevices({ own, close, invited }: {
-  own: string; close: () => void; invited: (id: string) => void;
-}) {
-  const { remarks } = useContext(People);
-  const [discovery, setDiscovery] = useState<Discovery>({ status: "starting", devices: [] });
-  const { devices, status } = discovery;
-  const [choice, setChoice] = useState<NearbyDevice>();
-  const [busy, setBusy] = useState(false);
-  const [failure, setFailure] = useState("");
-  useEffect(() => {
-    let disposed = false;
-    let timer: number | undefined;
-    async function refresh() {
-      try {
-        const next = await api.nearbyDevices();
-        if (!disposed) setDiscovery(next);
-      } catch {
-        if (!disposed) setDiscovery({ status: "discovery_failed", devices: [] });
-      } finally {
-        if (!disposed) timer = window.setTimeout(refresh, 1000);
-      }
-    }
-    void refresh();
-    return () => { disposed = true; window.clearTimeout(timer); };
-  }, []);
-
-  const selected = devices.find(device => device.id === choice?.id
-    && device.matched_account?.id === choice?.matched_account?.id);
-  const account = selected?.matched_account?.id;
-  async function invite() {
-    if (!selected || account === own || busy) return;
-    setBusy(true);
-    setFailure("");
-    try { invited(await api.inviteNearby(selected.id, account)); }
-    catch (error) { setFailure(errorMessage(error)); setBusy(false); }
-  }
-
-  return <Dialog title={t("Nearby", "附近设备")} close={close} closeDisabled={busy}>
-    {devices.length ? <fieldset className="dialog-contacts" disabled={busy}>
-      <legend>{t("Seen on LAN · identity unverified", "局域网内发现 · 身份未验证")}</legend>
-      {devices.map(device => <Choice key={device.id} type="radio" name="nearby-device" checked={selected?.id === device.id}
-        onChange={() => { setChoice(device); setFailure(""); }}>
-        <span className="chat-row-text">
-          <strong>{device.matched_account ? t(`Possible match: ${displayName(device.matched_account, remarks)}`, `可能是 ${displayName(device.matched_account, remarks)}`) : t("Unknown Zibblu device", "未知 Zibblu 设备")}</strong>
-          <small>{t("Device", "设备")}{" "}{device.id.slice(0, 8)}</small>
-        </span>
-      </Choice>)}
-    </fieldset> : <p className="muted" role="status">
-      {status === "starting" ? t("Starting LAN discovery…", "正在启动局域网发现…")
-        : status === "network_unavailable" ? (mobile ? t("Nearby requires an allowed Wi-Fi network.", "附近设备功能需要接入允许的 Wi-Fi 网络。")
-          : t("Nearby requires an approved IPv4 LAN. Connect to an allowed Wi-Fi or Ethernet network.", "附近设备功能需要接入允许的 IPv4 局域网。请连接允许的 Wi-Fi 或以太网。"))
-        : status === "permission_denied" ? t("Allow Zibblu to use the Local Network in iOS Settings, then return here.", "请在 iOS 设置中允许 Zibblu 访问本地网络，然后返回这里。")
-        : status === "discovery_failed" ? t("LAN discovery could not start or the configured discovery service failed.", "无法启动局域网发现，或配置的发现服务出现故障。")
-        : t("No Zibblu devices found. Keep both clients open and signed in on the same allowed network.", "未发现 Zibblu 设备。请在同一允许的网络上打开并登录两端客户端。")}
-    </p>}
-    {selected && !account && <p className="muted">{t("Zibblu verifies the selected device’s account before sending the invitation.", "发送邀请前，Zibblu 会验证所选设备的账号。")}</p>}
-    {account === own && <p className="muted">{t("Private invitations go to a different account.", "请向其他账号发送私密聊天邀请。")}</p>}
-    {choice && !selected && status === "ready" && <p className="muted" role="status">{t("The selected device is no longer listed for that account.", "该账号下已找不到所选设备。")}</p>}
-    {failure && <p className="inline-error" role="alert">{failure}</p>}
-    {((status === "ready" && devices.length === 0) || status === "discovery_failed" || failure) && <details className="nearby-help">
-      <summary className="muted">{t("Troubleshooting tips", "排查连接问题")}</summary>
-      <p className="muted">{ios ? t("Check Local Network access in iOS Settings and make sure Wi-Fi allows devices to communicate.", "请确认 iOS 设置已授权访问本地网络，且 Wi-Fi 允许设备互相通信。")
-        : windows ? t("Check that Windows Defender Firewall allows Zibblu on the Private profile. For managed networks, ensure mDNS and direct UDP are permitted.", "请确认 Windows Defender 防火墙允许 Zibblu 使用专用网络。在受管理的网络上，还需允许 mDNS 和 UDP 直连。")
-          : t("Check the local network and allow mDNS and direct UDP in the firewall.", "请检查局域网连接，并允许 mDNS 和 UDP 直连。")}</p>
-    </details>}
-    <div className="dialog-actions">
-      <button className="button subtle" disabled={busy} onClick={close}>{t("Close", "关闭")}</button>
-      <button className="button primary" disabled={busy || !selected || account === own}
-        onClick={() => void invite()}>{busy ? t("Connecting…", "正在连接…") : t("Send private invitation", "发送私密聊天邀请")}</button>
-    </div>
-  </Dialog>;
-}
+export { NearbyDevices } from "./nearby-devices";
 
 export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isContact, onClosed, switchMode }: {
   id: string; own: User; back: () => void; showCode: (id: string) => Promise<void>;
@@ -245,7 +176,9 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
   const inputId = useId();
   const [room, setRoom] = useState<PrivateSummary>();
   const [messages, setMessages] = useState<PrivateMessage[]>([]);
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState<"send" | "code" | "end">();
+  const busy = !!pending;
+  const sendLabel = pending === "send" ? t("Sending…", "正在发送…") : t("Send private message", "发送私密消息");
   const [failure, setFailure] = useState("");
   const [connectionId, setConnectionId] = useState<string>();
   const marked = useRef<{ connection: string; through: number }>(undefined);
@@ -348,23 +281,28 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
     };
   }, [away, connected, connectionId, id, messages]);
 
-  async function act(action: () => Promise<void>) {
+  async function act(kind: NonNullable<typeof pending>, action: () => Promise<void>) {
     if (busy) return;
-    setBusy(true);
+    setPending(kind);
     setFailure("");
     try { await action(); }
     catch (error) { setFailure(errorMessage(error)); }
-    finally { setBusy(false); }
+    finally { setPending(undefined); }
   }
 
   const people = room?.participants ?? [];
+  const peer = connected && previewReady && !room.open && room.invited.length === 1 && people.length === 2
+    ? people.find(person => person.id !== own.id) : undefined;
+  const title = room ? privateTitle(room, own.id, remarks) : t("Private chat", "私密聊天");
+  const viewProfile = t("View profile", "查看资料");
+  const addContact = t("View profile or add contact", "查看资料或添加联系人");
   const oversized = new TextEncoder().encode(draft.trim()).length > 2048;
   let previousTime: number | undefined;
   function send(event: FormEvent) {
     event.preventDefault();
     const text = draft.trim();
     if (!text || oversized || !connected) return;
-    void act(async () => {
+    void act("send", async () => {
       await api.sendPrivate(id, text);
       setDraft(previous => previous.trim() === text ? "" : previous);
     });
@@ -385,24 +323,29 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
           title={t("Switch to normal chat", "切换到普通聊天")} onClick={switchMode}><Ghost size={22} /></button>
         : <Ghost className="private-ghost" size={22} aria-hidden="true" />}
       <div className="chat-heading">
-        <h2><span className="chat-title">{room ? privateTitle(room, own.id, remarks) : t("Private chat", "私密聊天")}</span></h2>
-        <span role="status">{connected ? t("Verified private connection", "已验证私密连接") : room ? privatePhaseLabel(room.phase) : ""}
-          {" · "}{t("LAN only", "仅局域网")}{room?.open ? t(" · QR access", " · 扫码加入") : ""}</span>
+        <h2>{peer && open
+          ? <button className="person-link" type="button" title={isContact(peer.id) ? viewProfile : addContact} onClick={() => open(peer)}>
+              {!isContact(peer.id) && <UserPlus size={14} />}<span className="chat-title">{title}</span>
+            </button>
+          : <span className="chat-title" title={title}>{title}</span>}</h2>
+        <span role="status">{t("Local network only", "仅限局域网")}
+          {connected && t(" · Connection verified", " · 连接已验证")}
+          {room?.open && t(" · QR access", " · 扫码加入")}</span>
       </div>
-      {room?.open && room.hosted && <button className="icon-button" title={t("Share private QR code", "分享私密聊天二维码")}
-        aria-label={t("Share private QR code", "分享私密聊天二维码")} onClick={() => void act(() => showCode(id))}><QrCode size={20} /></button>}
-      {room && room.phase !== "invited" && <button className="button subtle" disabled={busy} onClick={() => void act(async () => {
+      {room?.open && room.hosted && <button className="icon-button" disabled={busy} title={t("Share private QR code", "分享私密聊天二维码")}
+        aria-label={t("Share private QR code", "分享私密聊天二维码")} onClick={() => void act("code", () => showCode(id))}><QrCode size={20} /></button>}
+      {room && room.phase !== "invited" && <button className="button subtle" disabled={busy} onClick={() => void act("end", async () => {
         await api.endPrivate(id);
         closeRoom.current();
-      })}>{t("End session", "结束会话")}</button>}
+      })}>{pending === "end" ? t("Ending…", "正在结束…") : t("End private chat", "结束私密聊天")}</button>}
     </header>
     {previewReady && connected ? <>
-      <div className="private-people" aria-label={t("Current participants", "当前参与者")}>
+      {!peer && <div className="private-people" aria-label={t("Current participants", "当前参与者")}>
         {people.map(person => <button className="person-link" key={person.id} onClick={() => open?.(person)}
-          title={person.id !== own.id && !isContact(person.id) ? t("View profile or add contact", "查看资料或添加联系人") : t("View profile", "查看资料")}>
+          title={person.id !== own.id && !isContact(person.id) ? addContact : viewProfile}>
           {person.id !== own.id && !isContact(person.id) && <UserPlus size={14} />}{displayName(person, remarks)}
         </button>)}
-      </div>
+      </div>}
       <div className="timeline-wrap"><div className="timeline" ref={timeline} role="log" aria-label={t("Private messages", "私密消息")} onScroll={event => {
         const element = event.currentTarget;
         nearBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 100;
@@ -412,9 +355,9 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
           const mine = message.sender.id === own.id;
           const group = startsTimeGroup(message.created_at, previousTime);
           previousTime = message.created_at;
-          const avatar = <Avatar name={displayName(message.sender, remarks)} />;
+          const avatar = <Avatar seed={message.sender.id} gender={message.sender.gender} name={displayName(message.sender, remarks)} />;
           return <Fragment key={message.seq}>
-            {group && <div className="day-divider"><time dateTime={new Date(message.created_at).toISOString()}>{messageTimeLabel(message.created_at)}</time></div>}
+            {group && <div className="day-divider"><ChatTime value={message.created_at} /></div>}
             <div className={"message-row" + (mine ? " mine" : "") + (message.seq > (latestAtOpen.current ?? 0) ? " message-arrival" : "")}
               tabIndex={0} aria-haspopup="menu" {...messageMenu(anchor => {
                 const selection = window.getSelection();
@@ -427,36 +370,28 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
               })}>
               {!mine && avatar}
               <div className="message-body">
-                {!mine && <span className="message-author">{displayName(message.sender, remarks)}</span>}
+                {!mine && message.sender.id !== peer?.id && <span className="message-author">{displayName(message.sender, remarks)}</span>}
                 <RichMessage text={message.text} privateRoom />
               </div>
               {mine && avatar}
             </div>
           </Fragment>;
         })}
-      </div>{away && <button className="button subtle jump-bottom" onClick={() => {
-        if (timeline.current) timeline.current.scrollTop = timeline.current.scrollHeight;
-      }}><ArrowDown size={15} />{t("Latest messages", "最新消息")}</button>}</div>
+      </div>{away && <LatestJump viewport={timeline} onReachEnd={() => {
+        nearBottom.current = true;
+        setAway(false);
+      }} />}</div>
       <form className="composer" onSubmit={send}>
         {(failure || oversized) && <p className="inline-error" role="alert">
-          {oversized ? t("Private messages can be up to 2 KiB.", "私密消息最多 2 KiB。") : failure}
+          {oversized ? t("Private message too long. Split it into shorter messages.", "私密消息太长，请分开发送。") : failure}
         </p>}
-        <div className="composer-box">
-          <FloatingField multiline id={inputId} label={t("Private message", "私密消息")} rows={1} autoComplete="off"
-            spellCheck={false} value={draft} onChange={event => { const value = event.target.value; setDraft(() => value); }}
-            onKeyDown={event => {
-              if (!mobile && event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
-                event.preventDefault();
-                event.currentTarget.form?.requestSubmit();
-              }
-            }} />
-            <button className="button primary send-button" type="submit" aria-label={t("Send private message", "发送私密消息")}
-              disabled={busy || !draft.trim() || oversized}>{busy ? t("Sending…", "正在发送…") : t("Send", "发送")} <Send size={16} /></button>
-        </div>
+        <ComposerInput variant="private" id={inputId} label={t("Private message", "私密消息")}
+          value={draft} onChange={event => { const value = event.target.value; setDraft(() => value); }}
+          sendLabel={sendLabel} sending={pending === "send"} sendDisabled={busy || !draft.trim() || oversized} />
       </form>
     </> : <div className="private-status" aria-live="polite">
       {room?.phase === "invited" ? <InvitePrompt key={room.id} room={room} /> : <Blank
-        icon={<Ghost size={26} />} title={room?.open && room.hosted ? t("Waiting for a QR scan", "等待扫码")
+        icon={<Ghost size={26} />} title={room?.open && room.hosted && room.phase === "waiting" ? t("Waiting for a QR scan", "等待扫码")
           : room ? privatePhaseLabel(room.phase) : t("Opening private chat", "正在打开私密聊天")}>
         {failure && <p className="inline-error" role="alert">{failure}</p>}
       </Blank>}
@@ -465,7 +400,7 @@ export function PrivateChatView({ id, own, back, showCode, draft, setDraft, isCo
 }
 
 export function privateTitle(room: PrivateSummary, own: string, remarks: Directory["remarks"]) {
-  if (room.open) return "Private QR chat";
+  if (room.open) return t("Private QR chat", "扫码私密聊天");
   const others = [room.host, ...room.invited].filter(person => person.id !== own);
   return others.length ? others.map(person => displayName(person, remarks)).join(", ") : t("Private chat", "私密聊天");
 }

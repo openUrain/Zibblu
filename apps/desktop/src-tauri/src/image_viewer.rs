@@ -29,7 +29,7 @@ pub(crate) fn release_closed_viewer(app: &AppHandle) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
             let desktop = app.state::<Desktop>();
-            desktop.video_exports.cancel_for_attachment(scope.id).await;
+            desktop.video_exports.cancel_for_generation(scope.generation).await;
             if let Ok(client) = scope.client(&desktop).await {
                 let _ = client.cancel_original_video_download(scope.id).await;
             }
@@ -48,15 +48,15 @@ pub(crate) fn close_deleted(app: &tauri::AppHandle, state: &Desktop, conversatio
                     && (!selection.draft || include_drafts)
                     && seq.is_none_or(|seq| selection.seq == seq)
             })
-            .map(|selection| (selection.id, selection.draft));
-        if let Some((att_id, is_draft)) = close_id {
+            .map(|selection| (selection.id, selection.generation, selection.draft));
+        if let Some((att_id, generation, is_draft)) = close_id {
             scope.take();
             drop(scope);
             if !is_draft {
                 let app_handle = app.clone();
                 tauri::async_runtime::spawn(async move {
                     let desktop = app_handle.state::<Desktop>();
-                    desktop.video_exports.cancel_for_attachment(att_id).await;
+                    desktop.video_exports.cancel_for_generation(generation).await;
                     if let Ok(client) = desktop.client().await {
                         let _ = client.cancel_original_video_download(att_id).await;
                     }
@@ -83,14 +83,14 @@ pub(crate) fn close_recalled(app: &tauri::AppHandle, state: &Desktop, recalled: 
             .filter(|selection| {
                 !selection.draft && (recalled.contains(&selection.seq) || deleted.contains(&selection.seq))
             })
-            .map(|selection| selection.id);
-        if let Some(att_id) = close_id {
+            .map(|selection| (selection.id, selection.generation));
+        if let Some((att_id, generation)) = close_id {
             scope.take();
             drop(scope);
             let app_handle = app.clone();
             tauri::async_runtime::spawn(async move {
                 let desktop = app_handle.state::<Desktop>();
-                desktop.video_exports.cancel_for_attachment(att_id).await;
+                desktop.video_exports.cancel_for_generation(generation).await;
                 if let Ok(client) = desktop.client().await {
                     let _ = client.cancel_original_video_download(att_id).await;
                 }
@@ -115,6 +115,89 @@ pub(crate) struct ImageScope {
     seq: i64,
     id: Uuid,
     draft: bool,
+    #[cfg(desktop)]
+    incoming: Option<Arc<MediaSwitch>>,
+}
+
+// Keep the requested target on the native side until the current editor is
+// ready. The webview can resolve a single opaque request, never pick a path.
+#[cfg(desktop)]
+struct MediaSwitch {
+    target: ImageScope,
+    dimensions: Option<(u32, u32)>,
+    source_origin: Option<Uuid>,
+}
+
+#[cfg(desktop)]
+impl ImageScope {
+    fn queue_switch(&mut self, change: MediaSwitch) -> bool {
+        let target = &change.target;
+        if self.incoming.is_some()
+            || self.id == target.id && self.draft == target.draft
+                && self.conversation == target.conversation && self.seq == target.seq
+                && self.client.ptr_eq(&target.client)
+        {
+            return false;
+        }
+        self.incoming = Some(Arc::new(change));
+        true
+    }
+
+    fn take_switch(&mut self, request: Uuid) -> Option<Arc<MediaSwitch>> {
+        self.incoming.take_if(|next| next.target.generation == request)
+    }
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub(crate) async fn viewer_answer_switch(
+    window: WebviewWindow,
+    state: State<'_, Desktop>,
+    id: Uuid,
+    request: Uuid,
+    accept: bool,
+) -> CommandResult<bool> {
+    require(window.label() == LABEL, "Open the media viewer")?;
+    let mut layout = state.image_window.lock().await;
+    let (generation, change) = {
+        let mut active = state.image_scope.write().expect("image scope");
+        let Some(previous) = active.as_mut().filter(|scope| scope.id == id) else {
+            return Ok(false);
+        };
+        let Some(change) = previous.take_switch(request) else { return Ok(false); };
+        (previous.generation, change)
+    };
+    if !accept {
+        return Ok(false);
+    }
+
+    // Recheck both access and the original AI source, even if the chat was
+    // still visible when the user first requested this item.
+    let next = &change.target;
+    let client = next.client(&state).await?;
+    if next.draft {
+        let (conversation, _) = state.drafts.draft_image_entry(&client, next.id)?;
+        require(conversation == next.conversation, "This draft image is no longer available")?;
+    } else {
+        next.image(&client).await?;
+        if let Some(origin) = change.source_origin {
+            crate::ai::ensure_available(&state, &client, origin, next.conversation).await?;
+        }
+    }
+    require(state.is_current(&client).await, "The session has ended")?;
+    {
+        let mut active = state.image_scope.write().expect("image scope");
+        let Some(previous) = active.as_ref().filter(|scope| scope.generation == generation
+            && scope.client.ptr_eq(&next.client)) else { return Ok(false); };
+        debug_assert_eq!(previous.id, id);
+        *active = Some(next.clone());
+    }
+    *layout = None;
+    state.video_exports.cancel_for_generation(generation).await;
+    // The change is already committed. A window manager refusing to resize
+    // must not cause a second switch or leave the previous canvas on screen.
+    let _ = fit_open_window(&window, change.dimensions);
+    Ok(true)
 }
 
 fn viewer_generation(state: &Desktop, id: Uuid) -> Result<Uuid> {
@@ -248,7 +331,7 @@ pub(crate) async fn authorize(state: &Desktop, id: Uuid) -> Result<Arc<Client>> 
     selection.image(&client).await?;
     let selected = scope(state)?;
     ensure!(
-        !selected.draft && selected.id == id && selected.client.ptr_eq(&selection.client),
+        !selected.draft && selected.id == id && selected.generation == selection.generation && selected.client.ptr_eq(&selection.client),
         "The selected image changed"
     );
     Ok(client)
@@ -262,7 +345,7 @@ pub(crate) async fn authorize_draft(state: &Desktop, id: Uuid) -> Result<Arc<Cli
     ensure!(conversation == selection.conversation, "This image is outside the viewer");
     let selected = scope(state)?;
     ensure!(
-        selected.draft && selected.id == id && selected.client.ptr_eq(&selection.client),
+        selected.draft && selected.id == id && selected.generation == selection.generation && selected.client.ptr_eq(&selection.client),
         "The selected image changed"
     );
     Ok(client)
@@ -299,8 +382,9 @@ pub(crate) async fn open_draft_image_viewer(
             seq: 0,
             id,
             draft: true,
+            incoming: None,
         };
-        open_or_reuse_viewer(&window, &state, &client, scope, dimensions).await
+        open_or_reuse_viewer(&window, &state, &client, scope, dimensions, None).await
     }
     #[cfg(not(desktop))]
     {
@@ -349,6 +433,7 @@ pub(crate) async fn open_chat_media(
         seq: message.seq,
         id: message.attachment.as_ref().context("Missing image")?.id,
         draft: false,
+        incoming: None,
     };
     let file = scope.image(client).await?.attachment.context("Missing image")?;
     let dimensions = image_dimensions(client, message.conversation_id, message.seq, file).await;
@@ -357,7 +442,7 @@ pub(crate) async fn open_chat_media(
     if let Some(origin) = source_origin {
         crate::ai::ensure_available(state, client, origin, message.conversation_id).await?;
     }
-    open_or_reuse_viewer(window, state, client, scope, dimensions).await
+    open_or_reuse_viewer(window, state, client, scope, dimensions, source_origin).await
 }
 
 #[cfg(desktop)]
@@ -367,12 +452,23 @@ async fn open_or_reuse_viewer(
     client: &Arc<Client>,
     scope: ImageScope,
     dimensions: Option<(u32, u32)>,
+    source_origin: Option<Uuid>,
 ) -> CommandResult<()> {
     let app = window.app_handle();
     if let Some(viewer) = app.get_webview_window(LABEL) {
-        *state.image_scope.write().expect("image scope") = Some(scope);
+        let queued = {
+            let mut current = state.image_scope.write().expect("image scope");
+            let active = current.as_mut()
+                .filter(|old| old.client.ptr_eq(&scope.client))
+                .context("The media viewer has closed")?;
+            active.queue_switch(MediaSwitch { target: scope, dimensions, source_origin })
+        };
+        if queued {
+            // The normal selection refresh also sees the pending request if
+            // the viewer is still booting and hasn't mounted its listener.
+            let _ = viewer.emit_to(LABEL, "media-open-requested", ());
+        }
         viewer.unminimize().map_err(anyhow::Error::from)?;
-        fit_open_window(&viewer, dimensions)?;
         viewer.set_focus().map_err(anyhow::Error::from)?;
         return Ok(());
     }
@@ -386,21 +482,19 @@ async fn open_or_reuse_viewer(
     let work = area.size.to_logical::<f64>(scale);
     let (width, height) = initial_size(dimensions, work.width, work.height);
     *state.image_scope.write().expect("image scope") = Some(scope);
-    let viewer = tauri::WebviewWindowBuilder::new(
-        app,
-        LABEL,
-        tauri::WebviewUrl::App("index.html".into()),
-    )
-    .title("Image viewer")
-    .on_navigation(crate::local_navigation)
-    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
-    .data_directory(state.webview_directory())
-    .decorations(!cfg!(windows))
-    .inner_size(width, height)
-    .min_inner_size(MIN_VIEWER_WIDTH.min(width), 176.0_f64.min(height))
-    .visible(false)
-    .build()
-    .map_err(anyhow::Error::from)?;
+    let viewer =
+        tauri::WebviewWindowBuilder::new(app, LABEL, tauri::WebviewUrl::App("index.html".into()))
+            .title("Image viewer")
+            .on_navigation(crate::local_navigation)
+            .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+            .general_autofill_enabled(false)
+            .data_directory(state.webview_directory())
+            .decorations(!cfg!(windows))
+            .inner_size(width, height)
+            .min_inner_size(MIN_VIEWER_WIDTH.min(width), 176.0_f64.min(height))
+            .visible(false)
+            .build()
+            .map_err(anyhow::Error::from)?;
     let position = PhysicalPosition::new(area.position.x, area.position.y);
     let result = (|| {
         viewer.set_position(position)?;
@@ -531,6 +625,84 @@ fn fit_open_window(viewer: &WebviewWindow, dimensions: Option<(u32, u32)>) -> Re
     Ok(())
 }
 
+/// Window bounds are read only from the OS. The webview can request the
+/// editing layout, but can't set arbitrary screen coordinates or sizes.
+#[cfg(desktop)]
+pub(crate) struct EditorLayout {
+    generation: Uuid,
+    original: PhysicalSize<u32>,
+    origin: PhysicalPosition<i32>,
+    expanded: PhysicalSize<u32>,
+    center: PhysicalPosition<i32>,
+}
+
+#[cfg(desktop)]
+fn editor_size(inner: PhysicalSize<u32>, limit: PhysicalSize<u32>, scale: f64) -> PhysicalSize<u32> {
+    let target = LogicalSize::new(1080.,720.).to_physical::<u32>(scale);
+    PhysicalSize::new(
+        target.width.min(limit.width).max(inner.width),
+        target.height.min(limit.height).max(inner.height),
+    )
+}
+
+#[cfg(desktop)]
+fn switch_layout(viewer: &WebviewWindow, previous: &mut Option<EditorLayout>,
+    generation: Uuid, editing: bool) -> Result<()> {
+    if previous.as_ref().is_some_and(|layout| layout.generation != generation) {
+        *previous = None;
+    }
+    if previous.is_some() == editing { return Ok(()); }
+    if viewer.is_maximized()? || viewer.is_fullscreen()? || viewer.is_minimized()? {
+        *previous = None;
+        return Ok(());
+    }
+    let Some(monitor) = viewer.current_monitor()?.or(viewer.primary_monitor()?) else { return Ok(()); };
+    let work = monitor.work_area();
+    let inner = viewer.inner_size()?;
+    let outer = viewer.outer_size()?;
+    let position = viewer.outer_position()?;
+    let limit = PhysicalSize::new(
+        work.size.width.saturating_sub(outer.width.saturating_sub(inner.width)),
+        work.size.height.saturating_sub(outer.height.saturating_sub(inner.height)),
+    );
+    if editing {
+        let size = editor_size(inner,limit,monitor.scale_factor());
+        if size == inner { return Ok(()); }
+        viewer.set_size(size)?;
+        let fitted = viewer.outer_size()?;
+        viewer.set_position(PhysicalPosition::new(
+            work.position.x + (work.size.width.saturating_sub(fitted.width)/2) as i32,
+            work.position.y + (work.size.height.saturating_sub(fitted.height)/2) as i32,
+        ))?;
+        *previous = Some(EditorLayout { generation, original:inner, origin:position,
+            expanded:viewer.inner_size()?, center:viewer.outer_position()? });
+    } else if let Some(layout) = previous.take() {
+        // A manual resize or move always wins over the automatic restore.
+        if layout.expanded != inner || layout.center != position { return Ok(()); }
+        viewer.set_size(PhysicalSize::new(
+            layout.original.width.min(limit.width),
+            layout.original.height.min(limit.height),
+        ))?;
+        let fitted = viewer.outer_size()?;
+        viewer.set_position(PhysicalPosition::new(
+            layout.origin.x.clamp(work.position.x, work.position.x + work.size.width.saturating_sub(fitted.width) as i32),
+            layout.origin.y.clamp(work.position.y, work.position.y + work.size.height.saturating_sub(fitted.height) as i32),
+        ))?;
+    }
+    Ok(())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub(crate) async fn viewer_set_editing(window: WebviewWindow, state: State<'_, Desktop>,
+    id: Uuid, editing: bool) -> CommandResult<()> {
+    require(window.label() == LABEL, "Open the media viewer")?;
+    let mut layout = state.image_window.lock().await;
+    let generation = viewer_generation(&state, id)?;
+    switch_layout(&window, &mut layout, generation, editing)?;
+    Ok(())
+}
+
 #[cfg(any(desktop, test))]
 fn initial_size(dimensions: Option<(u32, u32)>, width: f64, height: f64) -> (f64, f64) {
     const CHROME_HEIGHT: f64 = 44.0;
@@ -557,6 +729,9 @@ pub(crate) struct ViewerVideoState {
 
 #[derive(Serialize)]
 pub(crate) struct ViewerSelection {
+    #[cfg(desktop)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    switch_request: Option<Uuid>,
     conversation_id: Uuid,
     seq: i64,
     file: Attachment,
@@ -591,6 +766,8 @@ pub(crate) async fn image_viewer_selection(
             .is_some();
         authorize_draft(&state, file.id).await?;
         return Ok(ViewerSelection {
+            #[cfg(desktop)]
+            switch_request: selection.incoming.as_ref().map(|change| change.target.generation),
             conversation_id: conversation,
             seq: 0,
             file,
@@ -650,6 +827,8 @@ pub(crate) async fn image_viewer_selection(
     };
     authorize(&state, file.id).await?;
     Ok(ViewerSelection {
+        #[cfg(desktop)]
+        switch_request: selection.incoming.as_ref().map(|change| change.target.generation),
         conversation_id: message.conversation_id,
         seq: message.seq,
         file,
@@ -691,10 +870,20 @@ pub(crate) async fn viewer_cancel_original_video(
     Ok(client.cancel_original_video_download(id).await?)
 }
 
+async fn verify_video_selection(state: &Desktop, id: Uuid, generation: Uuid, client: &Arc<Client>) -> Result<()> {
+    let current = authorize(state, id).await?;
+    ensure!(
+        Arc::ptr_eq(client, &current) && viewer_generation(state, id)? == generation,
+        "The media viewer has closed"
+    );
+    Ok(())
+}
+
 async fn authorize_video_original(
     state: &Desktop,
     id: Uuid,
-) -> Result<(Arc<Client>, std::path::PathBuf, Attachment)> {
+) -> Result<(Arc<Client>, std::path::PathBuf, Uuid)> {
+    let generation = viewer_generation(state, id)?;
     let client = authorize(state, id).await?;
     let message = client.attachment(id).await?;
     let file = message.attachment.context("Missing video")?;
@@ -706,8 +895,8 @@ async fn authorize_video_original(
         .local_video_original_path(message.conversation_id, message.seq, &file, true)
         .await?
         .context("Download and verify the original video before editing")?;
-    authorize(state, id).await?;
-    Ok((client, path, file))
+    verify_video_selection(state, id, generation, &client).await?;
+    Ok((client, path, generation))
 }
 
 fn encode_base64(input: &[u8]) -> String {
@@ -741,9 +930,11 @@ pub(crate) async fn viewer_video_probe(
     id: Uuid,
 ) -> CommandResult<crate::video_edit::VideoProbeInfo> {
     require(window.label() == LABEL, "Open the media viewer")?;
-    let (_client, path, _file) = authorize_video_original(&state, id).await?;
+    let (client, path, generation) = authorize_video_original(&state, id).await?;
     let bundled = state.video_exports.bundled_ffmpeg_dir();
-    Ok(crate::video_edit::probe_video(&path, bundled.as_deref()).await?)
+    let info = crate::video_edit::probe_video(&path, bundled.as_deref()).await?;
+    verify_video_selection(&state, id, generation, &client).await?;
+    Ok(info)
 }
 
 #[tauri::command]
@@ -754,9 +945,10 @@ pub(crate) async fn viewer_video_thumbnails(
     count: Option<usize>,
 ) -> CommandResult<Vec<String>> {
     require(window.label() == LABEL, "Open the media viewer")?;
-    let (_client, path, _file) = authorize_video_original(&state, id).await?;
+    let (client, path, generation) = authorize_video_original(&state, id).await?;
     let bundled = state.video_exports.bundled_ffmpeg_dir();
     let frames = crate::video_edit::extract_thumbnails(&path, count.unwrap_or(10), bundled.as_deref()).await?;
+    verify_video_selection(&state, id, generation, &client).await?;
     Ok(frames
         .into_iter()
         .map(|bytes| format!("data:image/jpeg;base64,{}", encode_base64(&bytes)))
@@ -764,29 +956,34 @@ pub(crate) async fn viewer_video_thumbnails(
 }
 
 #[tauri::command]
+pub(crate) async fn viewer_video_peaks(
+    window: WebviewWindow,
+    state: State<'_, Desktop>,
+    id: Uuid,
+) -> CommandResult<Vec<f32>> {
+    require(window.label() == LABEL, "Open the media viewer")?;
+    let (client, path, generation) = authorize_video_original(&state, id).await?;
+    let bundled = state.video_exports.bundled_ffmpeg_dir();
+    let peaks = crate::video_edit::audio_peaks(&path, bundled.as_deref()).await?;
+    verify_video_selection(&state, id, generation, &client).await?;
+    Ok(peaks)
+}
+
+#[tauri::command]
 pub(crate) async fn viewer_start_video_export(
     window: WebviewWindow,
     state: State<'_, Desktop>,
     id: Uuid,
-    start_sec: f64,
-    end_sec: f64,
-    duration_sec: f64,
+    plan: crate::video_edit::EditPlan,
+    format: crate::video_edit::ExportFormat,
 ) -> CommandResult<crate::video_edit::VideoExportProgress> {
     require(window.label() == LABEL, "Open the media viewer")?;
-    let generation = viewer_generation(&state, id)?;
-    let (client, path, _file) = authorize_video_original(&state, id).await?;
-    require(viewer_generation(&state, id)? == generation, "The media viewer has closed")?;
+    let (client, path, generation) = authorize_video_original(&state, id).await?;
     let export = state
         .video_exports
-        .start_trim_export(
-            id,
-            &path,
-            client.media_root(),
-            Some(client.as_ref()),
-            start_sec,
-            end_sec,
-            duration_sec,
-        )
+        .start_export(crate::video_edit::ExportSource {
+            attachment_id: id, generation, path: &path, media_root:client.media_root(), client: Some(client.as_ref()),
+        }, plan, format)
         .await?;
     if viewer_generation(&state, id).ok() != Some(generation) {
         state.video_exports.cleanup_entry(export.export_id).await;
@@ -802,7 +999,8 @@ pub(crate) async fn viewer_video_export_status(
     export_id: Uuid,
 ) -> CommandResult<Option<crate::video_edit::VideoExportProgress>> {
     require(window.label() == LABEL, "Open the media viewer")?;
-    Ok(state.video_exports.status(export_id))
+    let selection = scope(&state)?;
+    Ok(state.video_exports.viewer_status(export_id, selection.id, selection.generation))
 }
 
 #[tauri::command]
@@ -812,7 +1010,13 @@ pub(crate) async fn viewer_cancel_video_export(
     export_id: Uuid,
 ) -> CommandResult<Option<crate::video_edit::VideoExportProgress>> {
     require(window.label() == LABEL, "Open the media viewer")?;
-    Ok(state.video_exports.cancel(export_id).await)
+    let selection = scope(&state)?;
+    if state.video_exports.viewer_status(export_id, selection.id, selection.generation).is_none() {
+        return Ok(None);
+    }
+    let status = state.video_exports.cancel(export_id).await;
+    state.video_exports.cleanup_entry(export_id).await;
+    Ok(status)
 }
 
 #[derive(Serialize)]
@@ -1101,6 +1305,72 @@ pub(crate) async fn viewer_save_edited_image(
     Ok(true)
 }
 
+#[cfg(desktop)]
+#[tauri::command]
+pub(crate) async fn viewer_save_video_export(
+    window: WebviewWindow,
+    state: State<'_, Desktop>,
+    id: Uuid,
+    export_id: Uuid,
+) -> CommandResult<bool> {
+    require(window.label() == LABEL, "Open the media viewer")?;
+    let generation = viewer_generation(&state, id)?;
+    let client = authorize(&state,id).await?;
+    let format = state.video_exports.completed_format(export_id, id, generation)
+        .context("The edited file is not ready")?;
+    let source = client.attachment(id).await?.attachment.context("Missing video")?;
+    let ext = format.suffix();
+    let chinese = state.app_language() == Some(crate::commands::AppLanguage::SimplifiedChinese);
+    let title = match (format == crate::video_edit::ExportFormat::Mp4, chinese) {
+        (true, true) => "导出视频", (false, true) => "导出音频",
+        (true, false) => "Export video", (false, false) => "Export audio",
+    };
+    let stem = source.name.rsplit_once('.').map_or(source.name.as_str(), |(stem, _)| stem);
+    let name = sanitize_viewer_filename(&format!("{stem}_edit.{ext}"), "export", ext);
+    // No path or extension from IPC. Re-authorize after the user finishes the
+    // native dialog and just before making the completed copy visible.
+    let destination = tauri::async_runtime::spawn_blocking(move || {
+        window.dialog().file().set_parent(&window).set_title(title)
+            .add_filter(ext.to_uppercase(), &[ext]).set_file_name(name)
+            .blocking_save_file().map(|path|path.into_path()).transpose().context("Choose a local save location")
+    }).await.context("Save dialog was interrupted")??;
+    let Some(mut destination) = destination else {
+        state.video_exports.cleanup_entry(export_id).await;
+        return Ok(false);
+    };
+    if destination.extension().is_none() {destination.set_extension(ext);}
+    require(destination.extension().is_some_and(|suffix|suffix.eq_ignore_ascii_case(ext)),
+        "Keep the selected file format")?;
+    crate::attachment_open::check_export_location(&destination,state.data_dir())?;
+    let current = authorize(&state,id).await?;
+    require(Arc::ptr_eq(&client,&current) && viewer_generation(&state,id)? == generation,
+        "The media viewer has closed")?;
+    let path = state.video_exports.take_completed_path(export_id,id,generation,format)
+        .context("The edited file is not ready")?;
+    let result = async {
+        let parent = destination.parent().context("Choose a local directory")?;
+        let temp = tempfile::NamedTempFile::new_in(parent)?;
+        let mut copy = tokio::fs::File::from_std(temp.reopen()?);
+        let mut original = tokio::fs::File::open(&path).await?;
+        let size = tokio::io::copy(&mut original,&mut copy).await?;
+        ensure!(size>0 && size == original.metadata().await?.len(), "Could not save the edited copy");
+        copy.sync_all().await?;
+        drop(copy);
+        #[cfg(windows)]
+        zibblu_core::mark_export(temp.path())?;
+        let current = authorize(&state,id).await?;
+        ensure!(Arc::ptr_eq(&client,&current) && viewer_generation(&state,id)? == generation,
+            "The media viewer has closed");
+        crate::attachment_open::check_export_location(&destination,state.data_dir())?;
+        temp.persist_noclobber(destination).map_err(|err|err.error)
+            .context("Choose a new filename for the edited copy")?;
+        Ok::<_,anyhow::Error>(true)
+    }.await;
+    let _ = tokio::fs::remove_file(path).await;
+    state.video_exports.cleanup_entry(export_id).await;
+    Ok(result?)
+}
+
 #[tauri::command]
 pub(crate) async fn viewer_send_trimmed_video(
     app: AppHandle,
@@ -1116,9 +1386,10 @@ pub(crate) async fn viewer_send_trimmed_video(
     let client = authorize(&state, source_id).await?;
     let path = state
         .video_exports
-        .take_completed_path(export_id)
+        .take_completed_path(export_id, source_id, viewer_generation(&state,source_id)?, crate::video_edit::ExportFormat::Mp4)
         .context("Trimmed video export is not ready")?;
     let safe_name = sanitize_viewer_filename(&file_name, "trimmed", "mp4");
+    let safe_name = if safe_name.to_ascii_lowercase().ends_with(".mp4") {safe_name} else {"trimmed.mp4".to_owned()};
     let queue_res = client
         .queue_edited_media_batch(safe_name, path.clone(), batch_id, targets.clone())
         .await;
@@ -1167,6 +1438,8 @@ pub(crate) async fn image_viewer_step(
         let next = ImageScope {
             generation: Uuid::new_v4(),
             id: next_id,
+            #[cfg(desktop)]
+            incoming: None,
             ..selection.clone()
         };
         {
@@ -1183,7 +1456,6 @@ pub(crate) async fn image_viewer_step(
         return Ok(());
     }
     let client = authorize(&state, id).await?;
-    state.video_exports.cancel_for_attachment(id).await;
     let cutoff = selection.cutoff(&client).await?;
     let Some(message) = selection.neighbor(&client, forward, cutoff).await? else {
         return Ok(());
@@ -1193,6 +1465,8 @@ pub(crate) async fn image_viewer_step(
         generation: Uuid::new_v4(),
         seq: message.seq,
         id: file.id,
+        #[cfg(desktop)]
+        incoming: None,
         ..selection.clone()
     };
     #[cfg(desktop)]
@@ -1208,6 +1482,7 @@ pub(crate) async fn image_viewer_step(
         }
         *active = Some(next);
     }
+    state.video_exports.cancel_for_generation(selection.generation).await;
     #[cfg(desktop)]
     fit_open_window(&window, dimensions)?;
     Ok(())
@@ -1276,6 +1551,38 @@ mod tests {
     use super::{MIN_VIEWER_WIDTH, initial_size};
 
     #[test]
+    #[cfg(desktop)]
+    fn opening_the_same_item_keeps_the_edit_and_only_one_new_item_can_be_confirmed() {
+        use super::{ImageScope, MediaSwitch, Uuid, Weak};
+        let mut selected = ImageScope {
+            generation: Uuid::new_v4(),
+            client: Weak::new(),
+            conversation: Uuid::new_v4(),
+            seq: 10,
+            id: Uuid::new_v4(),
+            draft: false,
+            incoming: None,
+        };
+        let original = selected.generation;
+        let request = |target| MediaSwitch { target, dimensions: None, source_origin: None };
+        let mut another = ImageScope { generation: Uuid::new_v4(), ..selected.clone() };
+        assert!(!selected.queue_switch(request(another.clone())));
+        assert!(selected.incoming.is_none());
+        assert_eq!(selected.generation, original);
+        another.seq += 1;
+        another.id = Uuid::new_v4();
+        assert!(selected.queue_switch(request(another.clone())));
+        let third = ImageScope { generation: Uuid::new_v4(), id: Uuid::new_v4(), ..another.clone() };
+        assert!(!selected.queue_switch(request(third.clone())));
+        assert!(selected.take_switch(third.generation).is_none());
+        let chosen = selected.take_switch(another.generation).unwrap();
+        assert_eq!(chosen.target.id, another.id);
+        assert_eq!(selected.generation, original);
+        assert!(selected.take_switch(another.generation).is_none());
+        assert!(selected.queue_switch(request(third)));
+    }
+
+    #[test]
     fn size_respects_image_ratio_and_logical_work_area() {
         assert_eq!(
             initial_size(Some((640, 640)), 1920.0, 1080.0),
@@ -1288,6 +1595,17 @@ mod tests {
             initial_size(Some((320, 440)), 1280.0, 720.0).0,
             MIN_VIEWER_WIDTH
         );
+    }
+
+    #[test]
+    #[cfg(desktop)]
+    fn editing_expands_only_the_small_dimensions_within_the_work_area() {
+        use super::{PhysicalSize, editor_size};
+        let size = PhysicalSize::new;
+        assert_eq!(editor_size(size(720,484), size(1920,1040), 1.),size(1080,720));
+        assert_eq!(editor_size(size(1190,790), size(1920,1040), 1.),size(1190,790));
+        assert_eq!(editor_size(size(900,605), size(1280,720), 1.25),size(1280,720));
+        assert_eq!(editor_size(size(1680,510), size(1920,1040), 1.25),size(1680,900));
     }
 
     #[test]

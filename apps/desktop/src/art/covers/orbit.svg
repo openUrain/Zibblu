@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="400" viewBox="0 0 1200 400">
+<path fill="#212854" d="M0 0h1200v400H0Z"/>
+<circle fill="#6976dd" cx="120" cy="124" r="285"/><circle fill="#f7d4ba" cx="788" cy="187" r="135"/><circle fill="#fa8462" cx="788" cy="187" r="83"/>
+<g fill="none" stroke-width="8" stroke="#b4c9ff" transform="rotate(-16 600 200)"><ellipse cx="630" cy="200" rx="555" ry="112"/><ellipse cx="630" cy="200" rx="660" ry="172"/><ellipse cx="630" cy="200" rx="802" ry="230"/></g>
+<path fill="#f7d4ba" d="M488 82q52-5 58-58q5 53 58 58q-53 5-58 58q-6-53-58-58m560 214q41-4 46-46q5 42 46 46q-41 4-46 46q-5-42-46-46"/><circle cx="401" cy="315" r="48" fill="#a5d9ff"/>
+</svg>

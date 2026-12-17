@@ -22,14 +22,21 @@ use zibblu_core::{
     Transfer, User,
 };
 
-const OFFICIAL_SERVER: &str = "https://zibblu-api.openurain.com";
+pub(crate) const OFFICIAL_SERVER: &str = "https://zibblu-api.openurain.com";
+
+enum SessionEnd {
+    SignOut,
+    Expired,
+    #[cfg(desktop)]
+    SwitchAccount,
+}
 
 pub(crate) struct Desktop {
     data: PathBuf,
     preferences: StdMutex<anyhow::Result<Preferences>>,
     session: Mutex<Option<Arc<Client>>>,
     outbox_wake: Arc<Notify>,
-    outbox_worker: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    session_workers: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     pub(crate) ai: StdMutex<crate::ai::AiState>,
     #[cfg(full_client)]
     pub(crate) ai_history: Mutex<()>,
@@ -42,19 +49,74 @@ pub(crate) struct Desktop {
     #[cfg(windows)]
     ordinary_unread: std::sync::atomic::AtomicBool,
     attachment_offer: StdMutex<Option<(Uuid, Vec<PathBuf>)>>,
+    file_handoff: Mutex<()>,
+    open_files:
+        StdMutex<std::collections::HashMap<(Uuid, i64), Arc<crate::attachment_open::ReadOnlyCopy>>>,
     pub(crate) drafts: crate::attachment_drafts::AttachmentDrafts,
     pub(crate) image_scope: std::sync::RwLock<Option<crate::image_viewer::ImageScope>>,
     pub(crate) video_exports: crate::video_edit::VideoExportRegistry,
     #[cfg(desktop)]
-    pub(crate) image_window: Mutex<()>,
+    pub(crate) image_window: Mutex<Option<crate::image_viewer::EditorLayout>>,
     last_sync_revision: std::sync::atomic::AtomicI64,
     #[cfg(desktop)]
     pub(crate) qr_sign_in: Mutex<Option<crate::qr_sign_in::Pending>>,
 }
 
 impl Desktop {
+    fn publish_history_revision(&self, app: &AppHandle, revision: i64) {
+        if self
+            .last_sync_revision
+            .fetch_max(revision, std::sync::atomic::Ordering::Relaxed)
+            < revision
+        {
+            let _ = app.emit("zibblu-chat-changed", ());
+        }
+    }
+
+    fn close_file_views(&self, conversation: Uuid, seq: Option<i64>) {
+        self.open_files
+            .lock()
+            .expect("open copies")
+            .retain(|(chat, n), _| *chat != conversation || seq.is_some_and(|s| s != *n));
+    }
+
+    pub(crate) fn clear_open_files(&self) {
+        self.open_files.lock().expect("open copies").clear();
+    }
+
     pub(crate) fn data_dir(&self) -> &Path {
         &self.data
+    }
+
+    pub(crate) fn last_server(&self) -> Option<String> {
+        self.preferences
+            .lock()
+            .expect("preferences")
+            .as_ref()
+            .ok()
+            .and_then(|prefs| zibblu_core::server_origin(&prefs.server).ok())
+    }
+
+    pub(crate) async fn remove_login_server(
+        &self,
+        book: &crate::server_book::ServerBook,
+        address: &str,
+    ) -> anyhow::Result<()> {
+        let session = self.session.lock().await;
+        ensure!(
+            session.is_none() && address != OFFICIAL_SERVER,
+            "Open the main sign-in window."
+        );
+        ensure!(
+            !saved_session::accounts(&self.data)?
+                .iter()
+                .any(|account| account.server == address),
+            "First forget the saved accounts for this server."
+        );
+        if self.last_server().as_deref() == Some(address) {
+            self.update_preferences(|prefs| prefs.server = OFFICIAL_SERVER.into())?;
+        }
+        book.remove(&self.data, address)
     }
 
     pub(crate) fn app_language(&self) -> Option<AppLanguage> {
@@ -72,7 +134,7 @@ impl Desktop {
             preferences: StdMutex::new(preferences),
             session: Mutex::new(None),
             outbox_wake: Arc::new(Notify::new()),
-            outbox_worker: Mutex::new(None),
+            session_workers: Mutex::new(Vec::new()),
             ai: StdMutex::default(),
             #[cfg(full_client)]
             ai_history: Mutex::default(),
@@ -85,11 +147,13 @@ impl Desktop {
             #[cfg(windows)]
             ordinary_unread: Default::default(),
             attachment_offer: StdMutex::new(None),
+            file_handoff: Mutex::new(()),
+            open_files: Default::default(),
             drafts: Default::default(),
             image_scope: Default::default(),
             video_exports: Default::default(),
             #[cfg(desktop)]
-            image_window: Mutex::new(()),
+            image_window: Mutex::new(None),
             last_sync_revision: std::sync::atomic::AtomicI64::new(0),
             #[cfg(desktop)]
             qr_sign_in: Mutex::new(None),
@@ -117,6 +181,10 @@ impl Desktop {
             .await
             .clone()
             .context("Sign in to continue")?)
+    }
+
+    pub(crate) async fn signed_in(&self) -> bool {
+        self.session.lock().await.is_some()
     }
 
     pub(crate) async fn is_current(&self, client: &Arc<Client>) -> bool {
@@ -211,7 +279,7 @@ impl Desktop {
     fn remember(&self, client: &Client, avatar: Option<Vec<u8>>) -> anyhow::Result<()> {
         saved_session::save(
             &self.data,
-            &SavedSession {
+            SavedSession {
                 account: SavedAccount {
                     user: client.user.clone(),
                     server: client.server().into(),
@@ -251,24 +319,34 @@ impl Desktop {
         };
         self.last_sync_revision
             .store(0, std::sync::atomic::Ordering::Relaxed);
+        #[cfg(desktop)]
+        client.enable_auto_downloads();
+        #[cfg(desktop)]
+        if let Some(child) = app.get_webview_window(crate::utility_window::SERVER) {
+            let _ = child.destroy();
+        }
         *session = Some(client.clone());
+        if client.server() != OFFICIAL_SERVER {
+            crate::server_book::refresh_icon(app.clone(), client.server().to_owned());
+        }
         crate::video_edit::cleanup_stale_trim_files(client.media_root());
-        *self.outbox_worker.lock().await = Some(tauri::async_runtime::spawn(run_outbox(
+        let mut workers = self.session_workers.lock().await;
+        workers.push(tauri::async_runtime::spawn(run_outbox(
             app.clone(),
             client.clone(),
             self.outbox_wake.clone(),
         )));
         {
             let consistency_client = client.clone();
-            tauri::async_runtime::spawn(async move {
+            workers.push(tauri::async_runtime::spawn(async move {
                 let _ = consistency_client.run_consistency_check().await;
-            });
+            }));
         }
         #[cfg(any(full_client, target_os = "ios"))]
         {
             let app = app.clone();
             let client = client.clone();
-            tauri::async_runtime::spawn(async move {
+            workers.push(tauri::async_runtime::spawn(async move {
                 let profile = match client.cached_profile(client.user.id).await {
                     Some(cached) => Some(cached.profile),
                     None => client.profile(client.user.id).await.ok(),
@@ -283,8 +361,13 @@ impl Desktop {
                 {
                     app.state::<Desktop>().remember_avatar(&client, avatar).await;
                 }
-            });
+            }));
         }
+        drop(workers);
+        #[cfg(windows)]
+        crate::windows_shell::set_workspace_visible(&app, true);
+        #[cfg(target_os = "linux")]
+        crate::utility_window::set_workspace_visible(&app, true);
         *self.private_worker.lock().await = Some(tauri::async_runtime::spawn(
             crate::private_runtime::run(app, client),
         ));
@@ -295,21 +378,33 @@ impl Desktop {
         &self,
         app: &AppHandle,
         session: &mut Option<Arc<Client>>,
-        revoke: bool,
+        reason: SessionEnd,
     ) -> anyhow::Result<()> {
-        let cleared = saved_session::clear(&self.data)
-            .context("Could not remove the saved sign-in from this device.");
+        let cleared = match (session.as_ref(), &reason) {
+            (Some(client), SessionEnd::SignOut | SessionEnd::Expired) => {
+                saved_session::remove(&self.data, client.server(), client.user.id)
+                    .context("Could not remove the saved sign-in from this device.")
+            }
+            _ => Ok(()),
+        };
         self.image_scope.write().expect("image scope").take();
         if let Some(window) = app.get_webview_window(crate::image_viewer::LABEL) {
             let _ = window.destroy();
         }
         crate::chat_window::close_all_chat_windows(app);
+        #[cfg(desktop)]
+        if let Some(child) = app.get_webview_window(crate::utility_window::SETTINGS) {
+            let _ = child.destroy();
+        }
         self.video_exports.cancel_all().await;
         self.ai.lock().expect("AI state").clear();
         self.last_sync_revision
             .store(0, std::sync::atomic::Ordering::Relaxed);
-        if let Some(task) = self.outbox_worker.lock().await.take() {
+        let workers = std::mem::take(&mut *self.session_workers.lock().await);
+        for task in &workers {
             task.abort();
+        }
+        for task in workers {
             let _ = task.await;
         }
         self.close_private(app).await;
@@ -320,14 +415,20 @@ impl Desktop {
         }
         *self.attachment_offer.lock().expect("attachment offer") = None;
         self.drafts.clear();
+        self.clear_open_files();
         let revoked = match session.take() {
-            Some(client) if revoke => client.logout().await,
+            Some(client) if matches!(reason, SessionEnd::SignOut) => client.logout().await,
             Some(client) => {
                 client.close().await;
                 Ok(())
             }
             None => Ok(()),
         };
+        // The local session has ended even if removing saved credentials or revocation failed.
+        #[cfg(windows)]
+        crate::windows_shell::set_workspace_visible(app, false);
+        #[cfg(target_os = "linux")]
+        crate::utility_window::set_workspace_visible(app, false);
         cleared?;
         if let Err(error) = revoked {
             ensure!(
@@ -457,8 +558,12 @@ pub(crate) struct SignInPreferences {
     #[serde(flatten)]
     saved: Preferences,
     official_server: &'static str,
+    #[cfg(mobile)]
     #[serde(skip_serializing_if = "Option::is_none")]
     saved_account: Option<SavedAccount>,
+    #[cfg(desktop)]
+    #[serde(skip_serializing_if = "Option::is_none")]
+    saved_accounts: Option<Vec<SavedAccount>>,
     #[cfg(target_os = "android")]
     #[serde(skip_serializing_if = "Option::is_none")]
     active_session: Option<SignedIn>,
@@ -592,24 +697,44 @@ pub(crate) async fn preferences(
     } else {
         None
     };
+    #[cfg(mobile)]
     let saved_account = (window.label() == "main")
         .then(|| {
-            let session = saved_session::load(&state.data).ok().flatten()?;
-            (session.account.server == saved.server).then(|| session.account.clone())
+            saved_session::accounts(&state.data)
+                .ok()?
+                .into_iter()
+                .find(|account| account.server == saved.server)
         })
         .flatten();
+    #[cfg(desktop)]
+    let saved_accounts = if window.label() == "main" {
+        let session = state.session.lock().await;
+        session
+            .is_none()
+            .then(|| saved_session::accounts(&state.data).unwrap_or_default())
+    } else {
+        None
+    };
     Ok(SignInPreferences {
         saved,
         official_server: OFFICIAL_SERVER,
+        #[cfg(mobile)]
         saved_account,
+        #[cfg(desktop)]
+        saved_accounts,
         #[cfg(target_os = "android")]
         active_session,
     })
 }
 
 #[tauri::command]
-pub(crate) fn set_close_action(state: State<'_, Desktop>, action: CloseAction) -> Result<()> {
+pub(crate) fn set_close_action(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    action: CloseAction,
+) -> Result<()> {
     state.update_preferences(|settings| settings.close_action = Some(action))?;
+    let _ = app.emit("zibblu-close-action", action);
     Ok(())
 }
 
@@ -625,12 +750,14 @@ pub(crate) fn set_app_language(
     state: State<'_, Desktop>,
     language: AppLanguage,
 ) -> Result<()> {
-    if window.label() != "main" {
+    if !matches!(window.label(), "main" | "settings") {
         return Err(anyhow!("Open General settings in the main window.").into());
     }
     state.update_preferences(|settings| settings.app_language = Some(language))?;
     #[cfg(windows)]
     crate::windows_shell::set_tray_language(&app, language);
+    #[cfg(desktop)]
+    crate::utility_window::localize(&app, language);
     let _ = app.emit("zibblu-app-language", language);
     Ok(())
 }
@@ -717,27 +844,37 @@ impl Desktop {
         Ok(self.finish_sign_in(app, &mut session, client).await)
     }
 
-    async fn finish_sign_in(&self, app: AppHandle, session: &mut Option<Arc<Client>>, client: Arc<Client>) -> SignedIn {
-    let address_saved = self
-        .update_preferences(|value| value.server = client.server().into())
-        .is_ok();
-    let notice = if cfg!(any(full_client, target_os = "ios")) {
-        let avatar = async {
-            let version = client.cached_profile(client.user.id).await?.profile.avatar?;
-            let bytes = client.cached_profile_image(client.user.id, version).await?;
-            crate::images::saved_avatar(&bytes).ok()
-        }.await;
-        if address_saved && self.remember(&client, avatar).is_ok() {
-            None
-        } else if saved_session::clear(&self.data).is_ok() {
-            Some("This sign-in could not be saved for next time.")
+    async fn finish_sign_in(
+        &self,
+        app: AppHandle,
+        session: &mut Option<Arc<Client>>,
+        client: Arc<Client>,
+    ) -> SignedIn {
+        let address_saved = self
+            .update_preferences(|value| value.server = client.server().into())
+            .is_ok();
+        let notice = if cfg!(any(full_client, target_os = "ios")) {
+            let avatar = async {
+                let version = client
+                    .cached_profile(client.user.id)
+                    .await?
+                    .profile
+                    .avatar?;
+                let bytes = client.cached_profile_image(client.user.id, version).await?;
+                crate::images::saved_avatar(&bytes).ok()
+            }
+            .await;
+            if (address_saved || cfg!(desktop)) && self.remember(&client, avatar).is_ok() {
+                (!address_saved).then_some("The server address could not be saved.")
+            } else if saved_session::remove(&self.data, client.server(), client.user.id).is_ok() {
+                Some("This sign-in could not be saved for next time.")
+            } else {
+                Some("The saved sign-in could not be replaced or removed.")
+            }
         } else {
-            Some("The saved sign-in could not be replaced or removed.")
-        }
-    } else {
-        (!address_saved).then_some("The server address could not be saved.")
-    };
-    self.start_session(app, session, client, notice).await
+            (!address_saved).then_some("The server address could not be saved.")
+        };
+        self.start_session(app, session, client, notice).await
     }
 }
 
@@ -756,10 +893,10 @@ pub(crate) async fn restore_session(
     if session.is_some() {
         return Err(anyhow!("Sign out before changing accounts").into());
     }
-    let saved = saved_session::load(&state.data)
-        .ok()
-        .flatten()
+    let saved = saved_session::find(&state.data, &server, account_id)
+        .context("Could not read the saved sign-in from this device.")?
         .ok_or_else(invalid_saved_session)?;
+    #[cfg(mobile)]
     let selected = state
         .preferences
         .lock()
@@ -768,10 +905,8 @@ pub(crate) async fn restore_session(
         .map_err(|error| anyhow!("{error}"))?
         .server
         .clone();
-    if selected != saved.account.server
-        || server != saved.account.server
-        || account_id != saved.account.user.id
-    {
+    #[cfg(mobile)]
+    if selected != saved.account.server {
         return Err(invalid_saved_session());
     }
     let client = match Client::restore(
@@ -784,20 +919,89 @@ pub(crate) async fn restore_session(
     {
         Ok(client) => client,
         Err(error) if is_unauthorized(&error) => {
-            if saved_session::clear(&state.data).is_err() {
+            if saved_session::remove(&state.data, &saved.account.server, saved.account.user.id)
+                .is_err()
+            {
                 return Err(CommandError { message: "The saved sign-in was rejected and could not be removed. Enter your password to sign in.".into(), expired: true, status: Some(401), code: None });
             }
             return Err(error.into());
         }
         Err(error) => return Err(error.into()),
     };
-    Ok(state.start_session(app, &mut session, client, None).await)
+    #[cfg(desktop)]
+    let notice = {
+        let address_saved = state
+            .update_preferences(|value| value.server = client.server().into())
+            .is_ok();
+        // Promote the selected card without losing its thumbnail while the profile refreshes.
+        if state
+            .remember(&client, saved.account.avatar.clone())
+            .is_err()
+        {
+            Some("The saved sign-in could not be updated.")
+        } else {
+            (!address_saved).then_some("The server address could not be saved.")
+        }
+    };
+    #[cfg(mobile)]
+    let notice = None;
+    Ok(state.start_session(app, &mut session, client, notice).await)
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub(crate) async fn forget_account(
+    window: WebviewWindow,
+    state: State<'_, Desktop>,
+    account_id: Uuid,
+    server: String,
+) -> Result<()> {
+    let session = state.session.lock().await;
+    if window.label() != "main" || session.is_some() {
+        return Err(anyhow!("Remove a saved account from the main sign-in window.").into());
+    }
+    saved_session::remove(&state.data, &server, account_id)
+        .context("Could not remove the saved sign-in from this device.")?;
+    Ok(())
+}
+
+#[cfg(desktop)]
+#[tauri::command]
+pub(crate) async fn switch_account(
+    app: AppHandle,
+    window: WebviewWindow,
+    state: State<'_, Desktop>,
+) -> Result<()> {
+    if window.label() != "main" {
+        return Err(anyhow!("Switch accounts in the main window.").into());
+    }
+    // QR redemption also takes the pending challenge lock before the session lock.
+    let mut pending = state.qr_sign_in.lock().await;
+    let mut session = state.session.lock().await;
+    let client = session.as_ref().context("Sign in to continue")?;
+    const UNSAVED: &str = "This sign-in could not be saved. You are still signed in.";
+    let saved =
+        saved_session::find(&state.data, client.server(), client.user.id).context(UNSAVED)?;
+    if !saved.is_some_and(|entry| entry.token == client.session_token()) {
+        if !cfg!(full_client) {
+            return Err(anyhow!(UNSAVED).into());
+        }
+        state.remember(client, None).context(UNSAVED)?;
+    }
+    pending.take();
+    drop(pending);
+    state
+        .end_session(&app, &mut session, SessionEnd::SwitchAccount)
+        .await?;
+    Ok(())
 }
 
 #[tauri::command]
 pub(crate) async fn logout(app: AppHandle, state: State<'_, Desktop>) -> Result<()> {
     let mut session = state.session.lock().await;
-    Ok(state.end_session(&app, &mut session, true).await?)
+    Ok(state
+        .end_session(&app, &mut session, SessionEnd::SignOut)
+        .await?)
 }
 
 #[tauri::command]
@@ -813,7 +1017,9 @@ pub(crate) async fn sync(app: AppHandle, state: State<'_, Desktop>) -> Result<Sy
     }
     let update = match result {
         Err(error) if is_unauthorized(&error) => {
-            let cleanup = state.end_session(&app, &mut session, false).await;
+            let cleanup = state
+                .end_session(&app, &mut session, SessionEnd::Expired)
+                .await;
             return Err(CommandError {
                 expired: true,
                 status: Some(401),
@@ -837,14 +1043,15 @@ pub(crate) async fn sync(app: AppHandle, state: State<'_, Desktop>) -> Result<Sy
             }
         }
     }
-    crate::image_viewer::close_recalled(&app, &state, &update.recalled, &update.deleted);
-    if state
-        .last_sync_revision
-        .swap(update.revision, std::sync::atomic::Ordering::Relaxed)
-        != update.revision
-    {
-        let _ = app.emit("zibblu-chat-changed", ());
+    if !update.recalled.is_empty() || !update.deleted.is_empty() {
+        state
+            .open_files
+            .lock()
+            .expect("open copies")
+            .retain(|(_, seq), _| !update.recalled.contains(seq) && !update.deleted.contains(seq));
     }
+    crate::image_viewer::close_recalled(&app, &state, &update.recalled, &update.deleted);
+    state.publish_history_revision(&app, update.revision);
     Ok(update)
 }
 
@@ -882,7 +1089,10 @@ impl Desktop {
         let lobby = self.private.lock().await;
         if let Some(directory) = directory {
             self.ordinary_unread.store(
-                directory.conversations.iter().any(|chat| chat.unread > 0 || chat.manual_unread),
+                directory
+                    .conversations
+                    .iter()
+                    .any(|chat| !chat.muted && (chat.unread > 0 || chat.manual_unread)),
                 Relaxed,
             );
         }
@@ -909,6 +1119,7 @@ pub(crate) async fn leave_group(
     conversation: Uuid,
 ) -> Result<()> {
     state.client().await?.leave_group(conversation).await?;
+    state.close_file_views(conversation, None);
     state.ai.lock().expect("AI state").clear_conversation(conversation);
     crate::chat_window::close_chat_window(&app, conversation);
     let _ = app.emit("zibblu-ai-changed", conversation);
@@ -1033,8 +1244,14 @@ pub(crate) async fn set_contact_notes(
 }
 
 #[tauri::command]
-pub(crate) async fn set_read_receipts(state: State<'_, Desktop>, enabled: bool) -> Result<()> {
-    Ok(state.client().await?.set_read_receipts(enabled).await?)
+pub(crate) async fn set_read_receipts(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    enabled: bool,
+) -> Result<()> {
+    state.client().await?.set_read_receipts(enabled).await?;
+    let _ = app.emit_to("main", "zibblu-read-preference", enabled);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1061,6 +1278,7 @@ pub(crate) async fn hide_message(
     seq: i64,
 ) -> Result<()> {
     state.client().await?.hide_message(conversation, seq).await?;
+    state.close_file_views(conversation, Some(seq));
     crate::image_viewer::close_deleted(&app, &state, conversation, Some(seq), false);
     let _ = app.emit("zibblu-chat-changed", ());
     Ok(())
@@ -1095,6 +1313,7 @@ pub(crate) async fn clear_history(
         client.clear_received_history(conversation).await?;
     }
     state.ai.lock().expect("AI state").clear_conversation(conversation);
+    state.close_file_views(conversation, None);
     crate::image_viewer::close_deleted(&app, &state, conversation, None, false);
     let _ = app.emit("zibblu-ai-changed", conversation);
     let _ = app.emit("zibblu-chat-changed", ());
@@ -1116,6 +1335,7 @@ pub(crate) async fn delete_conversation(
     client.delete_conversation(conversation).await?;
     state.drafts.remove_conversation(&client, conversation);
     state.ai.lock().expect("AI state").clear_conversation(conversation);
+    state.close_file_views(conversation, None);
     crate::image_viewer::close_deleted(&app, &state, conversation, None, true);
     crate::chat_window::close_chat_window(&app, conversation);
     state.outbox_wake.notify_one();
@@ -1302,6 +1522,7 @@ pub(crate) async fn recall_message(
         .await?
         .recall_message(conversation, seq)
         .await?;
+    state.close_file_views(conversation, Some(seq));
     let _ = app.emit("zibblu-chat-changed", ());
     Ok(())
 }
@@ -1511,8 +1732,14 @@ pub(crate) async fn private_scan(state: State<'_, Desktop>, code: PrivateCode) -
 }
 
 #[tauri::command]
-pub(crate) fn set_private_quiet(state: State<'_, Desktop>, quiet: bool) -> Result<()> {
-    Ok(state.update_preferences(|preferences| preferences.private_quiet = quiet)?)
+pub(crate) fn set_private_quiet(
+    app: AppHandle,
+    state: State<'_, Desktop>,
+    quiet: bool,
+) -> Result<()> {
+    state.update_preferences(|preferences| preferences.private_quiet = quiet)?;
+    let _ = app.emit_to("main", "zibblu-private-quiet", quiet);
+    Ok(())
 }
 
 #[tauri::command]
@@ -1621,68 +1848,90 @@ pub(crate) async fn save_attachment(
     id: Uuid,
 ) -> Result<Option<Transfer>> {
     let viewer = window.label() == crate::image_viewer::LABEL;
-    let client = if viewer { crate::image_viewer::authorize(&state, id).await? } else { state.client().await? };
-    let message = client.attachment(id).await?;
+    let client = if viewer {
+        crate::image_viewer::authorize(&state, id).await?
+    } else {
+        state.client().await?
+    };
+    let message = client.preview_attachment(id).await?;
+    if !viewer
+        && !crate::chat_window::window_allows_conversation(window.label(), message.conversation_id)
+    {
+        return Err(anyhow!("This attachment is unavailable").into());
+    }
     let attachment = message
         .attachment
-        .filter(|file| file.is_valid())
+        .as_ref()
+        .filter(|file| file.id == id && file.is_valid())
         .context("Invalid attachment")?;
     #[cfg(mobile)]
     {
-        #[cfg(target_os = "ios")]
-        let _ = window;
-        let directory = client.profile_dir().join("downloads").join(id.to_string());
-        tokio::fs::create_dir_all(&directory).await.context("Could not prepare the app's download folder")?;
-        let path = directory.join(&attachment.name);
-        if path.is_file() {
-            tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
-                verify_saved_file(&path, &attachment)?;
-                #[cfg(target_os = "ios")]
-                return crate::ios::share_file(&path);
-                #[cfg(target_os = "android")]
-                return crate::android::share_file(window.app_handle(), &path);
-            }).await.context("File sharing was interrupted")??;
-            return Ok(None);
-        }
-        Ok(Some(client.queue_download(id, path).await?))
+        view_or_download(
+            &window,
+            &state,
+            client,
+            &message,
+            attachment,
+            FileAction::Share,
+        )
+        .await
     }
     #[cfg(desktop)]
     {
-    let app = window.app_handle().clone();
-    let path = tauri::async_runtime::spawn_blocking(move || {
-        window
-            .dialog()
-            .file()
-            .set_parent(&window)
-            .set_title("Save attachment")
-            .set_file_name(&attachment.name)
-            .blocking_save_file()
-            .map(|path| path.into_path())
-            .transpose()
-    })
-    .await
-    .context("Save dialog was interrupted")?
-    .context("Choose a local save location")?;
-    match path {
-        Some(path) => {
-            if viewer {
-                let current = crate::image_viewer::authorize(&state, id).await?;
-                if app.get_webview_window(crate::image_viewer::LABEL).is_none() || !Arc::ptr_eq(&current, &client) {
-                    return Err(anyhow!("The image viewer has closed").into());
+        let app = window.app_handle().clone();
+        let filename = attachment.name.clone();
+        let title = if state.app_language() == Some(AppLanguage::SimplifiedChinese) {
+            "另存为"
+        } else {
+            "Save As"
+        };
+        let path = tauri::async_runtime::spawn_blocking(move || {
+            window
+                .dialog()
+                .file()
+                .set_parent(&window)
+                .set_title(title)
+                .set_file_name(&filename)
+                .blocking_save_file()
+                .map(|path| path.into_path())
+                .transpose()
+        })
+        .await
+        .context("Save dialog was interrupted")?
+        .context("Choose a local save location")?;
+        match path {
+            Some(path) => {
+                if viewer {
+                    let current = crate::image_viewer::authorize(&state, id).await?;
+                    if app.get_webview_window(crate::image_viewer::LABEL).is_none()
+                        || !Arc::ptr_eq(&current, &client)
+                    {
+                        return Err(anyhow!("The image viewer has closed").into());
+                    }
                 }
+                if !state.is_current(&client).await {
+                    return Err(anyhow!("The session has ended").into());
+                }
+                let current = client.preview_attachment(id).await?;
+                if current.conversation_id != message.conversation_id
+                    || current.seq != message.seq
+                    || current.attachment.as_ref() != Some(attachment)
+                {
+                    return Err(anyhow!("This attachment is unavailable").into());
+                }
+                crate::attachment_open::check_export_location(&path, state.data_dir())?;
+                #[cfg(windows)]
+                let transfer = client.queue_windows_save(id, path).await?;
+                #[cfg(not(windows))]
+                let transfer = client.queue_download(id, path).await?;
+                Ok(Some(transfer))
             }
-            #[cfg(windows)]
-            let transfer = client.queue_windows_save(id, path).await?;
-            #[cfg(not(windows))]
-            let transfer = client.queue_download(id, path).await?;
-            Ok(Some(transfer))
+            None => Ok(None),
         }
-        None => Ok(None),
-    }
     }
 }
 
-#[cfg(mobile)]
+#[cfg(target_os = "android")]
 fn verify_saved_file(path: &Path, attachment: &zibblu_core::Attachment) -> anyhow::Result<std::fs::File> {
     use sha2::{Digest, Sha256};
     use std::io::{Read, Seek};
@@ -1690,91 +1939,284 @@ fn verify_saved_file(path: &Path, attachment: &zibblu_core::Attachment) -> anyho
     ensure!(file.metadata()?.is_file(), "The saved attachment is unavailable.");
     let mut hash = Sha256::new();
     let size = std::io::copy(&mut (&mut file).take(attachment.size + 1), &mut hash)?;
-    ensure!(size == attachment.size && format!("{:x}", hash.finalize()) == attachment.sha256,
-        "The saved file no longer matches this attachment.");
+    ensure!(
+        size == attachment.size && format!("{:x}", hash.finalize()) == attachment.sha256,
+        "The saved file no longer matches this attachment."
+    );
     file.rewind()?;
     Ok(file)
 }
 
 #[cfg(target_os = "android")]
 #[tauri::command]
-pub(crate) async fn export_saved_attachment(window: WebviewWindow, state: State<'_, Desktop>, id: Uuid) -> Result<()> {
+pub(crate) async fn export_saved_attachment(
+    window: WebviewWindow,
+    state: State<'_, Desktop>,
+    id: Uuid,
+) -> Result<()> {
     if window.label() != "main" {
         return Err(anyhow!("Export the attachment from the main window").into());
     }
     let client = state.client().await?;
-    let attachment = client.attachment(id).await?.attachment.filter(|file| file.is_valid()).context("Invalid attachment")?;
-    let path = client.profile_dir().join("downloads").join(id.to_string()).join(&attachment.name);
+    let message = client.preview_attachment(id).await?;
+    let attachment = message
+        .attachment
+        .clone()
+        .filter(|file| file.id == id && file.is_valid())
+        .context("Invalid attachment")?;
+    let path = client
+        .verified_attachment_path(id)
+        .await?
+        .context("The saved attachment is unavailable.")?;
     let app = window.app_handle().clone();
     let selection = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<_> {
         let file = verify_saved_file(&path, &attachment)?;
-        Ok(window.dialog().file().set_file_name(&attachment.name).blocking_save_file().map(|path| (path, file)))
-    }).await.context("Save dialog was interrupted")??;
+        Ok(window
+            .dialog()
+            .file()
+            .set_file_name(&attachment.name)
+            .blocking_save_file()
+            .map(|path| (path, file)))
+    })
+    .await
+    .context("Save dialog was interrupted")??;
     if let Some((destination, source)) = selection {
-        let current = state.is_current(&client).await;
-        tauri::async_runtime::spawn_blocking(move || crate::android::export_file(&app, destination, current.then_some(source)))
-            .await.context("File export was interrupted")??;
+        let current = client.preview_attachment(id).await.is_ok_and(|row| {
+            row.conversation_id == message.conversation_id
+                && row.seq == message.seq
+                && row.attachment == message.attachment
+        }) && state.is_current(&client).await;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::android::export_file(&app, destination, current.then_some(source))
+        })
+        .await
+        .context("File export was interrupted")??;
     }
     Ok(())
 }
 
+// Resolve only a verified attachment for the invoking chat. The WebView cannot
+// supply a filesystem path or request a download through this command.
+#[cfg(desktop)]
+#[tauri::command]
+pub(crate) async fn reveal_saved_attachment(
+    window: WebviewWindow,
+    state: State<'_, Desktop>,
+    id: Uuid,
+) -> Result<()> {
+    let client = state.client().await?;
+    let message = client.preview_attachment(id).await?;
+    if !crate::chat_window::window_allows_conversation(window.label(), message.conversation_id) {
+        return Err(anyhow!("This attachment is unavailable").into());
+    }
+    let file = message.attachment.as_ref().filter(|a| a.id == id && a.is_valid())
+        .context("Invalid attachment")?;
+    // Deliberately ignore prior Save As paths. Reveal the same named,
+    // read-only copy as Open, never the hash-named managed store.
+    view_or_download(&window, &state, client, &message, file, FileAction::Reveal).await?;
+    Ok(())
+}
+
+// A cache miss only queues the download. Launching a viewer always takes a separate action.
 #[tauri::command]
 pub(crate) async fn open_saved_attachment(
     window: WebviewWindow,
     state: State<'_, Desktop>,
     id: Uuid,
 ) -> Result<bool> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::ffi::OsStrExt;
-        use windows_sys::Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL};
+    let client = state.client().await?;
+    let message = client.preview_attachment(id).await?;
+    if !crate::chat_window::window_allows_conversation(window.label(), message.conversation_id) {
+        return Err(anyhow!("This attachment is unavailable").into());
+    }
+    let file = message
+        .attachment
+        .as_ref()
+        .filter(|a| a.id == id && a.is_valid())
+        .context("Invalid attachment")?;
+    #[cfg(desktop)]
+    if !crate::attachment_open::can_view(&file.name) {
+        save_attachment(window, state, id).await?;
+        return Ok(false);
+    }
+    Ok(
+        view_or_download(&window, &state, client, &message, file, FileAction::Open)
+            .await?
+            .is_none(),
+    )
+}
 
-        if window.label() != "main" && !crate::chat_window::is_chat_window(window.label()) {
-            return Err(anyhow!("Open the attachment from Shared files").into());
+#[derive(Clone, Copy)]
+enum FileAction {
+    Open,
+    #[cfg(desktop)]
+    Reveal,
+    #[cfg(mobile)]
+    Share,
+}
+
+async fn view_or_download(
+    window: &WebviewWindow,
+    state: &Desktop,
+    client: Arc<Client>,
+    origin: &Message,
+    file: &zibblu_core::Attachment,
+    action: FileAction,
+) -> Result<Option<Transfer>> {
+    // Receiving apps can read a shared URI after the system chooser has returned.
+    // Serialize handoff so a second tap can safely reuse the same verified path.
+    let _handoff = state.file_handoff.lock().await;
+    let id = file.id;
+    let Some(source) = client.verified_attachment_path(id).await? else {
+        #[cfg(desktop)]
+        if matches!(action, FileAction::Reveal) {
+            return Err(anyhow!("The local file is no longer available.").into());
         }
-        let client = state.client().await?;
-        let Some(path) = client.saved_destination(id).await? else {
-            return Ok(false);
-        };
-        if !state.is_current(&client).await {
+        return Ok(Some(client.queue_managed_download(id).await?));
+    };
+    #[cfg(desktop)]
+    let temp = std::env::temp_dir();
+    #[cfg(mobile)]
+    let temp = window
+        .path()
+        .app_cache_dir()
+        .context("Could not prepare the app's download folder")?
+        .join("file-views");
+    let key = (origin.conversation_id, origin.seq);
+    let previous = state
+        .open_files
+        .lock()
+        .expect("open copies")
+        .get(&key)
+        .cloned();
+    let expected = file.clone();
+    let (copy, reused) = tauri::async_runtime::spawn_blocking(move || {
+        if let Some(copy) = previous.filter(|view| view.reusable(&expected)) {
+            return Ok((copy, true));
+        }
+        #[cfg(desktop)]
+        if matches!(action, FileAction::Reveal) {
+            return crate::attachment_open::ReadOnlyCopy::for_reveal(&source, &expected, &temp)
+                .map(|copy| (Arc::new(copy), false));
+        }
+        crate::attachment_open::ReadOnlyCopy::create(&source, &expected, &temp)
+            .map(|copy| (Arc::new(copy), false))
+    })
+    .await
+    .context("Opening the saved attachment was interrupted")?
+    .context("Could not prepare a read-only copy. Try Save As.")?;
+    let message = client.preview_attachment(id).await?;
+    if message.conversation_id != origin.conversation_id
+        || message.seq != origin.seq
+        || message.attachment.as_ref() != Some(file)
+        || !crate::chat_window::window_allows_conversation(window.label(), message.conversation_id)
+        || window.get_webview_window(window.label()).is_none()
+    {
+        return Err(anyhow!("This attachment is unavailable").into());
+    }
+    {
+        let session = state.session.lock().await;
+        if !session
+            .as_ref()
+            .is_some_and(|current| Arc::ptr_eq(current, &client))
+        {
             return Err(anyhow!("The session has ended").into());
         }
-        let owner = window.hwnd().map_err(anyhow::Error::from)?.0 as isize;
-        tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<bool> {
+        let mut opened = state.open_files.lock().expect("open copies");
+        if reused {
+            if !opened
+                .get(&key)
+                .is_some_and(|entry| Arc::ptr_eq(entry, &copy))
+            {
+                return Err(anyhow!("This attachment is unavailable").into());
+            }
+        } else {
+            opened.insert(key, copy.clone());
+        }
+    }
+    let handle = window.clone();
+    let shown = copy.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || -> anyhow::Result<()> {
+        let path = shown.path();
+        #[cfg(desktop)]
+        if matches!(action, FileAction::Reveal) {
+            return tauri_plugin_opener::reveal_item_in_dir(path)
+                .context("Could not show the file in its folder.");
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::ffi::OsStrExt;
+            use windows_sys::Win32::UI::{
+                Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL,
+            };
+            let owner = handle.hwnd()?.0;
             let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
             let opened = unsafe {
-                ShellExecuteW(owner as _, windows_sys::w!("open"), path.as_ptr(),
-                    std::ptr::null(), std::ptr::null(), SW_SHOWNORMAL)
+                ShellExecuteW(
+                    owner as _,
+                    windows_sys::w!("open"),
+                    path.as_ptr(),
+                    std::ptr::null(),
+                    std::ptr::null(),
+                    SW_SHOWNORMAL,
+                )
             };
-            ensure!(opened as isize > 32, "Windows could not open the saved file. Check the default app and file permissions.");
-            Ok(true)
-        }).await.context("Opening the saved attachment was interrupted")?.map_err(Into::into)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        use tauri_plugin_opener::OpenerExt;
-        if !crate::chat_window::is_chat_or_main_window(window.label()) {
-            return Err(anyhow!("Open the attachment from Shared files").into());
+            ensure!(
+                opened as isize > 32,
+                "Windows could not open the saved file. Check the default app and file permissions."
+            );
         }
-        let client = state.client().await?;
-        let Some(path) = client.saved_destination(id).await? else { return Ok(false) };
-        if !state.is_current(&client).await {
-            return Err(anyhow!("The session has ended").into());
+        #[cfg(all(desktop, not(windows)))]
+        {
+            use tauri_plugin_opener::OpenerExt;
+            handle.opener().open_path(
+                path.to_str().context("Invalid attachment path")?,
+                None::<&str>,
+            )?;
         }
-        let path = path.to_str().context("Invalid attachment path")?;
-        window.opener().open_path(path, None::<&str>).map_err(anyhow::Error::from)?;
-        Ok(true)
+        #[cfg(target_os = "android")]
+        match action {
+            FileAction::Open => crate::android::open_file(handle.app_handle(), path)?,
+            FileAction::Share => crate::android::share_file(handle.app_handle(), path)?,
+        }
+        #[cfg(target_os = "ios")]
+        {
+            let _ = handle;
+            match action {
+                FileAction::Open => crate::ios::open_file(path)?,
+                FileAction::Share => crate::ios::share_file(path)?,
+            }
+        }
+        Ok(())
+    })
+    .await
+    .context("Opening the saved attachment was interrupted")
+    .and_then(|result| result);
+    if result.is_err() && !reused {
+        state
+            .open_files
+            .lock()
+            .expect("open copies")
+            .retain(|_, current| !Arc::ptr_eq(&copy, current));
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
-    {
-        let _ = (window, state, id);
-        Err(anyhow!("Opening saved attachments is available on Windows").into())
-    }
+    result?;
+    Ok(None)
 }
 
 #[tauri::command]
-pub(crate) async fn transfers(state: State<'_, Desktop>) -> Result<Vec<Transfer>> {
-    Ok(state.client().await?.transfers().await?)
+pub(crate) async fn transfers(app: AppHandle, state: State<'_, Desktop>) -> Result<Vec<Transfer>> {
+    let client = state.client().await?;
+    let jobs = client.transfers_for_ui().await?;
+    // A cache-only download can finish between two polls, including while offline.
+    let session = state.session.lock().await;
+    if !session
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, &client))
+    {
+        return Err(anyhow!("The session has ended").into());
+    }
+    state.publish_history_revision(&app, client.history_revision());
+    Ok(jobs)
 }
 
 #[tauri::command]
@@ -1810,10 +2252,11 @@ pub(crate) async fn clear_cache(
     window: WebviewWindow,
     state: State<'_, Desktop>,
 ) -> Result<zibblu_core::CacheCleanupReport> {
-    if window.label() != "main" {
+    if !matches!(window.label(), "main" | "settings") {
         return Err(anyhow!("Clear cache from the main window").into());
     }
     let report = state.client().await?.clear_cache().await?;
+    state.clear_open_files();
     let _ = app.emit("zibblu-chat-changed", ());
     Ok(report)
 }
@@ -1823,7 +2266,7 @@ pub(crate) async fn storage_stats(
     window: WebviewWindow,
     state: State<'_, Desktop>,
 ) -> Result<DesktopStorageStats> {
-    if window.label() != "main" {
+    if !matches!(window.label(), "main" | "settings") {
         return Err(anyhow!("Check storage usage from the main window").into());
     }
     let client = state.client().await?;

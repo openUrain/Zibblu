@@ -1,6 +1,7 @@
-import { Check, ChevronLeft, Circle, CircleCheck, Square, SquareCheck, X } from "lucide-react";
-import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import type { ComponentPropsWithoutRef, KeyboardEventHandler, ReactNode } from "react";
+import { AvatarFace } from "./avatar-face";
+import { ChevronLeft, X } from "./icons";
+import { createContext, useContext, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState } from "react";
+import type { ComponentPropsWithoutRef, CSSProperties, KeyboardEventHandler, ReactNode } from "react";
 import { api, errorMessage } from "./api";
 import type { Conversation, Directory, Message, Page, User } from "./api";
 import { useMobileBack } from "./ios";
@@ -8,6 +9,8 @@ import { mobile } from "./platform";
 import { actions, appLanguage, t } from "./locale";
 import { messageTimeLabel as formatMessageTime } from "./message-time";
 import { useWorkspaceImage, WorkspaceImages } from "./workspace-image";
+
+export const ServerClockOffset = createContext(0);
 
 export const People = createContext<Pick<Directory, "remarks" | "avatars"> & { online?: boolean; open?: (user: User) => void }>({ remarks: {}, avatars: {} });
 
@@ -21,30 +24,28 @@ export function PersonAvatar({ user, large, version }: { user: User; large?: boo
   const name = displayName(user, remarks);
   const image = version === undefined ? avatars[user.id] : version;
   const cached = resources && image && image === avatars[user.id] ? { id: user.id, version: image } : undefined;
-  return <Avatar name={name} large={large} online={online}
+  return <Avatar name={name} seed={user.id} gender={user.gender} large={large} online={online}
     cached={cached} src={!cached && image ? api.profileImageUrl(user.id, image) : undefined} />;
 }
 
 export function GroupAvatar({ chat, large }: { chat: Conversation; large?: boolean }) {
   const members = chat.members.slice(0, 4);
-  if (!members.length) return <Avatar name={chat.title ?? ""} large={large} />;
+  if (!members.length) return <Avatar seed={chat.id} name={chat.title ?? ""} large={large} />;
   if (members.length === 1) return <PersonAvatar user={members[0]} large={large} />;
   return <span aria-hidden="true" className={"avatar group-avatar" + (large ? " avatar-large" : "")}>
     {members.map(user => <PersonAvatar key={user.id} user={user} />)}
   </span>;
 }
 
-export function Brand() {
-  return <svg className="brand" viewBox="0 0 64 64" width={42} height={42} role="img" aria-label="Zibblu">
-    <rect width="64" height="64" rx="14" fill="currentColor" />
-    <path fill="#bdd7ff" d="M47 26c5 2 9 7 9 13 0 4-1.6 7.1-4.4 9.5l1 4c.2 1-.7 1.6-1.6 1.1l-3.8-2C37 56 28 51 25.5 46 38 46 47 38 47 26Z" />
-    <path fill="white" d="M26.5 12C16 12 8 19 8 28c0 4.3 1.8 8 5 10.7l-2.1 5.8c-.4 1.1.7 2 1.7 1.5l6.8-3.3C32 47 45 39 45 28c0-9-8-16-18.5-16Z" />
-    <g fill="currentColor"><circle cx="18.5" cy="28" r="2.4" /><circle cx="26.5" cy="28" r="2.4" /><circle cx="34.5" cy="28" r="2.4" /></g>
-  </svg>;
+const brandUrl = new URL("../src-tauri/icons/icon.svg", import.meta.url).href;
+
+export function Brand({ avatar = false }: { avatar?: boolean }) {
+  return <img className={avatar ? "avatar assistant-avatar" : "brand"} src={brandUrl}
+    width={42} height={42} alt={avatar ? "" : "Zibblu"} draggable={false} />;
 }
 
-export function Avatar({ name, large = false, src, online, cached }: {
-  name: string; large?: boolean; src?: string; online?: boolean; cached?: { id: string; version: string };
+export function Avatar({ name, seed, gender, large = false, src, online, cached }: {
+  name: string; seed?: string; gender?: User["gender"]; large?: boolean; src?: string; online?: boolean; cached?: { id: string; version: string };
 }) {
   const node = useRef<HTMLSpanElement>(null);
   const resources = useContext(WorkspaceImages);
@@ -58,11 +59,10 @@ export function Avatar({ name, large = false, src, online, cached }: {
   }, [key]);
   const { url } = useWorkspaceImage(key, cached?.id ?? "", cached?.version, resources?.avatarExpires, Number(online), visible);
   src = url ?? src;
-  const initial = Array.from(name.trim())[0]?.toUpperCase() ?? "?";
   const [failed, setFailed] = useState<{ src: string; online?: boolean }>();
   return <span ref={node} aria-hidden="true" className={large ? "avatar avatar-large" : "avatar"}>
     {src && (failed?.src !== src || failed.online !== online)
-      ? <img src={src} alt="" loading="lazy" onError={() => setFailed({ src, online })} /> : initial}
+      ? <img src={src} alt="" loading="lazy" onError={() => setFailed({ src, online })} /> : <AvatarFace seed={seed ?? name} gender={gender} />}
   </span>;
 }
 
@@ -75,6 +75,18 @@ export { startsTimeGroup } from "./message-time";
 
 export const messageTimeLabel = (value: number) => formatMessageTime(value, new Date(), appLanguage());
 export const dateTimeLabel = messageTimeLabel;
+
+const fullTime = {
+  "zh-CN": new Intl.DateTimeFormat("zh-CN", { dateStyle: "medium", timeStyle: "short" }),
+  en: new Intl.DateTimeFormat("en", { dateStyle: "medium", timeStyle: "short" }),
+};
+
+export const fullTimeLabel = (value: number) => fullTime[appLanguage()].format(value);
+
+export function ChatTime({ value, detail }: { value: number; detail?: string }) {
+  const label = detail ?? fullTimeLabel(value);
+  return <time dateTime={new Date(value).toISOString()} title={label} aria-label={label}>{messageTimeLabel(value)}</time>;
+}
 
 export function bytes(value: number): string {
   if (value < 1024) return value + " B";
@@ -104,7 +116,10 @@ export function SegmentedControl<T extends string>({ label, value, options, onCh
   className?: string;
 }) {
   const group = useId();
-  return <fieldset className={`segmented ${className}`.trim()} disabled={disabled}>
+  const activeIndex = options.findIndex(option => option.value === value);
+  return <fieldset className={`segmented ${className}`.trim()} disabled={disabled}
+    style={{ "--segment-count": options.length, "--segment-index": Math.max(0, activeIndex) } as CSSProperties}
+    data-empty={activeIndex < 0 || undefined}>
     <legend className="sr-only">{label}</legend>
     {options.map(option => {
       const active = value === option.value;
@@ -121,13 +136,9 @@ export function SegmentedControl<T extends string>({ label, value, options, onCh
 export function Choice({ children, className = "", type = "checkbox", ...input }: {
   children: ReactNode; className?: string; type?: "checkbox" | "radio";
 } & Pick<ComponentPropsWithoutRef<"input">, "checked" | "disabled" | "name" | "onChange">) {
-  const Indicator = type === "radio" ? (input.checked ? CircleCheck : Circle)
-    : input.checked ? SquareCheck : Square;
   return <label className={`choice ${className}`}>
     <input type={type} {...input} />
     {children}
-    {mobile ? input.checked && <Check className="choice-indicator" size={22} aria-hidden="true" />
-      : <Indicator className="choice-indicator" size={16} aria-hidden="true" />}
   </label>;
 }
 
@@ -143,14 +154,20 @@ export function placeDialog(dialog: HTMLDialogElement, x: number, y: number, fli
   dialog.style.top = Math.max(bounds.top, Math.min(top, bounds.bottom - height)) + "px";
 }
 
-export function Dialog({ title, close, children, className, onKeyDown, closeDisabled, mobilePage, visible = true, inactive = false, modal = true }: {
+// Compact native windows already supply a card and a draggable title bar.
+// Substeps replace the card in place and keep native window controls reachable.
+export const CompactWindowBar = createContext<ReactNode>(undefined);
+
+export function Dialog({ title, close, children, className, onKeyDown, closeDisabled, mobilePage, visible = true, inactive = false, modal = true, dismissOnBackdrop = false }: {
   title: string; close: () => void; children: ReactNode; className?: string;
   onKeyDown?: KeyboardEventHandler<HTMLDialogElement>; closeDisabled?: boolean; mobilePage?: boolean;
-  visible?: boolean; inactive?: boolean; modal?: boolean;
+  visible?: boolean; inactive?: boolean; modal?: boolean; dismissOnBackdrop?: boolean;
 }) {
   const element = useRef<HTMLDialogElement>(null);
   const drag = useRef<{ x: number; y: number }>(undefined);
-  const movable = modal && !(mobile && mobilePage);
+  const bar = useContext(CompactWindowBar);
+  const inWindow = modal && bar !== undefined;
+  const movable = modal && !inWindow && !(mobile && mobilePage);
   useLayoutEffect(() => {
     const dialog = element.current;
     if (!movable || !dialog || !visible) return;
@@ -171,9 +188,19 @@ export function Dialog({ title, close, children, className, onKeyDown, closeDisa
   }, [visible, modal]);
   useMobileBack(visible ? () => { if (!closeDisabled) close(); } : undefined, 20);
   const page = mobile && mobilePage;
-  return <dialog ref={element} inert={!visible || inactive} className={(className ?? "") + (movable ? " formal-dialog" : "") + (page ? " dialog-page" : "")}
+  const back = page || inWindow;
+  return <dialog ref={element} inert={!visible || inactive} className={(className ?? "") + (movable ? " formal-dialog" : "") + (page ? " dialog-page" : "") + (inWindow ? " window-dialog" : "")}
+    onPointerDown={event => {
+      if (!dismissOnBackdrop || closeDisabled || event.target !== event.currentTarget || event.button !== 0) return;
+      const box = event.currentTarget.getBoundingClientRect();
+      if (event.clientX < box.left || event.clientX >= box.right || event.clientY < box.top || event.clientY >= box.bottom) {
+        event.preventDefault();
+        close();
+      }
+    }}
     onCancel={event => { event.preventDefault(); if (!closeDisabled) close(); }}
     onKeyDown={onKeyDown} aria-label={title}>
+    {inWindow && bar}
     <div className="dialog-head" onPointerDown={event => {
       if (!movable || event.button !== 0 || !element.current || (event.target as Element).closest("button")) return;
       const bounds = element.current.getBoundingClientRect();
@@ -182,10 +209,10 @@ export function Dialog({ title, close, children, className, onKeyDown, closeDisa
     }} onPointerMove={event => {
       if (drag.current && element.current) placeDialog(element.current, event.clientX - drag.current.x, event.clientY - drag.current.y);
     }} onLostPointerCapture={() => { drag.current = undefined; }}>
-      {!page && <h2>{title}</h2>}
-      <button className="icon-button" type="button" aria-label={page ? actions.back : t("Close dialog", "关闭")}
-        onClick={close} disabled={closeDisabled}>{page ? <ChevronLeft size={25} /> : <X size={19} />}</button>
-      {page && <h2>{title}</h2>}
+      {!back && <h2>{title}</h2>}
+      <button className="icon-button" type="button" aria-label={back ? actions.back : t("Close dialog", "关闭")}
+        onClick={close} disabled={closeDisabled}>{back ? <ChevronLeft size={23} /> : <X size={19} />}</button>
+      {back && <h2>{title}</h2>}
     </div>
     {page ? <div className="dialog-page-body">{children}</div> : children}
   </dialog>;
@@ -193,7 +220,7 @@ export function Dialog({ title, close, children, className, onKeyDown, closeDisa
 
 export function usePage(read: (before?: number) => Promise<Page>, revision: number,
   recalled: ReadonlySet<number>, showRecalled = false, latestAiSeq?: number,
-  hidden?: ReadonlySet<number>, oldestFirst = false, seed?: Page, save?: (page: Page) => void) {
+  hidden?: ReadonlySet<number>, revalidateByCount = false, seed?: Page, save?: (page: Page) => void) {
   const [page, setPage] = useState(seed);
   const [failure, setFailure] = useState("");
   const [loading, setLoading] = useState(false);
@@ -201,35 +228,54 @@ export function usePage(read: (before?: number) => Promise<Page>, revision: numb
   const newest = useRef(seed ? Math.max(0, ...seed.items.map(item => item.seq)) : undefined);
   const [oldestExpanded, setOldestExpanded] = useState<Message>();
   const reviewedAiSeq = useRef(latestAiSeq);
-  const [loadedRevision, setLoadedRevision] = useState<number>();
+  const [loaded, setLoaded] = useState<{ read: typeof read; revision: number }>();
+  const loadedRevision = loaded?.read === read ? loaded.revision : undefined;
+  const requestPage = useRef<() => void>(undefined);
 
-  useEffect(() => {
-    let current = true;
+  const refreshPage = useEffectEvent(async (current: () => boolean) => {
     const aiChanged = reviewedAiSeq.current !== latestAiSeq;
     const oldest = oldestExpanded;
+    const expandedCount = revalidateByCount && oldest ? page?.items.length ?? 0 : 0;
+    const previousItems = oldest && !aiChanged && !revalidateByCount && loadedRevision !== revision ? page?.items : undefined;
+    const attachments = new Map<number, Message>();
     async function refresh() {
       const next = await read();
-      if ((!aiChanged && !oldestFirst) || !oldest) return next;
-      // A shared AI reply can appear anywhere in the already expanded history.
+      if (previousItems && next.items.length) {
+        // Downloads and cache clearing can change local_file anywhere in an expanded history.
+        // Jump past text-only ranges and reuse each page for adjacent files.
+        const last = next.items.at(-1)!.seq;
+        const start = previousItems.findIndex(item => item.seq === last);
+        for (let i = start + 1; current() && start >= 0 && i < previousItems.length; i++) {
+          const item = previousItems[i];
+          if (!item.attachment || item.seq <= 0 || attachments.has(item.seq)
+            || hidden?.has(item.seq) || recalled.has(item.seq)) continue;
+          const older = await read(previousItems[i - 1].seq);
+          for (const message of older.items) if (message.attachment) attachments.set(message.seq, message);
+        }
+      }
+      if ((!aiChanged && !revalidateByCount) || !oldest) return next;
+      // File rows can change sequence on publication. Their visible timestamp is not the sort key.
       let cursor = next.items.at(-1);
-      while (current && next.has_more && cursor
-        && (oldestFirst ? cursor.created_at < oldest.created_at || (cursor.created_at === oldest.created_at && cursor.seq < oldest.seq)
+      while (current() && next.has_more && cursor
+        && (revalidateByCount ? next.items.length < expandedCount
           : cursor.created_at > oldest.created_at || (cursor.created_at === oldest.created_at && cursor.seq > oldest.seq))) {
         const older = await read(cursor.seq);
+        if (!older.items.length || older.items.at(-1)?.seq === cursor.seq) break;
         next.items.push(...older.items);
         next.has_more = older.has_more;
         cursor = older.items.at(-1);
       }
       return next;
     }
-    refresh().then(next => {
-      if (!current) return;
+    try {
+      const next = await refresh();
+      if (!current()) return;
       save?.(next);
       setFailure("");
-      setLoadedRevision(revision);
+      setLoaded({ read, revision });
       reviewedAiSeq.current = latestAiSeq;
       if (newest.current === undefined) newest.current = Math.max(0, ...next.items.map(item => item.seq));
-      if (!oldest || aiChanged || oldestFirst) {
+      if (!oldest || aiChanged || revalidateByCount) {
         setPage(next);
         return;
       }
@@ -239,33 +285,81 @@ export function usePage(read: (before?: number) => Promise<Page>, revision: numb
         const lastIndex = previous.items.findIndex(item => item.seq === last);
         return lastIndex < 0 ? next : {
           ...previous,
-          items: [...next.items, ...previous.items.slice(lastIndex + 1).filter(item => !item.pending && !hidden?.has(item.seq) && (showRecalled || !recalled.has(item.seq)))],
+          items: [...next.items, ...previous.items.slice(lastIndex + 1)
+            .filter(item => !item.pending && !hidden?.has(item.seq) && (showRecalled || !recalled.has(item.seq)))
+            .map(item => attachments.get(item.seq) ?? item)],
         };
       });
-    }).catch(error => { if (current) setFailure(errorMessage(error)); });
-    return () => { current = false; };
-  }, [read, revision, recalled, showRecalled, latestAiSeq, oldestExpanded, hidden, oldestFirst, save]);
+    } catch (error) { if (current()) setFailure(errorMessage(error)); }
+  });
 
-  async function older() {
+  // A busy second conversation may change the global revision faster than SQLite can answer.
+  // Complete the in-flight read and combine intervening refreshes. A new query discards it.
+  useEffect(() => {
+    let current = true;
+    let running = false;
+    let pending = false;
+    requestPage.current = async () => {
+      pending = true;
+      if (running) return;
+      running = true;
+      while (current && pending) {
+        pending = false;
+        await refreshPage(() => current);
+      }
+      running = false;
+    };
+    return () => { current = false; requestPage.current = undefined; };
+  }, [read, oldestExpanded]);
+  useEffect(() => {
+    requestPage.current?.();
+  }, [read, revision, recalled, showRecalled, latestAiSeq, oldestExpanded, hidden, revalidateByCount, save]);
+
+  async function expandOlder(until?: (batch: Message[]) => boolean) {
     const last = page?.items.at(-1);
-    if (!last || expanding.current) return;
+    if (!last || expanding.current) return false;
+    const query = requestPage.current;
     const cursor = last.seq;
     expanding.current = true;
     setLoading(true);
     try {
       const next = await read(cursor);
+      let batch = next;
+      const seen = new Set([cursor]);
+      while (until && query === requestPage.current && batch.has_more && batch.items.length && !until(batch.items)) {
+        const before = batch.items.at(-1)!.seq;
+        if (seen.has(before)) break;
+        seen.add(before);
+        batch = await read(before);
+        const lastItem = batch.items.at(-1);
+        if (!lastItem || seen.has(lastItem.seq)) {
+          next.has_more = false;
+          break;
+        }
+        next.items.push(...batch.items);
+        next.has_more = batch.has_more;
+      }
+      if (query !== requestPage.current) return false;
+      setFailure("");
       setOldestExpanded(next.items.at(-1) ?? last);
       setPage(previous => previous?.items.at(-1)?.seq === cursor
         ? { items: [...previous.items, ...next.items], has_more: next.has_more } : previous);
-    } catch (error) { setFailure(errorMessage(error)); }
+      return true;
+    } catch (error) {
+      if (query === requestPage.current) setFailure(errorMessage(error));
+      return false;
+    }
     finally { expanding.current = false; setLoading(false); }
   }
-  const visible = (recalled.size || hidden?.size) && page ? {
+  const visible = page && (recalled.size || hidden?.size || page.items.some(item => item.recalled || item.expired)) ? {
     ...page,
     items: showRecalled
-      ? page.items.filter(item => !hidden?.has(item.seq)).map(item => !item.recalled && recalled.has(item.seq)
-        ? { ...item, recalled: true, text: null, attachment: null } : item)
-      : page.items.filter(item => !recalled.has(item.seq) && !hidden?.has(item.seq)),
+      ? page.items.filter(item => !hidden?.has(item.seq)).map(item =>
+        item.recalled || recalled.has(item.seq)
+          ? { ...item, recalled: true, text: null, attachment: null, ai_sources: undefined, reply_to: undefined }
+          : item.expired && item.ai_sources ? { ...item, ai_sources: undefined } : item)
+      : page.items.filter(item => !item.recalled && !recalled.has(item.seq) && !hidden?.has(item.seq)),
   } : page;
-  return { page: visible, failure, loading, older, newestAtOpen: newest.current, loadedRevision };
+  async function older() { await expandOlder(); }
+  return { page: visible, failure, loading, older, expandOlder, newestAtOpen: newest.current, loadedRevision };
 }

@@ -10,6 +10,7 @@ mod profiles;
 mod qr_sign_in;
 mod recovery;
 pub mod retention;
+mod server_icon;
 mod sync;
 
 use axum::{
@@ -137,6 +138,7 @@ async fn build_router(
         .merge(chunks)
         .merge(profile_upload)
         .route("/healthz", get(health))
+        .route("/icon.ico", server_icon::route().await)
         .layer(middleware::map_response(
             |mut response: Response| async move {
                 response.headers_mut().insert(

@@ -1,4 +1,4 @@
-import { LoaderCircle, Search, Square, SquareCheck } from "lucide-react";
+import { LoaderCircle, Search } from "./icons";
 import { pinyin } from "pinyin-pro";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage } from "./api";
@@ -6,7 +6,6 @@ import type { Conversation, ForwardTarget, User, ViewerForwardItem, ViewerForwar
 import { Avatar, Dialog, GroupAvatar, People, chatName, displayName } from "./common";
 import { FloatingField } from "./floating-field";
 import { t } from "./locale";
-import "./media-forward-picker.css";
 
 export const MAX_FORWARD_TARGETS = 9;
 
@@ -74,7 +73,8 @@ export function MediaForwardPicker({
   onDoneAfterPartial,
 }: Props) {
   const [data, setData] = useState<ViewerForwardTargets | null>(null);
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [loadError, setLoadError] = useState("");
   const [submitError, setSubmitError] = useState("");
   const [query, setQuery] = useState("");
@@ -95,6 +95,8 @@ export function MediaForwardPicker({
 
   useEffect(() => {
     if (!open) {
+      setData(null);
+      setLoading(true);
       setQuery("");
       setSelectedKeys([]);
       setSubmitError("");
@@ -114,7 +116,7 @@ export function MediaForwardPicker({
       if (!cancelled) setLoading(false);
     });
     return () => { cancelled = true; };
-  }, [open]);
+  }, [open, loadAttempt]);
 
   const candidates = useMemo<PickerCandidate[]>(() => {
     if (!data) return [];
@@ -183,6 +185,8 @@ export function MediaForwardPicker({
   const contactItems = filtered.filter(item => item.section === "contact");
 
   const selectedSet = useMemo(() => new Set(selectedKeys), [selectedKeys]);
+  const selectedOutsideSearch = query.trim()
+    ? candidates.filter(item => selectedSet.has(item.key) && !filtered.includes(item)) : [];
   const atLimit = selectedKeys.length >= MAX_FORWARD_TARGETS;
   const busy = submitting || resolving;
 
@@ -221,7 +225,7 @@ export function MediaForwardPicker({
         }
 
         if (convTargets.size === 0) {
-          throw new Error(t("Select at least one valid target", "请选择至少一个有效会话"));
+          throw new Error(t("Choose a chat", "请选择聊天"));
         }
         if (convTargets.size > MAX_FORWARD_TARGETS) {
           throw new Error(t("You can forward to at most 9 conversations", "最多只能转发到 9 个会话"));
@@ -300,16 +304,13 @@ export function MediaForwardPicker({
           onClick={() => toggleKey(item.key)}
         >
           {item.group ? <GroupAvatar chat={item.group} /> : <Avatar
-            name={item.title}
+            seed={item.avatarUser?.id} name={item.title}
             src={item.avatarUser && item.avatarVersion ? api.profileImageUrl(item.avatarUser.id, item.avatarVersion) : undefined}
           />}
           <span className="media-forward-row-info">
             <span className="media-forward-row-title">{item.title}</span>
             {item.subtitle && <span className="media-forward-row-sub">{item.subtitle}</span>}
           </span>
-          {selected
-            ? <SquareCheck className="media-forward-check" size={18} aria-hidden />
-            : <Square className="media-forward-check" size={18} aria-hidden />}
         </button>;
       })}
     </>;
@@ -330,7 +331,7 @@ export function MediaForwardPicker({
               const statusText = item.status === "sent"
                 ? t("Sent", "已发送")
                 : item.status === "queued"
-                  ? t("Queued", "已加入队列")
+                  ? t("Pending", "待发送")
                   : item.status === "cancelled"
                     ? t("Cancelled", "已取消")
                     : (item.error ? errorMessage(item.error) : t("Failed", "失败"));
@@ -379,24 +380,27 @@ export function MediaForwardPicker({
             </span>
           </div>
           {loadError ? (
-            <p className="inline-error" role="alert">{loadError}</p>
+            <div className="settings-feedback">
+              <p className="inline-error" role="alert">{loadError}</p>
+              <button type="button" className="button subtle small" onClick={() => setLoadAttempt(value => value + 1)}>
+                {t("Retry", "重试")}
+              </button>
+            </div>
           ) : loading ? (
             <div className="media-forward-empty">
               <LoaderCircle className="preview-spinner" aria-label={t("Loading contacts", "加载会话列表")} />
             </div>
           ) : (
             <div className="media-forward-list" role="group" aria-label={t("Conversations and contacts", "会话与联系人")}>
-              {recentItems.length === 0 && groupItems.length === 0 && contactItems.length === 0 ? (
-                <div className="media-forward-empty">{t("No matching chats or contacts", "没有匹配的会话或联系人")}</div>
-              ) : (
-                <>
-                  {renderSection(t("Recent chats", "最近会话"), recentItems)}
-                  {data && <People.Provider value={data.directory}>
-                    {renderSection(t("Groups", "群聊"), groupItems)}
-                  </People.Provider>}
-                  {renderSection(t("Contacts", "联系人"), contactItems)}
-                </>
-              )}
+              {filtered.length === 0 && <div className="media-forward-empty" role="status">
+                {t("No matching chats or contacts", "没有匹配的会话或联系人")}
+              </div>}
+              {data && <People.Provider value={data.directory}>
+                {renderSection(t("Recent chats", "最近会话"), recentItems)}
+                {renderSection(t("Groups", "群聊"), groupItems)}
+                {renderSection(t("Contacts", "联系人"), contactItems)}
+                {renderSection(t("Also selected", "其他已选对象"), selectedOutsideSearch)}
+              </People.Provider>}
             </div>
           )}
           {submitError && <p className="inline-error" role="alert">{submitError}</p>}

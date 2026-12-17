@@ -1,15 +1,15 @@
 import { FloatingField } from "./floating-field";
-import { Bot, ChevronLeft, ChevronRight, MessageCircle, MoreHorizontal, QrCode, UserRoundMinus } from "lucide-react";
+import { Camera, ChevronLeft, ChevronRight, MessageCircle, MoreHorizontal, Pencil, QrCode, UserRoundMinus } from "./icons";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, ReactNode } from "react";
 import { api, errorMessage } from "./api";
-import type { Profile, Session, User } from "./api";
-import { People, PersonAvatar, displayName, placeDialog } from "./common";
+import type { Profile, Session, SettingsCover, User } from "./api";
+import { Brand, People, PersonAvatar, placeDialog } from "./common";
 import { actions, t } from "./locale";
 import { phone, useMobileBack } from "./ios";
-import { mobile } from "./platform";
 import { QrContent } from "./qr";
 import { ProfileImageEditor } from "./profile-image";
+import { defaultCover } from "./avatar-face";
 import { useMenu, useMenuAnchor } from "./context-menu";
 import { ProfileCache } from "./workspace-cache";
 import { useWorkspaceImage, WorkspaceImages } from "./workspace-image";
@@ -18,18 +18,81 @@ type ImageField = "avatar" | "cover";
 type Page = ImageField | "display_name" | "bio" | "notes" | "greeting" | "qr" | "remove";
 
 const profileLabels = (): Record<Page, string> => ({
-  avatar: t("Avatar", "头像"), cover: t("Cover", "封面"), display_name: t("Name", "名称"),
+  avatar: t("Avatar", "头像"), cover: t("Cover", "封面"), display_name: t("Display name", "昵称"),
   bio: t("Bio", "简介"), notes: t("Contact notes", "备注与资料"), greeting: t("Contact request", "添加联系人"),
   qr: t("My QR code", "我的二维码"),
   remove: t("Remove contact", "删除联系人"),
 });
 
 function Row({ label, children, choose, disabled, entry }: {
-  label: string; children?: ReactNode; choose: () => void; disabled?: boolean; entry?: Page | "details";
+  label: string; children?: ReactNode; choose: () => void; disabled?: boolean; entry?: Page;
 }) {
   return <button className="profile-row" disabled={disabled} onClick={choose} data-profile-entry={entry}>
     <span>{label}</span><span className="profile-value">{children}</span><ChevronRight size={17} aria-hidden />
   </button>;
+}
+
+function Cover({ id, src, className }: { id: string; src?: string; className?: string }) {
+  const fallback = defaultCover(id);
+  const [failed, setFailed] = useState<string>();
+  return <img className={className} src={src && src !== failed ? src : fallback} alt="" draggable={false}
+    onError={() => { if (src) setFailed(src); }} />;
+}
+
+export function SettingsProfileCover({ id, cover }: { id: string; cover?: SettingsCover | null }) {
+  const resources = useContext(WorkspaceImages);
+  const key = cover?.version && `cover/${id}/${cover.version}`;
+  const { url, failed } = useWorkspaceImage(key, id, cover?.version, cover?.expires_at);
+  const src = !cover?.version || failed ? undefined : resources ? url : api.profileImageUrl(id, cover.version);
+  return <Cover id={id} className="identity-art" src={src} />;
+}
+
+function ProfilePictures({ id, cover, avatar, children, edit, disabled }: {
+  id: string; cover?: string; avatar: ReactNode; children?: ReactNode;
+  edit?: (field: ImageField) => void; disabled?: boolean;
+}) {
+  function picture(field: ImageField, content: ReactNode) {
+    const className = field === "avatar" ? "profile-portrait" : "profile-banner";
+    if (!edit) return <span className={className}>{content}</span>;
+    const label = field === "avatar" ? t("Change avatar", "更换头像") : t("Change cover", "更换封面");
+    return <button type="button" className={className} data-profile-entry={field} disabled={disabled}
+      title={label} aria-label={label} onClick={() => edit(field)}>
+      {content}<span className="profile-camera"><Camera size={16} aria-hidden /></span>
+    </button>;
+  }
+  return <div className="profile-pictures">
+    {picture("cover", <Cover key={cover} id={id} src={cover} />)}
+    <div className="profile-person">
+      {picture("avatar", avatar)}
+      {children && <div className="profile-identity">{children}</div>}
+    </div>
+  </div>;
+}
+
+function useProfileName(user: User, profile?: Profile) {
+  const { remarks } = useContext(People);
+  const handle = "@" + user.handle;
+  const name = profile?.notes?.remark || remarks[user.id] || profile?.display_name || user.handle;
+  return { handle, name, hasName: name !== user.handle && name !== handle };
+}
+
+// Personal, contact and search cards share the same image crop and identity order.
+export function ProfileIdentity({ user, profile, cover, edit, disabled }: {
+  user: User; profile?: Profile; cover?: string; edit?: (field: ImageField | "display_name") => void; disabled?: boolean;
+}) {
+  const { handle, name, hasName } = useProfileName(user, profile);
+  const changeName = t("Edit display name", "修改昵称");
+  return <ProfilePictures id={user.id} cover={cover} edit={edit} disabled={disabled}
+    avatar={<PersonAvatar user={user} version={profile?.avatar ?? undefined} large />}>
+    <h2>
+      <bdi>{hasName ? name : handle}</bdi>
+      {edit && <button type="button" className="icon-button profile-name-edit" data-profile-entry="display_name"
+        aria-label={changeName} title={changeName} onClick={() => edit("display_name")} disabled={disabled}>
+        <Pencil size={16} />
+      </button>}
+    </h2>
+    {hasName && <small className="muted" dir="ltr">{handle}</small>}
+  </ProfilePictures>;
 }
 
 export function AssistantContact({ id, name, remark, save, message, close }: {
@@ -62,9 +125,9 @@ export function AssistantContact({ id, name, remark, save, message, close }: {
           <button className="button primary" type="submit">{actions.save}</button>
         </div>
       </form> : <>
-        <div className="profile-person">
-          <span className="avatar large ai-builtin-avatar"><Bot size={24} aria-hidden /></span><div><h2>{name}</h2></div>
-        </div>
+        <ProfilePictures id={id} avatar={<Brand avatar />}>
+          <h2>{name}</h2>
+        </ProfilePictures>
         <div className="profile-rows"><Row label={t("Remark", "备注")} choose={() => setEditing(true)}>{remark}</Row></div>
         <button className="button primary profile-direct" type="button" onClick={message}><MessageCircle size={18} /> {t("Message", "发消息")}</button>
       </>}
@@ -82,7 +145,6 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
   cache: ProfileCache; directoryVersion: string;
 }) {
   const labels = profileLabels();
-  const { remarks, avatars } = useContext(People);
   const openMenu = useMenu();
   const menuAnchor = useMenuAnchor();
   const more = useRef<HTMLButtonElement>(null);
@@ -93,7 +155,7 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
   const cacheKey = user.id + "/" + (own ? "own" : relationVersion);
   const current = useSyncExternalStore(source.subscribe, () => source.get(cacheKey));
   const [page, setPage] = useState<Page>();
-  const [photo, setPhoto] = useState<ArrayBuffer>();
+  const [photo, setPhoto] = useState<ArrayBuffer | string>();
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saveError, setSaveError] = useState("");
@@ -105,11 +167,17 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
   const outsidePress = useRef(false);
-  const returnEntry = useRef<Page | "details">(undefined);
+  const returnEntry = useRef<Page>(undefined);
   const directoryDetail = !!onContactUnavailable && !popup;
   const profile = current && current.expires_at > Date.now() ? current.profile : undefined;
   const contact = profile?.relation === "contact";
   const contactLayout = contact || (shared && !own && !profile && relationVersion === "contact");
+
+  useEffect(() => {
+    if (!saved) return;
+    const timer = window.setTimeout(() => setSaved(false), 2000);
+    return () => window.clearTimeout(timer);
+  }, [saved]);
 
   useEffect(() => {
     const reconnected = wasReconnecting.current && !reconnecting;
@@ -197,23 +265,20 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
   }
   useMobileBack(back, 10);
 
-  async function pick(field: ImageField) {
+  async function pick() {
+    if (busy || picking) return;
     const trigger = document.activeElement;
     setPicking(true);
     setSaveError("");
     try {
       const image = await api.pickImage(true);
-      if (image.byteLength) {
-        setPhoto(image);
-        setPage(field);
-        return;
-      }
+      if (image.byteLength) setPhoto(image);
     } catch (error) {
       setSaveError(errorMessage(error));
     } finally {
       setPicking(false);
     }
-    if (popup && trigger instanceof HTMLElement) requestAnimationFrame(() => trigger.focus());
+    if (trigger instanceof HTMLElement) requestAnimationFrame(() => trigger.focus({ preventScroll: true }));
   }
 
   async function save(action: () => Promise<Partial<Profile>>) {
@@ -263,23 +328,25 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
   const { url: coverImage } = useWorkspaceImage(cachedCover ? `cover/${user.id}/${coverVersion}` : undefined,
     user.id, coverVersion ?? undefined, current?.expires_at, retry, active);
   const cover = cachedCover ? coverImage : coverVersion ? api.profileImageUrl(user.id, coverVersion) : undefined;
-  const avatar = avatars[user.id] ?? profile?.avatar;
   useLayoutEffect(() => {
     if (!workspaceImages || !shared) return;
     const prefix = `cover/${user.id}/`;
     workspaceImages.cache.retain(key => !key.startsWith(prefix) || key === prefix + coverVersion);
   }, [workspaceImages?.cache, shared, user.id, coverVersion]);
 
+  const { handle, name, hasName } = useProfileName(user, profile);
   if (!active) return null;
 
-  const name = remarks[user.id] || profile?.notes?.remark || profile?.display_name || displayName(user, remarks);
+  const contactLabel = hasName ? `${name} (${handle})` : handle;
   const photoPage = page === "avatar" || page === "cover";
   const editor = page && (own || (page === "notes" || page === "remove" ? contact : profile?.relation === "stranger"));
   const title = editor ? labels[page] : own ? t("Personal information", "个人信息") : t("Profile", "个人资料");
-  const saveLabel = busy ? actions.saving : saveError ? actions.retry : page === "greeting" ? t("Send", "发送") : actions.save;
+  const saveLabel = page === "greeting"
+    ? busy ? t("Sending…", "发送中…") : t("Send request", "发送申请")
+    : busy ? actions.saving : saveError ? actions.retry : actions.save;
   const qrName = labels.qr;
-  const card = (popup || (mobile && !phone && own)) && !page;
-  const quickCard = popup && card;
+  const quickCard = popup && !page;
+  const portrait = <PersonAvatar user={user} version={profile?.avatar ?? undefined} large />;
 
   const content = <section className={"profile-page" + (own ? "" : " contact-profile")}
     data-contact-detail={directoryDetail ? user.id : undefined} aria-label={popup ? undefined : title} onKeyDown={event => {
@@ -296,13 +363,15 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
         ])}><MoreHorizontal size={23} /></button>}
     </header>
     <div className="profile-content">
-      {editor && photoPage && photo && <ProfileImageEditor key={page} source={photo} kind={page}
-        disabled={busy} saveLabel={saveLabel} cancel={back} save={crop => {
+      {editor && photoPage && <ProfileImageEditor key={page} source={photo} kind={page}
+        current={page === "avatar" ? portrait : <Cover key={cover} id={user.id} src={cover} />}
+        select={url => { setSaveError(""); setPhoto(url); }} pick={() => void pick()}
+        disabled={busy || picking} saveLabel={saveLabel} cancel={back} save={crop => {
           void save(async () => ({ [page]: await api.setProfileImage(page, await crop()) }));
         }} />}
       {editor && page === "qr" && <QrContent code={{ kind: "contact", name: qrName, value: session.user.handle }} server={session.server} />}
       {editor && page === "remove" && <>
-        <p>{t("Remove this person from your contacts?", "删除这位联系人？")}</p>
+        <p>{t(`Remove ${contactLabel} from your contacts?`, `从联系人中删除「${contactLabel}」？`)}</p>
         <div className="dialog-actions">
           <button className="button subtle" disabled={busy} onClick={back}>{actions.cancel}</button>
           <button className="button danger" disabled={busy} onClick={async () => {
@@ -314,12 +383,13 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
               else close();
               void refresh();
             } catch (error) { setSaveError(errorMessage(error)); setBusy(false); }
-          }}>{saveError ? actions.retry : labels.remove}</button>
+          }}>{busy ? t("Removing…", "正在删除…") : labels.remove}</button>
         </div>
       </>}
       {editor && !photoPage && page !== "qr" && page !== "remove" && <form className="profile-fields" key={page} onSubmit={submit}>
         {page === "bio" || page === "greeting"
-            ? <FloatingField multiline label={labels[page]} name="value" maxLength={page === "bio" ? 300 : 200} rows={4} readOnly={busy} autoFocus
+            ? <FloatingField multiline label={page === "bio" ? labels.bio : t("Verification message", "验证消息")}
+              name="value" maxLength={page === "bio" ? 300 : 200} rows={4} readOnly={busy} autoFocus
               defaultValue={page === "bio" ? profile?.bio ?? "" : ""} />
             : <FloatingField label={page === "notes" ? t("Remark", "备注名") : labels[page]} name="value" maxLength={64} readOnly={busy} autoFocus
               defaultValue={page === "notes" ? profile?.notes?.remark ?? "" : profile?.display_name ?? ""} />}
@@ -333,34 +403,19 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
         </div>
       </form>}
       {!editor && <>
-        {card ? <>
-          {coverVersion && <div className="profile-cover">{cover && <img src={cover} alt="" />}</div>}
-          <PersonAvatar user={user} version={avatar} large />
-          <dl className="quick-profile-fields">
-            {[
-              [t("Nickname", "昵称"), profile?.display_name],
-              [t("Username", "账号"), user.handle],
-              [t("Remark", "备注"), contact && relationVersion === "contact" ? profile?.notes?.remark : ""],
-              [t("Signature", "个性签名"), profile?.bio],
-            ].map(([label, value]) => value && <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-          </dl>
+        <ProfileIdentity user={user} profile={profile} cover={cover} edit={own ? show : undefined} disabled={!profile || picking} />
+        {own ? <>
+          <button type="button" className="profile-bio profile-bio-edit" data-profile-entry="bio"
+            disabled={!profile} onClick={() => show("bio")} title={labels.bio}>
+            <span><span className="sr-only">{labels.bio} </span>{profile?.bio || t("Add a bio", "添加简介")}</span>
+            <Pencil size={16} />
+          </button>
+          {phone && <div className="profile-rows"><Row label={qrName} entry="qr" choose={() => show("qr")}><QrCode size={21} /></Row></div>}
+        </> : quickCard ? <>
+          {profile?.display_name && profile.display_name !== name && <p className="muted">{labels.display_name} · {profile.display_name}</p>}
+          {profile?.bio && <p className="profile-bio">{profile.bio}</p>}
           {profile?.relation === "outgoing" && <p role="status">{t("Contact request sent.", "好友请求已发送。")}</p>}
-        </> : own ? <div className="profile-rows">
-          <Row label={labels.avatar} entry="avatar" choose={() => void pick("avatar")} disabled={!profile || picking}>
-            <PersonAvatar user={user} version={avatar} large />
-          </Row>
-          <Row label={labels.display_name} entry="display_name" choose={() => show("display_name")} disabled={!profile}>{name}</Row>
-          <div className="profile-row profile-static"><span>{t("Username", "账号")}</span><span className="profile-value">@{user.handle}</span></div>
-          <Row label={labels.cover} entry="cover" choose={() => void pick("cover")} disabled={!profile || picking}>
-            {cover && <img className="profile-cover-thumb" src={cover} alt="" />}
-          </Row>
-          <Row label={labels.bio} entry="bio" choose={() => show("bio")} disabled={!profile}>{profile?.bio}</Row>
-          {phone && <Row label={qrName} entry="qr" choose={() => show("qr")}><QrCode size={21} /></Row>}
-        </div> : <>
-          <div className="profile-person"><PersonAvatar user={user} version={avatar} large />
-            <div><h2>{name}</h2><small className="muted">@{user.handle}</small></div>
-          </div>
-          {coverVersion && <div className="profile-cover">{cover && <img src={cover} alt="" />}</div>}
+        </> : <>
           {profile?.bio && <p className="profile-bio">{profile.bio}</p>}
           {contactLayout && <div className="profile-rows"><Row label={labels.notes} disabled={!contact} choose={() => show("notes")}>{profile?.notes?.remark}</Row></div>}
           {contactLayout && message && <button className="button primary profile-direct" disabled={busy || !contact} onClick={async () => {
@@ -376,10 +431,11 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
           {profile?.relation === "incoming" && <p className="muted">{t("Respond to this request in Contacts.", "在联系人中处理此请求。")}</p>}
           {profile?.relation === "outgoing" && <p className="muted" role="status">{t("Contact request sent.", "好友请求已发送。")}</p>}
         </>}
-        <div className="profile-status" role="status">
+        {saved && <div className="top-toast" role="status">{actions.saved}</div>}
+        {(loadError || !profile) && <div className="profile-status" role="status">
           {loadError ? <><span>{loadError}</span><button className="text-button" onClick={() => setRetry(value => value + 1)}>{actions.retry}</button></>
-            : saved ? actions.saved : !profile ? t("Loading profile…", "正在读取资料…") : null}
-        </div>
+            : t("Loading profile…", "正在读取资料…")}
+        </div>}
       </>}
       {saveError && <p className="inline-error" role="alert">{saveError}</p>}
     </div>

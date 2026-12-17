@@ -1,16 +1,16 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
 import type { Session, User } from "./api";
-import { Dialog } from "./common";
 import { t } from "./locale";
 import { QrContent } from "./qr";
 import type { SharedCode } from "./qr";
 
-export function QrSignIn({ server, close, signedIn }: { server: string; close: () => void; signedIn: (session: Session) => void }) {
+export function QrSignIn({ server, signedIn, busy, setBusy }: {
+  server: string; signedIn: (session: Session) => void; busy: boolean; setBusy: (busy: boolean) => void;
+}) {
   const [attempt, setAttempt] = useState(0);
   const [qr, setQr] = useState<{ id: string; server: string; code: SharedCode }>();
   const [account, setAccount] = useState<User>();
-  const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
 
   useEffect(() => {
@@ -31,6 +31,7 @@ export function QrSignIn({ server, close, signedIn }: { server: string; close: (
         setQr({ id, server: challenge.server, code: { kind: "login", name: t("Sign-in code", "登录二维码"),
           value: challenge.value, expiresAt: Date.now() + ttl } });
         expiry = window.setTimeout(() => {
+          active = false;
           setQr(undefined);
           setAccount(undefined);
           setFailure(t("This sign-in code expired.", "登录二维码已过期。"));
@@ -64,15 +65,19 @@ export function QrSignIn({ server, close, signedIn }: { server: string; close: (
     finally { setBusy(false); }
   }
 
-  return <Dialog title={t("Sign in with your phone", "用手机扫码登录")} close={close} closeDisabled={busy}>
+  return <>
+    <h1>{t("Sign in with your phone", "用手机扫码登录")}</h1>
+    <small dir="ltr">{qr?.server ?? server}</small>
     {failure ? <>
       <p className="inline-error" role="alert">{failure}</p>
       <button className="button subtle" disabled={busy} onClick={() => setAttempt(current => current + 1)}>{t("Get a new code", "重新生成二维码")}</button>
     </> : account ? <div className="qr-content">
-      <button className="button primary" disabled={busy} onClick={() => void finish()}>{t(`Continue as ${account.handle}`, `以 ${account.handle} 的身份登录`)}</button>
+      <strong>@{account.handle}</strong>
+      <button className="button primary" disabled={busy} onClick={() => void finish()}>
+        {busy ? t("Signing in…", "登录中…") : t("Confirm sign-in", "确认登录")}
+      </button>
     </div> : qr ? <>
-      <p className="muted">{t("Open Zibblu on your phone and scan this code.", "打开手机上的 Zibblu，用扫一扫识别这个二维码。")}</p>
       <QrContent code={qr.code} server={qr.server} />
     </> : <p role="status">{t("Getting a sign-in code…", "正在生成登录二维码…")}</p>}
-  </Dialog>;
+  </>;
 }

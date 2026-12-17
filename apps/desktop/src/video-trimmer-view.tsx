@@ -1,474 +1,437 @@
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
+import type { ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { errorMessage } from "./api";
-import { Check, LoaderCircle, Pause, Play, Redo2, Undo2, X } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { KeyboardEvent, PointerEvent } from "react";
+import { Dialog } from "./common";
+import { DesktopMenus } from "./context-menu";
+import type { MenuItem } from "./context-menu";
 import { decimalSize } from "./file-labels";
+import { Check, LoaderCircle, Minus, Pause, Play, Plus, Redo2, Scissors, Trash2, Undo2, X } from "./icons";
 import { t } from "./locale";
-import type { VideoExportBarProps, VideoTrimRange, VideoTrimmerProps } from "./media-viewer-types";
+import { MediaSplitButton } from "./media-split-button";
+import type { AudioExportFormat, VideoExportBarProps, VideoTrimmerProps } from "./media-viewer-types";
 import {
-  canRedoTrim,
-  canUndoTrim,
-  clampTrimRange,
-  commitTrimHistory,
-  createTrimHistory,
-  formatTrimTime,
-  redoTrimHistory,
-  stepFrame,
-  trimRangesEqual,
-  undoTrimHistory,
+  clipEnd, clipLimits, commitTrimHistory, createTrimHistory, cutRate, editFrameRate, entireSource, focusClip, formatTrimTime,
+  moveClip, parseTrimTime, redoTrimHistory, removeClip, sameClips, samePlan, snapTime, sourceEnd, splitAt,
+  stepFrame, trimClip, undoTrimHistory,
 } from "./video-trimmer";
-import "./video-trimmer.css";
+import type { Sequence, TrimEdge } from "./video-trimmer";
+import { SpeakerIcon, useSequenceMonitor } from "./video-trimmer-monitor";
+import { TrimTimeline } from "./video-trimmer-timeline";
 
-type DragTarget = "start" | "end" | "playhead";
+export { VideoSequencePreview } from "./video-trimmer-monitor";
 
-export function VideoTrimmer({
-  attachmentId,
-  videoRef,
-  initialRange,
-  probe,
-  thumbnails,
-  onComplete,
-  onRequestCancel,
-  onPendingEditChange,
+const paths = {
+  link: "M9.4 7.6 12 5a5 5 0 1 1 7 7l-2.6 2.6M7.6 9.4 5 12a5 5 0 1 0 7 7l2.6-2.6M8.9 15.1l6.2-6.2",
+  unlink: "m12.7 4.3.5-.5a5 5 0 1 1 7 7l-2 2M11.3 19.7l-.5.5a5 5 0 1 1-7-7l2-2M3 3l18 18",
+  export: "M3 10v4M6.5 7v10M10 3v18M13.5 7v10M17 10v4M20.5 8v-6m-3 3 3-3 3 3",
+  fit: "M8 5H4v14h4m8-14h4v14h-4M8 12h8m-5-3-3 3 3 3m2-6 3 3-3 3",
+  duration: "M3 8V4h4m10 0h4v4M3 16v4h4m10 0h4v-4M7 12h10",
+};
+
+function CutIcon({ name }: { name: keyof typeof paths }) {
+  return <svg width="17" height="17" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
+    strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round"><path d={paths[name]} /></svg>;
+}
+
+function TransportIcon({ kind, right }: { kind: "step" | "mark"; right?: boolean }) {
+  return <svg width="19" height="19" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor"
+    strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round">
+    <g transform={right ? "translate(24 0) scale(-1 1)" : undefined}>
+      {kind === "step"
+        ? <path d="M5 5v14M18.5 5.7q0-1.2-1.1-.5l-8.8 6q-1 .8 0 1.6l8.8 6q1.1.7 1.1-.5Z" />
+        : <path d="M10 3.5H6q-1.7 0-1.7 1.7v13.6q0 1.7 1.7 1.7H10m0-8.5h10m-6-4-4 4 4 4" />}
+    </g>
+  </svg>;
+}
+
+function Tool({ label, shortcut, disabled, pressed, onClick, children, className = "" }: {
+  label: string;
+  shortcut?: string;
+  disabled?: boolean;
+  pressed?: boolean;
+  onClick: () => void;
+  children: ReactNode;
+  className?: string;
+}) {
+  return <button type="button" className={"icon-button video-trimmer-icon-btn " + className}
+    aria-label={label} title={shortcut ? label + " (" + shortcut.replace("Control+", "Ctrl+") + ")" : label}
+    aria-pressed={pressed} aria-keyshortcuts={shortcut} disabled={disabled} onClick={onClick}>{children}</button>;
+}
+
+function TimeField({ edge, state, duration, fps, position = 0, onPause, onCommit }: {
+  edge: TrimEdge | "playhead";
+  position?: number;
+  state: Sequence;
+  duration: number;
+  fps: number;
+  onPause: () => void;
+  onCommit: (sec: number) => void;
+}) {
+  const clip = focusClip(state);
+  const playhead = edge === "playhead";
+  const value = playhead ? position : edge === "start" ? clip.source : sourceEnd(clip);
+  const caption = playhead ? t("Go to time", "跳转到时间") : edge === "start" ? t("In", "入点") : t("Out", "出点");
+  const [draft, setDraft] = useState<string | null>(null);
+  const { low, high } = playhead ? { low: 0, high: duration } : clipLimits(state, edge, duration, fps);
+  const sec = draft === null ? null : parseTrimTime(draft);
+  const valid = sec !== null && sec >= low - .0005 && sec <= high + .0005;
+  const invalid = draft !== null && !valid;
+  const limits = formatTrimTime(low) + " – " + formatTrimTime(high);
+
+  return <label className="video-trimmer-time-item" title={limits}>
+    {!playhead && <span className="video-trimmer-time-label">{caption}</span>}
+    <input className="trim-time-input" value={draft ?? formatTrimTime(value)} aria-label={caption}
+      autoComplete="off" spellCheck={false} inputMode="decimal" maxLength={16}
+      aria-invalid={invalid || undefined}
+      onFocus={event => { onPause(); event.currentTarget.select(); }}
+      onChange={event => setDraft(event.target.value)}
+      onBlur={() => {
+        if (valid) onCommit(sec);
+        setDraft(null);
+      }}
+      onKeyDown={event => {
+        if (draft === null && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "m") return;
+        event.stopPropagation();
+        if (event.nativeEvent.isComposing) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          setDraft(null);
+          event.currentTarget.select();
+        } else if (event.key === "ArrowUp" || event.key === "ArrowDown") {
+          event.preventDefault();
+          let next = valid ? sec : value;
+          for (let n = 0; n < (event.shiftKey ? 10 : 1); n++) {
+            next = stepFrame(next, cutRate(state, fps), event.key === "ArrowUp" ? 1 : -1, low, high);
+          }
+          setDraft(formatTrimTime(next));
+        } else if (event.key === "Enter") {
+          event.preventDefault();
+          if (invalid) event.currentTarget.select();
+          else {
+            const root = event.currentTarget.closest(".video-trimmer");
+            event.currentTarget.blur();
+            root?.querySelector<HTMLElement>('[data-trim-handle="' + edge + '"]')?.focus({ preventScroll: true });
+          }
+        }
+      }} />
+    {invalid && <span className="trim-time-limits" role="status">{limits}</span>}
+  </label>;
+}
+
+export function VideoTrimmer(props: VideoTrimmerProps) {
+  return <TrimSession key={props.attachmentId} {...props} />;
+}
+
+function TrimSession({
+  videoRef, initialPlan, probe, hasAudio, thumbnails, peaks, onExportAudio, onPlanChange, onComplete, onRequestCancel, onPendingEditChange,
 }: VideoTrimmerProps) {
-  const durationSec = probe.duration_sec > 0 ? probe.duration_sec : 0;
-  const computeInitial = () => clampTrimRange(
-    initialRange ?? { startSec: 0, endSec: durationSec, durationSec },
-  );
-  const baselineRef = useRef<{ attachmentId: string; range: VideoTrimRange }>({
-    attachmentId,
-    range: computeInitial(),
-  });
-  if (baselineRef.current.attachmentId !== attachmentId) {
-    baselineRef.current = { attachmentId, range: computeInitial() };
+  const { duration_sec: duration } = probe;
+  const fps = editFrameRate(probe.fps);
+  const panel = useRef<HTMLElement>(null);
+  const lastFocus = useRef<HTMLElement | null>(null);
+  const [source] = useState(() => entireSource(duration, hasAudio));
+  const [baseline] = useState(() => initialPlan ?? source);
+  const [history, setHistory] = useState(() => createTrimHistory(baseline, hasAudio));
+  const [live, setLive] = useState<Sequence | null>(null);
+  const [zoom, setZoom] = useState(1);
+  const [relink, setRelink] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const state = live ?? history.present;
+  const { plan, selected } = state;
+  const active = focusClip(state);
+  const dirty = !samePlan(baseline, plan);
+  const { position, start, end, playing, failed, seek, pause, toggle, originalMute, quiet, toggleQuiet } =
+    useSequenceMonitor({ plan, videoRef });
+  const hasSound = !!plan.audio.length;
+  const splitTime = snapTime(position, cutRate(state, fps), duration);
+  const linkLabel = plan.linked ? t("Unlink", "取消链接") : t("Link", "链接");
+  const muteLabel = plan.muted ? t("Unmute track", "取消静音") : t("Mute track", "音轨静音");
+  const splitLabel = t("Split at playhead", "在播放头处分割");
+  const deleteLabel = t("Delete clip", "删除片段");
+  const playbackLabel = playing ? t("Pause", "暂停") : t("Play", "播放");
+  const audioLabel = t("Export audio", "导出音轨");
+  const maxZoom = Math.min(32, Math.max(1, 2 ** Math.ceil(Math.log2(duration * (fps || 30) / 16))));
+
+  // Deleting the focused segment (or disabling the last active tool) would
+  // otherwise move focus to the document and strand keyboard users outside.
+  useLayoutEffect(() => {
+    if (live || !panel.current || !lastFocus.current) return;
+    const previous = lastFocus.current;
+    const lost = document.activeElement === document.body &&
+      (!previous.isConnected || previous.matches(":disabled"));
+    const follow = document.activeElement === previous && previous.hasAttribute("data-trim-clip");
+    if (!lost && !follow) return;
+    panel.current.querySelector<HTMLElement>('[data-trim-clip="' + selected.track + '"][data-index="' + selected.index + '"]')
+      ?.focus({ preventScroll: true });
+  }, [history, live, zoom, exporting, selected]);
+
+  useEffect(() => { onPlanChange?.(history.present.plan); }, [history.present.plan, onPlanChange]);
+  useEffect(() => { onPendingEditChange(dirty); }, [dirty, onPendingEditChange]);
+  useEffect(() => () => onPendingEditChange(false), [onPendingEditChange]);
+
+  function commit(next: Sequence) {
+    pause();
+    setLive(null);
+    setHistory(previous => commitTrimHistory(previous, next));
   }
-  const baselineRange = baselineRef.current.range;
 
-  const [history, setHistory] = useState(() => createTrimHistory(baselineRange));
-  const [liveRange, setLiveRange] = useState<VideoTrimRange | null>(null);
-  const [playheadSec, setPlayheadSec] = useState(baselineRange.startSec);
-  const [playing, setPlaying] = useState(false);
+  function changeHistory(redo: boolean) {
+    pause();
+    setLive(null);
+    setHistory(redo ? redoTrimHistory : undoTrimHistory);
+  }
 
-  const trackRef = useRef<HTMLDivElement>(null);
-  const dragRef = useRef<{ pointerId: number; target: DragTarget } | null>(null);
-  const liveRangeRef = useRef<VideoTrimRange | null>(null);
+  function trim(edge: TrimEdge, time: number) {
+    const next = trimClip(state, edge, time, duration, fps);
+    commit(next);
+    const clip = focusClip(next);
+    seek(edge === "start" ? clip.at : clipEnd(clip));
+  }
 
-  const range = liveRange ?? history.present;
-  const rangeRef = useRef(range);
-  rangeRef.current = range;
+  function mark(edge: TrimEdge) {
+    trim(edge, active.source + position - active.at);
+  }
 
-  const dirty = !trimRangesEqual(baselineRange, history.present);
-  useEffect(() => {
-    onPendingEditChange(!trimRangesEqual(baselineRange, range));
-    return () => onPendingEditChange(false);
-  }, [baselineRange, onPendingEditChange, range]);
+  function split(next = state, time = splitTime) {
+    const result = splitAt(next, time, fps);
+    if (result === next) return;
+    commit(result);
+    seek(time);
+  }
 
-  useEffect(() => {
-    const initial = baselineRef.current.range;
-    setHistory(createTrimHistory(initial));
-    setLiveRange(null);
-    liveRangeRef.current = null;
-    setPlayheadSec(initial.startSec);
-    const video = videoRef.current;
-    if (video) {
-      video.pause();
-      if (Number.isFinite(video.duration) && video.duration > 0) {
-        video.currentTime = Math.min(initial.startSec, video.duration);
-      }
-    }
-    setPlaying(false);
-  }, [attachmentId, videoRef]);
+  function remove(next = state) {
+    const result = removeClip(next);
+    if (result === next) return;
+    commit(result);
+    seek(Math.min(duration, focusClip(next).at));
+  }
 
-  const seekVideo = useCallback((sec: number) => {
-    setPlayheadSec(sec);
-    const video = videoRef.current;
-    if (video && Number.isFinite(video.duration) && video.duration > 0) {
-      video.currentTime = Math.max(0, Math.min(video.duration, sec));
-    }
-  }, [videoRef]);
+  function move(amount: number) {
+    const next = moveClip(state, active.at + amount, duration);
+    commit(next);
+    seek(focusClip(next).at);
+  }
 
-  // Keep video playback strictly bounded within [startSec, endSec].
-  useEffect(() => {
-    const video = videoRef.current;
-    if (!video) return;
-
-    const enforceBounds = () => {
-      const { startSec, endSec } = rangeRef.current;
-      const tNow = video.currentTime;
-      if (tNow < startSec - 0.03) {
-        video.currentTime = startSec;
-        setPlayheadSec(startSec);
-      } else if (tNow >= endSec - 0.015) {
-        if (!video.paused) {
-          video.pause();
-        }
-        if (Math.abs(tNow - endSec) > 0.03) {
-          video.currentTime = endSec;
-        }
-        setPlayheadSec(endSec);
-      } else {
-        setPlayheadSec(tNow);
-      }
-    };
-
-    const onPlay = () => {
-      const { startSec, endSec } = rangeRef.current;
-      if (video.currentTime < startSec - 0.03 || video.currentTime >= endSec - 0.03) {
-        video.currentTime = startSec;
-        setPlayheadSec(startSec);
-      }
-      setPlaying(true);
-    };
-    const onPause = () => setPlaying(false);
-
-    video.addEventListener("play", onPlay);
-    video.addEventListener("pause", onPause);
-    video.addEventListener("ended", onPause);
-    video.addEventListener("timeupdate", enforceBounds);
-    video.addEventListener("seeked", enforceBounds);
-    setPlaying(!video.paused && !video.ended);
-
-    return () => {
-      video.removeEventListener("play", onPlay);
-      video.removeEventListener("pause", onPause);
-      video.removeEventListener("ended", onPause);
-      video.removeEventListener("timeupdate", enforceBounds);
-      video.removeEventListener("seeked", enforceBounds);
-    };
-  }, [videoRef]);
-
-  useEffect(() => {
-    if (!playing) return;
-    let rafId = 0;
-    const tick = () => {
-      const video = videoRef.current;
-      if (!video || video.paused) return;
-      const { startSec, endSec } = rangeRef.current;
-      if (video.currentTime < startSec - 0.03) {
-        video.currentTime = startSec;
-        setPlayheadSec(startSec);
-      } else if (video.currentTime >= endSec - 0.015) {
-        video.pause();
-        video.currentTime = endSec;
-        setPlayheadSec(endSec);
-        return;
-      } else {
-        setPlayheadSec(video.currentTime);
-      }
-      rafId = globalThis.requestAnimationFrame(tick);
-    };
-    rafId = globalThis.requestAnimationFrame(tick);
-    return () => globalThis.cancelAnimationFrame(rafId);
-  }, [playing, videoRef]);
-
-  const togglePlayback = useCallback(() => {
-    const video = videoRef.current;
-    if (!video) return;
-    if (!video.paused && !video.ended) {
-      video.pause();
+  function link(next = state) {
+    if (!hasAudio) return;
+    if (!plan.linked && !sameClips(plan.video, plan.audio)) {
+      pause();
+      setRelink(true);
       return;
     }
-    const { startSec, endSec } = rangeRef.current;
-    if (video.currentTime < startSec - 0.03 || video.currentTime >= endSec - 0.03) {
-      video.currentTime = startSec;
-      setPlayheadSec(startSec);
-    }
-    void video.play().catch(() => {});
-  }, [videoRef]);
+    commit({ ...next, plan: { ...plan, linked: !plan.linked } });
+  }
 
-  const applyUndo = useCallback(() => {
-    setHistory(prev => {
-      const next = undoTrimHistory(prev);
-      if (next !== prev) {
-        const clampedPlayhead = Math.max(
-          next.present.startSec,
-          Math.min(next.present.endSec, playheadSec),
-        );
-        seekVideo(clampedPlayhead);
-      }
-      return next;
+  function mute(next = state) {
+    if (hasSound) commit({ ...next, plan: { ...plan, muted: !plan.muted } });
+  }
+
+  async function exportAudio(format: AudioExportFormat) {
+    if (exporting || !hasSound) return;
+    pause();
+    setExporting(true);
+    try {
+      await onExportAudio(plan, format);
+    } finally {
+      setExporting(false);
+    }
+  }
+
+  function menu(next: Sequence, time: number): MenuItem[] {
+    commit(next);
+    seek(time);
+    const items: MenuItem[] = [];
+    if (hasAudio) items.push({
+      label: linkLabel, icon: <CutIcon name={plan.linked ? "unlink" : "link"} />, action: () => link(next),
     });
-  }, [playheadSec, seekVideo]);
-
-  const applyRedo = useCallback(() => {
-    setHistory(prev => {
-      const next = redoTrimHistory(prev);
-      if (next !== prev) {
-        const clampedPlayhead = Math.max(
-          next.present.startSec,
-          Math.min(next.present.endSec, playheadSec),
-        );
-        seekVideo(clampedPlayhead);
-      }
-      return next;
+    const clip = focusClip(next);
+    items.push({
+      label: splitLabel, icon: <Scissors size={16} />,
+      disabled: time <= clip.at || time >= clipEnd(clip) || splitAt(next, time, fps) === next,
+      action: () => split(next, time),
     });
-  }, [playheadSec, seekVideo]);
-
-  const timeFromClientX = useCallback((clientX: number): number => {
-    const el = trackRef.current;
-    if (!el || durationSec <= 0) return 0;
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0) return 0;
-    const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    return ratio * durationSec;
-  }, [durationSec]);
-
-  const updateDragAt = useCallback((target: DragTarget, clientX: number) => {
-    const time = timeFromClientX(clientX);
-    if (target === "playhead") {
-      const current = liveRangeRef.current ?? rangeRef.current;
-      const clamped = Math.max(current.startSec, Math.min(current.endSec, time));
-      seekVideo(clamped);
-      return;
+    if (next.selected.track === "audio") {
+      items.push({ label: muteLabel, icon: <SpeakerIcon muted={!plan.muted} />, action: () => mute(next) });
     }
-    const base = liveRangeRef.current ?? rangeRef.current;
-    const next = target === "start"
-      ? clampTrimRange({ ...base, startSec: time }, "start")
-      : clampTrimRange({ ...base, endSec: time }, "end");
-    liveRangeRef.current = next;
-    setLiveRange(next);
-    seekVideo(target === "start" ? next.startSec : next.endSec);
-  }, [seekVideo, timeFromClientX]);
+    items.push({
+      label: deleteLabel, icon: <Trash2 size={16} />, disabled: removeClip(next) === next,
+      divider: true, danger: true, action: () => remove(next),
+    });
+    return items;
+  }
 
-  const finishDrag = useCallback(() => {
-    const drag = dragRef.current;
-    dragRef.current = null;
-    if (!drag) return;
-    if (drag.target !== "playhead" && liveRangeRef.current) {
-      const finalRange = liveRangeRef.current;
-      liveRangeRef.current = null;
-      setLiveRange(null);
-      setHistory(prev => commitTrimHistory(prev, finalRange));
-    }
-  }, []);
+  function changeZoom(direction: -1 | 1) {
+    const next = Math.max(1, Math.min(maxZoom, zoom * (direction > 0 ? 2 : .5)));
+    if (next === zoom) return false;
+    setZoom(next);
+    return true;
+  }
 
-  const handleTrackPointerDown = (event: PointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0 || durationSec <= 0) return;
-    const targetEl = event.target instanceof Element
-      ? event.target.closest<HTMLElement>("[data-trim-handle]")
-      : null;
-    const handle = targetEl?.dataset.trimHandle as DragTarget | undefined;
-    const dragTarget: DragTarget = handle ?? "playhead";
+  function step(dir: -1 | 1) {
+    seek(stepFrame(position, fps, dir, 0, duration));
+  }
 
-    videoRef.current?.pause();
-    event.currentTarget.setPointerCapture(event.pointerId);
-    dragRef.current = { pointerId: event.pointerId, target: dragTarget };
-    updateDragAt(dragTarget, event.clientX);
-  };
-
-  const handleTrackPointerMove = (event: PointerEvent<HTMLDivElement>) => {
-    const drag = dragRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) return;
-    updateDragAt(drag.target, event.clientX);
-  };
-
-  const handleHandleKeyDown = (side: "start" | "end", event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
+  const shortcut = useEffectEvent((event: KeyboardEvent) => {
+    const el = event.target;
+    if (event.defaultPrevented || event.isComposing || event.altKey || !(el instanceof Element)
+      || !el.closest(".video-trimmer, .video-stage") || el.closest("input, dialog, .media-split-options") || live) return;
+    const key = event.key.toLowerCase();
+    if (el.closest("[data-fade-handle]") && !event.ctrlKey && !event.metaKey &&
+        (key.startsWith("arrow") || ["home", "end", "backspace", "delete", "enter"].includes(key))) return;
+    const dir = key === "arrowright" || key === "arrowup" ? 1 : -1;
+    const edge = el.closest<HTMLElement>("[data-trim-handle]")?.dataset.trimHandle;
+    if (event.ctrlKey || event.metaKey) {
+      if (key === "z" || key === "y") changeHistory(key === "y" || event.shiftKey);
+      else if (key === "k") split();
+      else if (key === "l" && hasAudio) link();
+      else return;
+    } else if (key === " " && !el.closest("button:not([data-trim-clip])")) {
+      if (!event.repeat) toggle();
+    } else if (key === "i" || key === "o") mark(key === "i" ? "start" : "end");
+    else if (key === "s") split();
+    else if (key === "m" && hasSound) mute();
+    else if (key === "delete" || key === "backspace") remove();
+    else if (key === "-" || key === "_") changeZoom(-1);
+    else if (key === "+" || key === "=") changeZoom(1);
+    else if (key === "0") setZoom(1);
+    else if (["arrowright", "arrowleft", "arrowup", "arrowdown", "home", "end"].includes(key)) {
+      if (el.closest(".media-split-button")) return;
+      const endpoint = key === "home" || key === "end";
+      const next = (value: number, low: number, high: number) => {
+        if (endpoint) return key === "home" ? low : high;
+        const rate = edge ? cutRate(state, fps) : fps;
+        for (let i = 0; i < (event.shiftKey ? 10 : 1); i++) value = stepFrame(value, rate, dir, low, high);
+        return value;
+      };
+      if (edge === "start" || edge === "end") {
+        const { low, high } = clipLimits(state, edge, duration, fps);
+        trim(edge, next(edge === "start" ? active.source : sourceEnd(active), low, high));
+      } else if (event.shiftKey && el.closest("[data-trim-clip]")) {
+        move(next(active.at, 0, duration) - active.at);
+      } else seek(next(position, 0, duration));
+    } else return;
     event.preventDefault();
     event.stopPropagation();
-    videoRef.current?.pause();
-    const dir: -1 | 1 = event.key === "ArrowRight" ? 1 : -1;
-    const stepCount = event.shiftKey ? 10 : 1;
-    let nextSec = side === "start" ? range.startSec : range.endSec;
-    for (let i = 0; i < stepCount; i++) {
-      nextSec = stepFrame(nextSec, probe.fps, dir, 0, durationSec);
-    }
-    const nextRange = side === "start"
-      ? clampTrimRange({ ...range, startSec: nextSec }, "start")
-      : clampTrimRange({ ...range, endSec: nextSec }, "end");
-    setHistory(prev => commitTrimHistory(prev, nextRange));
-    seekVideo(side === "start" ? nextRange.startSec : nextRange.endSec);
-  };
+  });
 
-  const handleTrimmerKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      onRequestCancel(dirty);
-      return;
-    }
-    const mod = event.ctrlKey || event.metaKey;
-    if (mod && event.key.toLowerCase() === "z") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.shiftKey) {
-        applyRedo();
-      } else {
-        applyUndo();
-      }
-      return;
-    }
-    if (mod && event.key.toLowerCase() === "y") {
-      event.preventDefault();
-      event.stopPropagation();
-      applyRedo();
-      return;
-    }
-    if (event.key === " " && !(event.target instanceof HTMLButtonElement)) {
-      event.preventDefault();
-      event.stopPropagation();
-      togglePlayback();
-    }
-  };
+  useEffect(() => {
+    const root = videoRef.current?.closest<HTMLElement>(".video-layout");
+    const handle = (event: KeyboardEvent) => shortcut(event);
+    root?.addEventListener("keydown", handle);
+    return () => root?.removeEventListener("keydown", handle);
+  }, [videoRef]);
 
-  const startPct = durationSec > 0 ? (range.startSec / durationSec) * 100 : 0;
-  const endPct = durationSec > 0 ? (range.endSec / durationSec) * 100 : 100;
-  const playheadPct = durationSec > 0
-    ? Math.max(startPct, Math.min(endPct, (playheadSec / durationSec) * 100))
-    : 0;
-  const selectedDuration = Math.max(0, range.endSec - range.startSec);
-
-  return (
-    <section
-      className="video-trimmer"
-      aria-label={t("Video trimmer", "视频剪辑")}
-      onKeyDown={handleTrimmerKeyDown}
-    >
-      <div className="video-trimmer-top">
-        <div className="video-trimmer-controls">
-          <button
-            type="button"
-            className="icon-button video-trimmer-icon-btn"
-            aria-label={playing ? t("Pause", "暂停") : t("Play", "播放")}
-            title={playing ? t("Pause", "暂停") : t("Play", "播放")}
-            onClick={togglePlayback}
-          >
-            {playing ? <Pause size={16} /> : <Play size={16} />}
-          </button>
-          <button
-            type="button"
-            className="icon-button video-trimmer-icon-btn"
-            aria-label={t("Undo", "撤销")}
-            title={t("Undo (Ctrl+Z)", "撤销 (Ctrl+Z)")}
-            disabled={!canUndoTrim(history)}
-            onClick={applyUndo}
-          >
-            <Undo2 size={16} />
-          </button>
-          <button
-            type="button"
-            className="icon-button video-trimmer-icon-btn"
-            aria-label={t("Redo", "重做")}
-            title={t("Redo (Ctrl+Y)", "重做 (Ctrl+Y)")}
-            disabled={!canRedoTrim(history)}
-            onClick={applyRedo}
-          >
-            <Redo2 size={16} />
-          </button>
-        </div>
-
-        <div className="video-trimmer-times" aria-label={t("Trim timestamps", "裁剪时间")}>
-          <span className="video-trimmer-time-item">
-            <span className="video-trimmer-time-label">{t("Start", "开始")}</span>
-            <output className="video-trimmer-time-value">{formatTrimTime(range.startSec)}</output>
-          </span>
-          <span className="video-trimmer-time-item">
-            <span className="video-trimmer-time-label">{t("End", "结束")}</span>
-            <output className="video-trimmer-time-value">{formatTrimTime(range.endSec)}</output>
-          </span>
-          <span className="video-trimmer-time-item video-trimmer-time-duration">
-            <span className="video-trimmer-time-label">{t("Selected", "时长")}</span>
-            <output className="video-trimmer-time-value">{formatTrimTime(selectedDuration)}</output>
-          </span>
-        </div>
-
-        <div className="video-trimmer-actions">
-          <button
-            type="button"
-            className="button small video-trimmer-cancel-btn"
-            onClick={() => onRequestCancel(dirty)}
-          >
-            {t("Cancel", "取消")}
-          </button>
-          <button
-            type="button"
-            className="button primary small"
-            onClick={() => onComplete(range)}
-          >
-            {t("Done", "完成")}
-          </button>
-        </div>
+  return <section ref={panel} onFocusCapture={event => { lastFocus.current = event.target; }}
+    onPointerDownCapture={event => {
+      // Commit any pending timecode before a drag snapshots the current plan.
+      // Otherwise even a click on a different clip could restore the old edit.
+      const input = document.activeElement;
+      if (!(input instanceof HTMLInputElement) || !event.currentTarget.contains(input) || input === event.target) return;
+      if (input.closest(".trim-fade-panel")?.contains(event.target as Node)) return;
+      flushSync(() => input.blur());
+    }}
+    className="video-trimmer" aria-label={t("Video editor", "视频剪辑")}
+    data-long={duration >= 3600 || undefined} data-audio={hasAudio || undefined}>
+    {originalMute && hasSound && !plan.muted && <Tool className="trim-monitor-volume"
+      label={quiet ? t("Unmute preview", "取消预览静音") : t("Mute preview", "预览静音")}
+      pressed={quiet} onClick={toggleQuiet}><SpeakerIcon muted={quiet} /></Tool>}
+    <div className="trim-transport">
+      <div className="trim-readout">
+        <TimeField edge="playhead" state={state} duration={duration} fps={fps} position={position}
+          onPause={pause} onCommit={time => seek(snapTime(time, cutRate(state, fps), duration))} />
+        <span>{probe.width} × {probe.height} · {Number(fps.toFixed(2))} fps</span>
       </div>
-
-      <div
-        className="video-trimmer-track-shell"
-        onPointerDown={handleTrackPointerDown}
-        onPointerMove={handleTrackPointerMove}
-        onPointerUp={finishDrag}
-        onPointerCancel={finishDrag}
-        onLostPointerCapture={finishDrag}
-      >
-        <div ref={trackRef} className="video-trimmer-track">
-          <div className="video-trimmer-thumbs" aria-hidden="true">
-            {thumbnails.length > 0 ? (
-              thumbnails.map((src, index) => (
-                <img key={index} src={src} alt="" draggable={false} />
-              ))
-            ) : (
-              <div className="video-trimmer-track-empty" />
-            )}
-          </div>
-
-          <div
-            className="video-trimmer-mask video-trimmer-mask-left"
-            style={{ width: `${startPct}%` }}
-          />
-          <div
-            className="video-trimmer-mask video-trimmer-mask-right"
-            style={{ width: `${Math.max(0, 100 - endPct)}%` }}
-          />
-
-          <div
-            className="video-trimmer-selection"
-            style={{ left: `${startPct}%`, width: `${Math.max(0, endPct - startPct)}%` }}
-          >
-            <div
-              role="slider"
-              tabIndex={0}
-              data-trim-handle="start"
-              className="video-trimmer-handle video-trimmer-handle-start"
-              aria-label={t("Trim start", "裁剪起点")}
-              aria-valuemin={0}
-              aria-valuemax={Number(range.endSec.toFixed(2))}
-              aria-valuenow={Number(range.startSec.toFixed(2))}
-              aria-valuetext={formatTrimTime(range.startSec)}
-              onKeyDown={event => handleHandleKeyDown("start", event)}
-            >
-              <span className="video-trimmer-handle-grip" aria-hidden="true" />
-            </div>
-
-            <div
-              role="slider"
-              tabIndex={0}
-              data-trim-handle="end"
-              className="video-trimmer-handle video-trimmer-handle-end"
-              aria-label={t("Trim end", "裁剪终点")}
-              aria-valuemin={Number(range.startSec.toFixed(2))}
-              aria-valuemax={Number(durationSec.toFixed(2))}
-              aria-valuenow={Number(range.endSec.toFixed(2))}
-              aria-valuetext={formatTrimTime(range.endSec)}
-              onKeyDown={event => handleHandleKeyDown("end", event)}
-            >
-              <span className="video-trimmer-handle-grip" aria-hidden="true" />
-            </div>
-          </div>
-
-          <div
-            data-trim-handle="playhead"
-            className="video-trimmer-playhead"
-            style={{ left: `${playheadPct}%` }}
-            aria-hidden="true"
-          >
-            <span className="video-trimmer-playhead-head" />
-          </div>
-        </div>
+      <div className="trim-tools trim-playback">
+        <Tool label={t("Mark in", "标记入点")} shortcut="I" onClick={() => mark("start")}><TransportIcon kind="mark" /></Tool>
+        <Tool label={t("Previous frame", "上一帧")} shortcut="ArrowLeft" onClick={() => step(-1)}><TransportIcon kind="step" /></Tool>
+        <Tool label={playbackLabel} shortcut="Space" onClick={toggle} className="video-trimmer-play">
+          {playing ? <Pause size={18} /> : <Play size={18} />}
+        </Tool>
+        <Tool label={t("Next frame", "下一帧")} shortcut="ArrowRight" onClick={() => step(1)}><TransportIcon kind="step" right /></Tool>
+        <Tool label={t("Mark out", "标记出点")} shortcut="O" onClick={() => mark("end")}><TransportIcon kind="mark" right /></Tool>
       </div>
-    </section>
-  );
+      <div className="trim-tools video-trimmer-actions">
+        <div className="trim-tools trim-history">
+          <Tool label={t("Undo", "撤销")} shortcut="Control+Z" disabled={!history.past.length}
+            onClick={() => changeHistory(false)}><Undo2 size={16} /></Tool>
+          <Tool label={t("Redo", "重做")} shortcut="Control+Y" disabled={!history.future.length}
+            onClick={() => changeHistory(true)}><Redo2 size={16} /></Tool>
+        </div>
+        <Tool label={t("Cancel", "取消")} onClick={() => { pause(); onRequestCancel(dirty); }}><X size={17} /></Tool>
+        <Tool label={t("Done", "完成")} className="primary" onClick={() => {
+          pause();
+          onComplete(samePlan(source, plan) ? null : plan);
+        }}><Check size={17} /></Tool>
+      </div>
+    </div>
+
+    <div className="trim-editbar">
+      <div className="trim-tools trim-commands">
+        {hasAudio && <Tool label={linkLabel} shortcut="Control+L" pressed={plan.linked} onClick={() => link()}>
+          <CutIcon name={plan.linked ? "link" : "unlink"} />
+        </Tool>}
+        <Tool label={splitLabel} shortcut="Control+K" disabled={splitAt(state, splitTime, fps) === state}
+          onClick={() => split()}><Scissors size={17} /></Tool>
+        <Tool label={deleteLabel} shortcut="Delete" disabled={removeClip(state) === state}
+          onClick={() => remove()}><Trash2 size={16} /></Tool>
+        {hasAudio && <MediaSplitButton className="trim-audio-export"
+          label={audioLabel + " · M4A"} menuLabel={t("Audio format", "音频格式")}
+          disabled={exporting || !hasSound} run={() => void exportAudio("m4a")}
+          choices={["m4a", "mp3", "wav"].map(format => ({
+            label: format.toUpperCase(), run: () => void exportAudio(format as AudioExportFormat),
+          }))}><CutIcon name="export" /><span>{audioLabel}</span></MediaSplitButton>}
+      </div>
+      <div className="trim-time-fields">
+        {(["start", "end"] as const).map(edge => <TimeField key={edge} edge={edge} state={state}
+          duration={duration} fps={fps} onPause={pause} onCommit={value => trim(edge, value)} />)}
+        <time className="trim-length" title={t("Sequence duration", "成片时长")}>
+          <CutIcon name="duration" />{formatTrimTime(end - start)}
+        </time>
+      </div>
+      <div className="trim-tools trim-zoom">
+        <Tool label={t("Zoom out", "缩小时间线")} shortcut="-" disabled={zoom <= 1}
+          onClick={() => changeZoom(-1)}><Minus size={15} /></Tool>
+        <Tool label={t("Fit timeline", "适合窗口")} shortcut="0" disabled={zoom <= 1}
+          onClick={() => setZoom(1)}><CutIcon name="fit" /></Tool>
+        <Tool label={t("Zoom in", "放大时间线")} shortcut="+" disabled={zoom >= maxZoom}
+          onClick={() => changeZoom(1)}><Plus size={15} /></Tool>
+      </div>
+    </div>
+
+    <div className="trim-sequence">
+      <div className="trim-track-headers">
+        <div className="trim-v1" title={t("Video", "视频")}>V1</div>
+        {hasAudio && <div className="trim-a1">
+          <span title={t("Audio", "音频")}>A1</span>
+          <Tool label={muteLabel} pressed={plan.muted} shortcut="M" disabled={!hasSound}
+            onClick={() => mute()}><SpeakerIcon muted={plan.muted} /></Tool>
+        </div>}
+      </div>
+      <DesktopMenus>
+        <TrimTimeline state={state} duration={duration} position={position} fps={fps} zoom={zoom} onZoom={changeZoom}
+          frames={thumbnails} peaks={peaks} hasAudio={hasAudio} onFinish={commit} onMenu={menu}
+          onPreview={(next, sec) => { setLive(next); seek(sec); }} />
+      </DesktopMenus>
+    </div>
+    {failed && <div className="trim-failure" role="alert">{t("Couldn’t play preview", "无法播放预览")}</div>}
+    {relink && <Dialog title={t("Link audio to video?", "将音轨与画面重新链接？")} close={() => setRelink(false)}>
+      <p className="viewer-dialog-copy">{t("This replaces your audio edits with sound from the video clips.",
+        "音轨将改用各视频片段的原声，替换当前音轨剪辑。")}</p>
+      <div className="viewer-dialog-actions">
+        <button type="button" className="button subtle" onClick={() => setRelink(false)}>{t("Cancel", "取消")}</button>
+        <button type="button" className="button primary" onClick={() => {
+          setRelink(false);
+          commit({ ...state, plan: { ...plan, audio: plan.video, linked: true }, selected: { track: "video", index: 0 } });
+        }}>{t("Link", "链接")}</button>
+      </div>
+    </Dialog>}
+  </section>;
 }
 
 export function VideoExportBar({
   progress,
+  format,
   confirmingCancel,
   onRequestCancel,
   onConfirmCancel,
@@ -481,7 +444,8 @@ export function VideoExportBar({
   const isComplete = progress.status === "complete";
   const isCancelled = progress.status === "cancelled";
 
-  let statusText = t("Exporting trimmed video…", "正在导出剪辑视频…");
+  const audio = format && format !== "mp4" ? format.toUpperCase() : "";
+  let statusText = audio ? t("Exporting audio", "正在导出音频") + " · " + audio : t("Exporting video", "正在导出视频");
   if (isComplete) {
     statusText = progress.output_size != null
       ? `${t("Export complete", "导出完成")} · ${decimalSize(progress.output_size)}`
@@ -515,7 +479,7 @@ export function VideoExportBar({
         <div
           className="video-export-track"
           role="progressbar"
-          aria-label={t("Video export progress", "视频导出进度")}
+          aria-label={audio ? t("Audio export progress", "音频导出进度") + " · " + audio : t("Video export progress", "视频导出进度")}
           aria-valuemin={0}
           aria-valuemax={100}
           aria-valuenow={pct}
@@ -530,7 +494,7 @@ export function VideoExportBar({
             <>
               <button
                 type="button"
-                className="button small video-export-confirm-cancel"
+                className="button danger small video-export-confirm-cancel"
                 onClick={onConfirmCancel}
               >
                 {t("Confirm cancel", "确认取消导出")}

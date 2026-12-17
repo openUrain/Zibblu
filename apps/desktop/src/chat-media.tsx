@@ -1,11 +1,12 @@
+import { PreviewWait } from "./preview-wait";
 import { desktop } from "./platform";
-import { ChevronLeft, ChevronRight, Image, LoaderCircle, Play, RotateCcw, Video } from "lucide-react";
+import { ChevronLeft, ChevronRight, Image, Play, RotateCcw, Video } from "./icons";
 import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { api, errorMessage, fileExpired } from "./api";
 import type { Attachment, ImageSize, Message, Transfer } from "./api";
 import { canPreview, mediaKind, readAttachmentPage } from "./attachment-media";
-import { Blank, Dialog, usePage } from "./common";
-import { AttachmentDownload, SharedFile, TransferList, UploadOverlay } from "./files";
+import { Blank, Dialog, ServerClockOffset, usePage } from "./common";
+import { AttachmentDownload, SharedFile, TransferList } from "./files";
 import { t } from "./locale";
 import { thumbnailKey, useWorkspaceImage, videoCoverKey, WorkspaceImages } from "./workspace-image";
 
@@ -31,7 +32,7 @@ function MediaTile({ message, open, fitImage, size: hint }: {
   const [attempt, setAttempt] = useState(0);
   const [onlineSize, setOnlineSize] = useState<ImageSize>();
   const [cachedLocally, setCachedLocally] = useState(Boolean(message.local_file));
-  const [initialClockOffset] = useState(() => resources?.clockOffset ?? 0);
+  const clockOffset = useContext(ServerClockOffset);
   const access = resources?.previewAccess(message.conversation_id, message.seq);
   const allowed = !resources || !!access;
   const cachedMedia = (kind === "image" || kind === "video") && access === "cached" && canPreview(file);
@@ -39,7 +40,7 @@ function MediaTile({ message, open, fitImage, size: hint }: {
     ? (kind === "video" ? videoCoverKey(message, file) : thumbnailKey(message, file))
     : undefined;
   const expires = !message.local_file && !cachedLocally && message.expires_at != null
-    ? message.expires_at - initialClockOffset : Infinity;
+    ? message.expires_at - clockOffset : Infinity;
   const readCover = useCallback(() => api.previewVideoCoverBytes(file.id), [file.id]);
   const { url, size, failed } = useWorkspaceImage(
     key,
@@ -97,10 +98,10 @@ function MediaTile({ message, open, fitImage, size: hint }: {
         + (attempt ? "&retry=" + attempt : "")} alt="" onLoad={() => setState("ready")} onError={() => setState("failed")} />)}
     {status === "failed" ? <span className="media-tile-fallback">
       {kind === "video" ? <Video size={22} /> : <Image size={22} />}
-      <span>{file.name}</span><small>{canPreview(file) ? (kind === "video"
-        ? t("Play video", "播放视频") : t("Preview unavailable", "无法预览")) : t("Download to open", "下载后打开")}</small>
+      <span>{file.name}</span><small>{kind === "video" && canPreview(file)
+        ? t("Play video", "播放视频") : t("Preview unavailable", "无法预览")}</small>
     </span> : <>
-      {status === "loading" && <span className="media-tile-status" role="status" aria-label={t("Loading preview", "正在加载预览")}><LoaderCircle className="preview-spinner" size={16} aria-hidden /></span>}
+      {visible && status === "loading" && <span className="media-tile-status"><PreviewWait label={t("Loading preview", "正在加载预览")} /></span>}
       {kind === "video" && status === "ready" && <span className="media-play" aria-hidden="true"><Play size={20} fill="currentColor" /></span>}
     </>}
   </button>;
@@ -138,8 +139,7 @@ export function ChatAttachment({ message, transfer, onChanged, open, expired, up
     return () => { current = false; if (url) URL.revokeObjectURL(url); };
   }, [stagingVideo, !!workspace, file.id]);
   if (expired || !mediaKind(file) || !canPreview(file)) {
-    const previewStatus = mediaKind(file) ? t("Download to open", "下载后打开") : undefined;
-    return <SharedFile {...{ message, transfer, onChanged, previewStatus, expired, upload }} />;
+    return <SharedFile {...{ message, transfer, onChanged, expired, upload }} />;
   }
   const size = uploadSize ?? message.preview_size;
   const cover = cachedUploadCover ?? (uploadCover?.id === file.id ? uploadCover.url : undefined);
@@ -147,7 +147,7 @@ export function ChatAttachment({ message, transfer, onChanged, open, expired, up
     {upload ? <div className="media-tile" data-ready={cover ? "" : undefined} data-fit-image={fitImage ? "" : undefined}
       style={fitImage ? thumbnailStyle(size) : undefined}>{cover ? <img src={cover} alt="" /> : <span className="media-tile-fallback">
       {mediaKind(file) === "video" ? <Video size={22} /> : <Image size={22} />}
-      <span>{file.name}</span></span>}<UploadOverlay upload={upload} /></div>
+      <span>{file.name}</span></span>}</div>
       : <MediaTile key={file.id} message={message} open={open} fitImage={fitImage} size={size} />}
     {transfer && <AttachmentDownload file={file} transfer={transfer} onChanged={onChanged} hideSave />}
   </div>;
@@ -160,30 +160,39 @@ export function MediaHistory({ conversation, revision, recalled, hidden, open, t
     && job.status !== "complete" && mediaKind(job.attachment));
   return <>
     {downloads.length > 0 && <details className="media-transfers">
-      <summary>{t("Transfers", "传输任务")} ({downloads.length})</summary>
+      <summary>{t("Transfers", "文件传输")} ({downloads.length})</summary>
       <TransferList transfers={downloads} onChanged={onChanged} inChat />
     </details>}
-    <MediaResults {...{ conversation, revision, recalled, hidden, open }} />
+    <MediaResults key={conversation} {...{ conversation, revision, recalled, hidden, open }} />
   </>;
 }
 
 function MediaResults({ conversation, revision, recalled, hidden, open }: ChatMediaScope & {
   open: (message: Message) => void;
 }) {
+  const [attempt, setAttempt] = useState(0);
   const read = useCallback((before?: number) => readAttachmentPage(
     cursor => api.files({ conversation_id: conversation, oldest_first: false }, cursor),
     true, recalled, hidden, before), [conversation, recalled, hidden]);
-  const { page, failure, loading, older } = usePage(read, revision, recalled, false, undefined, hidden);
+  const { page, failure, loading, older, loadedRevision } = usePage(read, revision + attempt, recalled, false, undefined, hidden);
+  const retryOlder = page?.has_more && loadedRevision === revision + attempt;
+  const now = Date.now() + useContext(ServerClockOffset);
   return <div className="chat-search-results">
-    {failure && <p className="inline-error" role="alert">{failure}</p>}
     {!page && !failure && <p className="muted" role="status">{t("Loading photos and videos…", "正在加载图片和视频…")}</p>}
-    {page?.items.length === 0 && <Blank icon={<Image size={25} />} title={t("No photos or videos", "暂无图片或视频")} />}
+    {!failure && page?.items.length === 0 && <Blank icon={<Image size={25} />} title={t("No photos or videos", "暂无图片或视频")} />}
     {page && page.items.length > 0 && <div className="media-grid">{page.items.map(message =>
-      fileExpired(message)
+      fileExpired(message, now)
         ? <span className="media-tile-fallback" key={message.seq}>{message.attachment!.name}<small>{t("File expired", "文件已过期")}</small></span>
         : <MediaTile key={message.seq} message={message} open={() => open(message)} />)}</div>}
-    {page?.has_more && <button className="button subtle more" disabled={loading} onClick={() => void older()}>
-      {loading ? t("Loading…", "正在加载…") : t("Load older media", "加载更早的图片和视频")}
+    {failure && <div className="settings-feedback">
+      <p className="inline-error" role="alert">{failure}</p>
+      <button className="button subtle small" type="button" disabled={loading}
+        onClick={() => retryOlder ? void older() : setAttempt(value => value + 1)}>
+        <RotateCcw size={15} aria-hidden />{t("Retry", "重试")}
+      </button>
+    </div>}
+    {!failure && page?.has_more && <button className="button subtle more" disabled={loading} onClick={() => void older()}>
+      {loading ? t("Loading…", "正在加载…") : t("Older photos and videos", "更早的图片和视频")}
     </button>}
   </div>;
 }
@@ -219,15 +228,17 @@ export function MediaViewer({ message, conversation, revision, recalled, hidden,
   const previous = stillVisible(current?.previous);
   const next = stillVisible(current?.next);
   const transfer = transfers.find(job => job.direction === "download" && job.attachment.id === file.id);
-  const expired = transfer?.status === "expired" || (transfer?.status !== "complete" && fileExpired(message));
+  const now = Date.now() + useContext(ServerClockOffset);
+  const expired = !message.local_file && (transfer?.status === "expired"
+    || (transfer?.status !== "complete" && fileExpired(message, now)));
 
-  return <Dialog title={t("Media viewer", "媒体查看器")} className="media-viewer" close={close} onKeyDown={event => {
+  return <Dialog title={t("Photo and video preview", "图片和视频预览")} className="media-viewer" close={close} onKeyDown={event => {
     if (event.defaultPrevented || (event.target instanceof Element && event.target.closest("video, input, .media-viewer-stage"))) return;
     const item = event.key === "ArrowLeft" ? previous : event.key === "ArrowRight" ? next : undefined;
     if (item && !unavailable) { event.preventDefault(); open(item); }
   }}>
-    {unavailable ? <p className="inline-error" role="alert">{t("This attachment is no longer available.", "此附件已不可用。")}</p> :
-      expired ? <p className="inline-error" role="alert">{t("This file expired. Ask the sender to share it again.", "此文件已过期，请联系发送者重新分享。")}</p> : <>
+    {unavailable ? <p className="inline-error" role="alert">{t("Attachment unavailable.", "附件已不可用。")}</p> :
+      expired ? <p className="inline-error" role="alert">{t("File expired. Ask the sender to resend it.", "文件已过期，请联系发送者重发。")}</p> : <>
       <ViewerMedia key={"preview:" + file.id} file={file} />
       <div className="media-viewer-footer">
         <strong title={file.name}>{file.name}</strong>
@@ -240,9 +251,9 @@ export function MediaViewer({ message, conversation, revision, recalled, hidden,
       </div>
       {current?.error && <div className="media-viewer-error"><p className="inline-error" role="alert">{errorMessage(current.error)}</p>
         <button className="button subtle small" type="button" onClick={() => { setNeighbors(undefined); setRetry(value => value + 1); }}>
-          <RotateCcw size={15} />{t("Retry media history", "重试加载图片和视频")}{" "}</button>
+          <RotateCcw size={15} />{t("Reload photos and videos", "重新加载图片和视频")}{" "}</button>
       </div>}
-      <AttachmentDownload key={"download:" + file.id} {...{ file, transfer, onChanged }} />
+      <AttachmentDownload key={"download:" + file.id} {...{ file, transfer, onChanged }} ready={message.local_file} />
     </>}
   </Dialog>;
 }
@@ -253,26 +264,25 @@ function ViewerMedia({ file }: { file: Attachment }) {
   const [state, setState] = useState<PreviewState>(supported ? "loading" : "failed");
   const [attempt, setAttempt] = useState(0);
   const [zoom, setZoom] = useState(100);
-  const [thumbnailReady, setThumbnailReady] = useState(false);
 
   return <>
     <div className="media-viewer-stage" data-ready={state === "ready" ? "" : undefined}
       tabIndex={zoom > 100 ? 0 : undefined} aria-label={zoom > 100 ? t("Pan zoomed image", "拖动放大的图片") : undefined}>
       {!video && supported && state !== "failed" && <img className="media-viewer-thumbnail" alt="" aria-hidden="true"
-        src={api.mediaUrl(file.id, "cached-thumbnail")} onLoad={() => setThumbnailReady(true)} />}
+        src={api.mediaUrl(file.id, "cached-thumbnail")} />}
       {state !== "failed" && (video
-        ? <video key={attempt} src={api.mediaUrl(file.id)} controls controlsList="nodownload noremoteplayback"
+        ? <video key={attempt} src={api.mediaUrl(file.id)} controls={state === "ready" || !desktop} controlsList="nodownload noremoteplayback"
           playsInline preload="auto" disablePictureInPicture aria-label={file.name}
           onLoadedData={() => setState("ready")} onError={() => setState("failed")} />
         : <div className="media-viewer-image" style={{ width: zoom + "%", height: zoom + "%" }}>
           <img key={attempt} src={api.mediaUrl(file.id)} alt={file.name}
             onLoad={() => setState("ready")} onError={() => { setZoom(100); setState("failed"); }} />
         </div>)}
-      {state === "loading" && !thumbnailReady && <p className="media-viewer-placeholder" role="status" aria-label={t("Loading preview", "正在加载预览")}><LoaderCircle className="preview-spinner" size={16} aria-hidden /></p>}
+      {state === "loading" && (!video || desktop) && <span className="media-tile-status"><PreviewWait overlay label={t("Loading preview", "正在加载预览")} /></span>}
       {state === "failed" && <div className="media-viewer-placeholder">
-        <p role="status">{supported ? t("Preview unavailable. You can try again or save the attachment.", "无法预览。你可以重试或保存附件。") : t("Download this attachment to open it.", "下载此附件后即可打开。")}</p>
+        <p role="status">{t("Preview unavailable", "无法预览")}</p>
         {supported && <button className="button subtle small" type="button" onClick={() => {
-          setThumbnailReady(false); setState("loading"); setAttempt(value => value + 1);
+          setState("loading"); setAttempt(value => value + 1);
         }}><RotateCcw size={15} />{t("Retry preview", "重试预览")}</button>}
       </div>}
     </div>

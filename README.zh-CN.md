@@ -11,7 +11,7 @@
 <p><strong>让日常聊天、断点续传文件与局域网私密交流，都回归从容与清晰。</strong></p>
 
 <p>
-  <a href="https://github.com/openUrain/Zibblu/releases/tag/v0.1.15"><img src="https://img.shields.io/badge/Release-v0.1.15-6744b4?style=flat-square" alt="版本 v0.1.15"></a>
+  <a href="https://github.com/openUrain/Zibblu/releases/tag/v0.1.15"><img src="https://img.shields.io/badge/Release-v0.1.15-076ede?style=flat-square" alt="版本 v0.1.15"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20%C2%B7%20Linux%20%C2%B7%20Android%20%C2%B7%20iOS-241b3d?style=flat-square" alt="Windows、Linux、Android 与 iOS">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-4e4663?style=flat-square" alt="Apache-2.0 许可证"></a>
 </p>
@@ -33,11 +33,11 @@
 <br>
 
 <p align="center">
-  <a href="assets/showcase/02-desktop-chat.png">
-    <img src="assets/showcase/02-desktop-chat.png" width="96%" alt="Zibblu Windows 三栏桌面聊天界面，展示会话列表、Markdown 富文本与浮起输入框">
+  <a href="assets/showcase/preview-chat.png">
+    <img src="assets/showcase/preview-chat.png" width="96%" alt="Zibblu 会话列表里的普通未读数和免打扰红点，聊天中显示 PDF 文件卡片">
   </a>
   <br>
-  <sub>Windows 桌面客户端 · 三栏日常会话界面 · 点击查看原图</sub>
+  <sub>Windows 界面预览 · 聊天和文件均为示例 · 已发布版本的界面可能不同</sub>
 </p>
 
 <br>
@@ -51,18 +51,18 @@
 <table>
   <tr>
     <td width="50%" align="center" valign="top">
-      <a href="assets/showcase/04-compact-chat.png">
-        <img src="assets/showcase/04-compact-chat.png" alt="Zibblu 窄窗口富文本聊天界面与 @assistant 按次授权 AI 输入框" width="88%">
+      <a href="assets/showcase/preview-compact.png">
+        <img src="assets/showcase/preview-compact.png" alt="窄窗口下包含 PDF 地图的聊天记录" width="88%">
       </a>
       <br>
-      <sub><strong>窄窗口与只读 AI 助手</strong> — 舒适的 Markdown 排版与明确的 <code>@名称</code> 逐次上下文选择入口。</sub>
+      <sub><strong>紧凑聊天</strong> · 点击文件卡片打开已下载的文档，通过「另存为」保留独立副本。</sub>
     </td>
     <td width="50%" align="center" valign="top">
-      <a href="assets/showcase/03-private-lan.png">
-        <img src="assets/showcase/03-private-lan.png" alt="Zibblu 深色局域网私密聊天设备发现界面" width="88%">
+      <a href="assets/showcase/preview-private.png">
+        <img src="assets/showcase/preview-private.png" alt="局域网私密聊天的深色会话界面预览" width="88%">
       </a>
       <br>
-      <sub><strong>局域网私密模式</strong> — 独立深色界面，在受允许的本地网络中进行双方同意的加密文字直连。</sub>
+      <sub><strong>局域网私密聊天</strong> · 双方同意并建立加密直连后，在独立的深色界面里发送文字。</sub>
     </td>
   </tr>
 </table>
@@ -72,7 +72,15 @@
 - **Local-First 本地历史**：接收过的普通消息保存在设备本机 SQLite 资料中，离线时依然可以翻阅已有记录。
 - **可靠文件分享**：支持文件与文件夹传输、中断恢复以及下载完成后的 SHA-256 完整性校验。
 - **局域网私密聊天**：在允许的局域网内，经双方明确同意并与已验证设备建立加密文字直连；不经公网服务器中转，也不做隐式互联网回退。
-- **按次授权的只读 AI 助手**：在普通聊天中通过 `@名称` 唤起已配置的助手，逐次勾选本次外发的消息与可选文本文件并确认目标提供商；AI 为严格只读，且绝不接触局域网私密会话内容。
+- **按次授权的只读 AI 助手**　在 Windows 普通聊天里输入 `@名称`，可以就当前聊天提问。读取其他聊天需要你单独同意。在 Zibblu 助手里，可以附上聊天，也可以在支持的模型上点亮地球，仅用本次问题搜索网页。服务商可能收费。云端 AI 无法读取局域网私密聊天。
+
+### Windows 预览版
+
+在文件中心点文件夹图标就能找到文件。要保留可编辑的副本，右键选择「另存为」。
+
+打开视频，点剪刀进入剪辑。右键素材选择「取消链接」，就能单独剪声音。选中音频片段，拖动两端圆点调整淡入淡出。按 **Ctrl+M** 导出 MP4，或通过「导出音轨」保存 M4A、MP3 或 WAV。
+
+[![视频剪辑器中的画面和声音轨道](assets/showcase/preview-editor-zh.png)](assets/showcase/preview-editor-zh.png)
 
 <br>
 
@@ -96,7 +104,7 @@
 | **Android** | arm64-v8a（测试签名 APK） | [Zibblu_0.1.15_android-arm64-v8a-debug.apk](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_android-arm64-v8a-debug.apk) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
 | **iOS** | iOS 16.4+ · arm64（未签名 IPA） | [Zibblu_0.1.15_ios-arm64-unsigned.ipa](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_ios-arm64-unsigned.ipa) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
 
-安装并打开 Zibblu 后，即可使用 **Zibblu Online** 登录或注册账号；如需连接团队自建的兼容服务器，请在登录页选择 **Advanced** 并输入对应的 HTTPS 地址。下载后请对照 [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) 校验文件完整性：
+可在 **Zibblu Online** 登录或注册。连接自建服务器时，v0.1.15 在登录页的 **Advanced** 中填写 HTTPS 地址，预览版从服务器图标右侧的 **＋** 添加。下载后请对照 [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) 校验文件完整性：
 
 - **Windows**：安装程序尚未代码签名；如设备缺少 Microsoft WebView2，安装程序会按需引导安装。
 - **Linux**：在 Debian / Ubuntu amd64 上执行 `sudo apt install ./Zibblu_0.1.15_linux-amd64.deb` 安装。
@@ -104,11 +112,22 @@
 - **iOS**：当前提供未签名 `.ipa`，需使用个人开发者证书或自签工具（如 AltStore / SideStore / Sideloadly）签名后安装。
 
 <p align="center">
-  <a href="assets/showcase/01-sign-in.png">
-    <img src="assets/showcase/01-sign-in.png" alt="Zibblu Windows 登录与账号选择界面" width="760">
+  <a href="assets/showcase/preview-signin-zh.png">
+    <img src="assets/showcase/preview-signin-zh.png" alt="选择服务、输入密码或切换扫码" width="316">
+  </a>
+  <a href="assets/showcase/preview-accounts-zh.png">
+    <img src="assets/showcase/preview-accounts-zh.png" alt="所选服务器的账号头像和添加账号入口" width="316">
   </a>
   <br>
-  <sub>Windows 登录入口 · 支持 Zibblu Online 或直接接入自建服务器</sub>
+  <sub>Windows 预览 · 选择服务器后输入密码、扫码或点击已保存的头像</sub>
+</p>
+
+<p align="center">
+  <a href="assets/showcase/preview-settings-zh.png">
+    <img src="assets/showcase/preview-settings-zh.png" alt="通用设置中的并排语言选项和两种关窗动作预览" width="640">
+  </a>
+  <br>
+  <sub>Windows 预览 · 设置可在独立窗口中打开，聊天仍可收发消息。</sub>
 </p>
 
 <br>

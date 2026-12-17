@@ -1,0 +1,7 @@
+[
+  "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods",
+  "odp", "txt", "rtf", "csv", "md", "epub", "zip", "7z", "rar",
+  "tar", "gz", "jpg", "jpeg", "png", "bmp", "gif", "webp", "avif",
+  "heic", "heif", "tif", "tiff", "mp4", "m4v", "mov", "webm", "avi",
+  "mkv", "mp3", "m4a", "ogg", "flac", "wav", "log"
+]
