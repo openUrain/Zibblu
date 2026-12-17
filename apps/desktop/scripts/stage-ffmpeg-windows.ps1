@@ -1,6 +1,7 @@
 param(
     [string]$SourceDir = "",
-    [switch]$Force
+    [switch]$Force,
+    [switch]$CiPinnedArchive
 )
 
 $ErrorActionPreference = "Stop"
@@ -20,7 +21,7 @@ function Test-MediaBin([string]$exePath) {
     return $LASTEXITCODE -eq 0
 }
 
-if (-not $Force -and (Test-MediaBin $targetFfmpeg) -and (Test-MediaBin $targetFfprobe)) {
+if (-not $CiPinnedArchive -and -not $Force -and (Test-MediaBin $targetFfmpeg) -and (Test-MediaBin $targetFfprobe)) {
     Write-Host "FFmpeg runtime already staged in $targetDir"
     exit 0
 }
@@ -48,24 +49,32 @@ function Copy-FromBinDir([string]$binDir) {
     }
 }
 
+if ($CiPinnedArchive -and $SourceDir) { throw "Do not override the pinned CI source." }
+
 if ($SourceDir) {
     Copy-FromBinDir $SourceDir
 } else {
     $cmdFfmpeg = Get-Command ffmpeg.exe -ErrorAction SilentlyContinue
     $cmdFfprobe = Get-Command ffprobe.exe -ErrorAction SilentlyContinue
-    if ($cmdFfmpeg -and $cmdFfprobe -and (Split-Path -Parent $cmdFfmpeg.Source) -eq (Split-Path -Parent $cmdFfprobe.Source)) {
+    if (-not $CiPinnedArchive -and $cmdFfmpeg -and $cmdFfprobe -and (Split-Path -Parent $cmdFfmpeg.Source) -eq (Split-Path -Parent $cmdFfprobe.Source)) {
         Copy-FromBinDir (Split-Path -Parent $cmdFfmpeg.Source)
     } else {
         $zipUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip"
         $shaUrl = "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256"
+        # Gyan's official mirror; SHA-256 is pinned from GitHub release asset 770807296.
+        $pinnedSha = ''
+        if ($CiPinnedArchive) {
+            $zipUrl = 'https://github.com/GyanD/codexffmpeg/releases/download/9.1/ffmpeg-9.1-essentials_build.zip'
+            $pinnedSha = 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd'
+        }
         $tempDir = Join-Path $env:TEMP ("zibblu-ffmpeg-" + [guid]::NewGuid().ToString("N"))
         New-Item -ItemType Directory -Path $tempDir -Force | Out-Null
         try {
             $zipPath = Join-Path $tempDir "ffmpeg.zip"
             $extractDir = Join-Path $tempDir "extract"
-            Write-Host "Downloading official Gyan.dev FFmpeg release essentials..."
+            Write-Host "Downloading official Gyan FFmpeg release essentials..."
             Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing
-            $expectedSha = (Invoke-WebRequest -Uri $shaUrl -UseBasicParsing).Content.Trim().Split()[0].ToLowerInvariant()
+            $expectedSha = if ($pinnedSha) { $pinnedSha } else { (Invoke-WebRequest -Uri $shaUrl -UseBasicParsing).Content.Trim().Split()[0].ToLowerInvariant() }
             $sha256 = [System.Security.Cryptography.SHA256]::Create()
             try {
                 $stream = [System.IO.File]::OpenRead($zipPath)
