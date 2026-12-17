@@ -25,6 +25,7 @@ const MAX_GRANTS: usize = 1024;
 #[derive(Clone)]
 pub(crate) struct AccountSignIn {
     desktop_client: Option<String>,
+    desktop_project: Option<String>,
     ios_client: Option<String>,
     android_client: Option<String>,
     allow_approved_registration: bool,
@@ -86,12 +87,12 @@ pub(crate) struct Finish {
 
 impl AccountSignIn {
     pub(crate) fn from_env() -> anyhow::Result<Option<Self>> {
-        fn client_env(name: &str) -> anyhow::Result<Option<String>> {
+        fn id_env(name: &str) -> anyhow::Result<Option<String>> {
             match env::var(name) {
                 Ok(value) => {
                     anyhow::ensure!(
                         protocol_value(&value, 1, 200),
-                        "Invalid dedicated Account client ID"
+                        "Invalid dedicated Account client or project ID"
                     );
                     Ok(Some(value))
                 }
@@ -99,13 +100,23 @@ impl AccountSignIn {
                 Err(error) => Err(error.into()),
             }
         }
-        let desktop_client = client_env("ZIBBLU_ACCOUNT_OIDC_CLIENT_ID")?;
-        let ios_client = client_env("ZIBBLU_ACCOUNT_OIDC_IOS_CLIENT_ID")?;
-        let android_client = client_env("ZIBBLU_ACCOUNT_OIDC_ANDROID_CLIENT_ID")?;
-        let configured: Vec<_> = [&desktop_client, &ios_client, &android_client]
-            .into_iter()
-            .flatten()
-            .collect();
+        let desktop_client = id_env("ZIBBLU_ACCOUNT_OIDC_CLIENT_ID")?;
+        let desktop_project = id_env("ZIBBLU_ACCOUNT_OIDC_DESKTOP_PROJECT_ID")?;
+        let ios_client = id_env("ZIBBLU_ACCOUNT_OIDC_IOS_CLIENT_ID")?;
+        let android_client = id_env("ZIBBLU_ACCOUNT_OIDC_ANDROID_CLIENT_ID")?;
+        anyhow::ensure!(
+            desktop_project.is_none() || desktop_client.is_some(),
+            "Desktop Account project requires a desktop client ID"
+        );
+        let configured: Vec<_> = [
+            &desktop_client,
+            &ios_client,
+            &android_client,
+            &desktop_project,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
         if configured.is_empty() {
             return Ok(None);
         }
@@ -114,7 +125,7 @@ impl AccountSignIn {
                 .iter()
                 .enumerate()
                 .all(|(index, id)| !configured[..index].contains(id)),
-            "Account clients must be distinct per platform group"
+            "Account client and project IDs must be distinct"
         );
         let http = reqwest::Client::builder()
             .https_only(true)
@@ -123,6 +134,7 @@ impl AccountSignIn {
             .build()?;
         Ok(Some(Self {
             desktop_client,
+            desktop_project,
             ios_client,
             android_client,
             allow_approved_registration: env::var("ZIBBLU_ACCOUNT_APPROVED_REGISTRATION")
@@ -143,6 +155,13 @@ impl AccountSignIn {
         }
         .as_deref()
         .ok_or_else(Error::missing)
+    }
+
+    fn project(&self, platform: ClientPlatform) -> Option<&str> {
+        match platform {
+            ClientPlatform::Windows | ClientPlatform::Linux => self.desktop_project.as_deref(),
+            ClientPlatform::Ios | ClientPlatform::Android => None,
+        }
     }
 }
 
@@ -256,7 +275,13 @@ struct Claims {
     email_verified: Option<bool>,
 }
 
-fn validate_identity(id_token: &str, set: KeySet, client: &str, nonce: &str) -> Result<Claims> {
+fn validate_identity(
+    id_token: &str,
+    set: KeySet,
+    client: &str,
+    project: Option<&str>,
+    nonce: &str,
+) -> Result<Claims> {
     let invalid = Error::unauthorized;
     let header = decode_header(id_token).map_err(|_| invalid())?;
     if header.alg != Algorithm::RS256 {
@@ -294,17 +319,26 @@ fn validate_identity(id_token: &str, set: KeySet, client: &str, nonce: &str) -> 
         .map_err(|_| invalid())?
         .claims;
     let audiences = match &claims.aud {
-        Aud::Single(one) => vec![one.as_str()],
-        Aud::Multiple(many) => many.iter().map(String::as_str).collect(),
+        Aud::Single(one) => std::slice::from_ref(one),
+        Aud::Multiple(many) => many.as_slice(),
+    };
+    // A dedicated ZITADEL project adds its own ID to the ID token audience.
+    // Never authorize other project clients or silently fall back to singleton mode.
+    let valid_audience = match (project, audiences, claims.azp.as_deref()) {
+        (Some(project), [a, b], Some(azp)) => {
+            project != client
+                && azp == client
+                && ((a == client && b == project) || (a == project && b == client))
+        }
+        (None, [aud], azp) => aud == client && azp.is_none_or(|azp| azp == client),
+        _ => false,
     };
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| Error::internal())?
         .as_secs();
     if claims.iss != ISSUER
-        || audiences.len() != 1
-        || !audiences.contains(&client)
-        || claims.azp.as_deref().is_some_and(|azp| azp != client)
+        || !valid_audience
         || claims.nonce != nonce
         || claims.iat > now + 30
         || claims.iat.saturating_add(330) < now
@@ -394,7 +428,13 @@ pub(crate) async fn finish(
             .map_err(|_| Error::unauthorized())?,
     )
     .await?;
-    let claims = validate_identity(&token.id_token, keys, client_id, &pending.nonce)?;
+    let claims = validate_identity(
+        &token.id_token,
+        keys,
+        client_id,
+        config.project(pending.platform),
+        &pending.nonce,
+    )?;
     let mut tx = app.db.begin().await?;
     lock_message_feed(&mut tx).await?;
     let id: Option<Uuid> = sqlx::query_scalar("SELECT link_openurain_legacy_account($1,$2,$3,$4)")
@@ -564,6 +604,7 @@ mod tests {
         sqlx::migrate!().run(&db).await?;
         let config = AccountSignIn {
             desktop_client: Some("retired-device-fixture".into()),
+            desktop_project: None,
             ios_client: None,
             android_client: None,
             allow_approved_registration: false,
@@ -660,10 +701,56 @@ mod tests {
             .as_secs();
         let good = json!({"iss":ISSUER,"sub":"test-user","aud":"zibblu-test","nonce":"expected","iat":now,"exp":now+90,
             "email":"owner@example.test","email_verified":true});
-        let accepted = validate_identity(&signed(&good), keys(), "zibblu-test", "expected")
+        let accepted = validate_identity(&signed(&good), keys(), "zibblu-test", None, "expected")
             .ok()
             .expect("valid signed fixture");
         assert_eq!(accepted.email_verified, Some(true));
+        let mut zitadel = good.clone();
+        zitadel["aud"] = json!(["zibblu-test", "dedicated-project"]);
+        zitadel["azp"] = json!("zibblu-test");
+        let verify_project = |claims: &Value| {
+            validate_identity(
+                &signed(claims),
+                keys(),
+                "zibblu-test",
+                Some("dedicated-project"),
+                "expected",
+            )
+        };
+        assert!(verify_project(&zitadel).is_ok());
+        zitadel["aud"] = json!(["dedicated-project", "zibblu-test"]);
+        assert!(verify_project(&zitadel).is_ok());
+        assert!(
+            validate_identity(&signed(&zitadel), keys(), "zibblu-test", None, "expected").is_err()
+        );
+        assert!(verify_project(&good).is_err());
+        for invalid_audience in [
+            json!(["dedicated-project"]),
+            json!(["zibblu-test"]),
+            json!(["zibblu-test", "wrong-project"]),
+            json!(["wrong-client", "dedicated-project"]),
+            json!(["zibblu-test", "zibblu-test"]),
+            json!(["dedicated-project", "dedicated-project"]),
+            json!(["zibblu-test", "dedicated-project", "other-app"]),
+        ] {
+            let mut invalid = zitadel.clone();
+            invalid["aud"] = invalid_audience;
+            assert!(verify_project(&invalid).is_err());
+        }
+        for (field, value) in [
+            ("azp", Value::Null),
+            ("azp", json!("dedicated-project")),
+            ("azp", json!("other-app")),
+            ("iss", json!("https://account.openurain.com")),
+            ("nonce", json!("another-nonce")),
+            ("email_verified", json!("true")),
+        ] {
+            let mut invalid = zitadel.clone();
+            invalid[field] = value;
+            assert!(verify_project(&invalid).is_err(), "{field}");
+        }
+        zitadel.as_object_mut().unwrap().remove("azp");
+        assert!(verify_project(&zitadel).is_err());
         for (field, value) in [
             ("iss", json!("https://account.openurain.com")),
             ("aud", json!("different-app")),
@@ -677,13 +764,16 @@ mod tests {
             let mut altered = good.clone();
             altered[field] = value;
             assert!(
-                validate_identity(&signed(&altered), keys(), "zibblu-test", "expected").is_err(),
+                validate_identity(&signed(&altered), keys(), "zibblu-test", None, "expected")
+                    .is_err(),
                 "{field}"
             );
         }
         let ambiguous =
             serde_json::from_value::<KeySet>(json!({"keys":[jwk.clone(),jwk.clone()]})).unwrap();
-        assert!(validate_identity(&signed(&good), ambiguous, "zibblu-test", "expected").is_err());
+        assert!(
+            validate_identity(&signed(&good), ambiguous, "zibblu-test", None, "expected").is_err()
+        );
         let mut altered = signed(&good).into_bytes();
         let signature = altered.iter().rposition(|byte| *byte == b'.').unwrap() + 1;
         altered[signature] = if altered[signature] == b'A' {
@@ -696,6 +786,7 @@ mod tests {
                 std::str::from_utf8(&altered).unwrap(),
                 keys(),
                 "zibblu-test",
+                None,
                 "expected"
             )
             .is_err()
