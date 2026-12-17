@@ -98,7 +98,7 @@ impl AccountBrowserSignIn {
         let auth: Authorized = api.json(api.request(Method::POST, "/v2/openurain/finish")
             .json(&serde_json::json!({"state": started.state, "code": code.as_str(), "verifier": verifier.as_str(), "device_key": key.as_str()}))).await?;
         let grant = Zeroizing::new(auth.grant);
-        Client::sign_in(data, api, &auth.user.handle, false, Some(auth.user.id), |api, device_key| {
+        Client::sign_in(data, api, &auth.user.handle, true, Some(auth.user.id), |api, device_key| {
             api.request(Method::POST, "/v2/openurain/redeem")
                 .json(&serde_json::json!({"grant": grant.as_str(), "verifier": verifier.as_str(), "device_key": device_key}))
         }).await

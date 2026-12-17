@@ -27,3 +27,5 @@ When no clients are configured, the endpoints return 404. The existing official 
 On upgrade, retain main's 0014_group_avatar_order.sql unchanged. The Account migrations are 0015 (identity binding) and 0016 (approved registration). Verify both a clean install and an upgrade from 0014 with a disposable database; the upgrade must keep existing account IDs, message ownership, and group member order.
 
 To test the SQL fixture on a disposable PostgreSQL database with all migrations applied, run psql -v ON_ERROR_STOP=1 -f services/online/tests/openurain_legacy_binding.sql. It rolls back all synthetic records.
+
+Run the retired-installation check on a fresh disposable PostgreSQL fixture with ZIBBLU_TEST_DATABASE_URL set: cargo test --locked -p zibblu-online --lib account_sign_in_recovers_retired_installation_once -- --ignored. In the packaged desktop client, switch between an Account profile and a second saved password or QR profile on the same server, then forget just one and confirm the other still opens its own history.

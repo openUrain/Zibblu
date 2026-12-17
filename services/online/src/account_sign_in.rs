@@ -19,6 +19,8 @@ const AUTH_URL: &str = "https://openurain.com/oauth/v2/authorize";
 const TOKEN_URL: &str = "https://openurain.com/oauth/v2/token";
 const JWKS_URL: &str = "https://openurain.com/oauth/v2/keys";
 const LIFETIME: Duration = Duration::from_secs(300);
+const GRANT_LIFETIME: Duration = Duration::from_secs(45);
+const MAX_GRANTS: usize = 1024;
 
 #[derive(Clone)]
 pub(crate) struct AccountSignIn {
@@ -37,6 +39,7 @@ struct Grant {
     challenge: String,
     platform: ClientPlatform,
     started: Instant,
+    retired_retry_used: bool,
 }
 
 #[derive(Serialize)]
@@ -455,8 +458,8 @@ pub(crate) async fn finish(
     let user = User { id, handle };
     tx.commit().await?;
     let mut grants = config.grants.lock().map_err(|_| Error::internal())?;
-    grants.retain(|_, grant| grant.started.elapsed() < Duration::from_secs(45));
-    if grants.len() >= 1024 {
+    grants.retain(|_, grant| grant.started.elapsed() < GRANT_LIFETIME);
+    if grants.len() >= MAX_GRANTS {
         return Err(Error(
             StatusCode::SERVICE_UNAVAILABLE,
             "Account sign-in is busy. Try again shortly.",
@@ -470,6 +473,7 @@ pub(crate) async fn finish(
             challenge,
             platform: pending.platform,
             started: Instant::now(),
+            retired_retry_used: false,
         },
     );
     Ok(Json(Authorized { user, grant }))
@@ -485,12 +489,11 @@ pub(crate) async fn redeem(
         return Err(Error::unauthorized());
     }
     let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(input.verifier.as_bytes()));
-    let grant = {
+    let mut grant = {
         let mut grants = config.grants.lock().map_err(|_| Error::internal())?;
         match grants.get(&input.grant) {
             Some(saved)
-                if saved.started.elapsed() < Duration::from_secs(45)
-                    && saved.challenge == challenge =>
+                if saved.started.elapsed() < GRANT_LIFETIME && saved.challenge == challenge =>
             {
                 grants
                     .remove(&input.grant)
@@ -508,7 +511,7 @@ pub(crate) async fn redeem(
     .fetch_optional(&mut *tx)
     .await?
     .ok_or_else(Error::unauthorized)?;
-    let session = accounts::issue_session(
+    let session = match accounts::issue_session(
         &mut tx,
         &app,
         User {
@@ -518,7 +521,30 @@ pub(crate) async fn redeem(
         &device,
         grant.platform.as_str(),
     )
-    .await?;
+    .await
+    {
+        Ok(session) => session,
+        // No session was issued. Release the transaction before restoring the
+        // same verifier-bound grant for exactly one fresh installation attempt.
+        Err(error) if error.0 == StatusCode::GONE && !grant.retired_retry_used => {
+            tx.rollback().await?;
+            grant.retired_retry_used = true;
+            let mut grants = config.grants.lock().map_err(|_| Error::internal())?;
+            grants.retain(|_, saved| saved.started.elapsed() < GRANT_LIFETIME);
+            if grant.started.elapsed() >= GRANT_LIFETIME {
+                return Err(Error::unauthorized());
+            }
+            if grants.len() >= MAX_GRANTS {
+                return Err(Error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "Account sign-in is busy. Try again shortly.",
+                ));
+            }
+            grants.insert(input.grant, grant);
+            return Err(error);
+        }
+        Err(error) => return Err(error),
+    };
     tx.commit().await?;
     Ok(Json(session))
 }
@@ -530,6 +556,92 @@ mod tests {
     use jsonwebtoken::{EncodingKey, Header, encode};
     use rsa::{RsaPrivateKey, pkcs1::EncodeRsaPrivateKey, traits::PublicKeyParts};
     use serde_json::{Value, json};
+
+    #[tokio::test]
+    #[ignore = "requires a disposable PostgreSQL database"]
+    async fn account_sign_in_recovers_retired_installation_once() -> anyhow::Result<()> {
+        let db = sqlx::PgPool::connect(&std::env::var("ZIBBLU_TEST_DATABASE_URL")?).await?;
+        sqlx::migrate!().run(&db).await?;
+        let config = AccountSignIn {
+            desktop_client: Some("retired-device-fixture".into()),
+            ios_client: None,
+            android_client: None,
+            allow_approved_registration: false,
+            http: reqwest::Client::new(),
+            pending: Arc::default(),
+            upstream: Arc::new(tokio::sync::Semaphore::new(1)),
+            grants: Arc::default(),
+        };
+        let app = App {
+            db: db.clone(),
+            password_work: Arc::new(tokio::sync::Semaphore::new(1)),
+            lan_authority: Arc::new(crate::lan_credentials::Authority::load(&db).await?),
+            retention: crate::retention::Retention::default(),
+            recovery: None,
+            account_sign_in: Some(config.clone()),
+        };
+        let id = Uuid::new_v4();
+        let handle = format!("oidc_{}", &id.simple().to_string()[..12]);
+        let user = User { id, handle };
+        sqlx::query(
+            "INSERT INTO accounts (id, handle, password_hash) VALUES ($1, $2, 'fixture-only')",
+        )
+        .bind(id)
+        .bind(&user.handle)
+        .execute(&db)
+        .await?;
+
+        let retired = random_value();
+        let mut tx = db.begin().await?;
+        let previous = accounts::issue_session(
+            &mut tx,
+            &app,
+            user.clone(),
+            &devices::credential_hash(&retired)
+                .map_err(|e| anyhow::anyhow!("fixture credential: {}", e.0))?,
+            "windows",
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("fixture enrollment: {}", e.0))?;
+        sqlx::query("UPDATE m1_devices SET retired_at = clock_timestamp() WHERE id = $1")
+            .bind(previous.device_id)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
+
+        let verifier = random_value();
+        let grant = random_value();
+        config.grants.lock().unwrap().insert(
+            grant.clone(),
+            Grant {
+                user,
+                challenge: URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
+                platform: ClientPlatform::Windows,
+                started: Instant::now(),
+                retired_retry_used: false,
+            },
+        );
+        let request = |device_key: String| Redeem {
+            grant: grant.clone(),
+            verifier: verifier.clone(),
+            device_key,
+        };
+        assert!(matches!(
+            redeem(State(app.clone()), Json(request(retired))).await,
+            Err(Error(StatusCode::GONE, _))
+        ));
+        let fresh = random_value();
+        let Json(session) = redeem(State(app.clone()), Json(request(fresh.clone())))
+            .await
+            .map_err(|e| anyhow::anyhow!("fresh fixture redemption: {}", e.0))?;
+        assert_eq!(session.user.id, id);
+        assert_ne!(session.device_id, previous.device_id);
+        assert!(matches!(
+            redeem(State(app), Json(request(fresh))).await,
+            Err(Error(StatusCode::UNAUTHORIZED, _))
+        ));
+        Ok(())
+    }
 
     #[test]
     fn signed_provider_claims_are_bound_to_issuer_audience_nonce_and_key() {
