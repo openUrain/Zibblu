@@ -35,6 +35,8 @@ pub(crate) async fn register(
         handle,
     };
     let mut tx = app.db.begin().await?;
+    // Keep the feed lock before account writes, as in Account enrollment.
+    lock_message_feed(&mut tx).await?;
     let result = sqlx::query(
         "INSERT INTO accounts (id, handle, password_hash) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING",
     )

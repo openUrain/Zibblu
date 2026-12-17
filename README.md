@@ -11,13 +11,13 @@
 <p><strong>A calmer place for conversations, resumable files, and private LAN sessions.</strong></p>
 
 <p>
-  <a href="https://github.com/openUrain/Zibblu/releases/tag/v0.1.15"><img src="https://img.shields.io/badge/Release-v0.1.15-076ede?style=flat-square" alt="Release v0.1.15"></a>
+  <a href="https://github.com/openUrain/Zibblu/releases/tag/v0.1.16"><img src="https://img.shields.io/badge/Release-v0.1.16-076ede?style=flat-square" alt="Release v0.1.16"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20%C2%B7%20Linux%20%C2%B7%20Android%20%C2%B7%20iOS-241b3d?style=flat-square" alt="Windows, Linux, Android, and iOS">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-4e4663?style=flat-square" alt="License Apache-2.0"></a>
 </p>
 
 <p>
-  <a href="#get-zibblu"><strong>Download v0.1.15</strong></a>
+  <a href="#get-zibblu"><strong>Download v0.1.16</strong></a>
   &nbsp;·&nbsp;
   <a href="https://zibblu.openurain.com/">Product Website</a>
   &nbsp;·&nbsp;
@@ -37,7 +37,7 @@
     <img src="assets/showcase/preview-chat.png" width="96%" alt="Zibblu chat with an unread group, a muted group and a PDF file card">
   </a>
   <br>
-  <sub>Windows interface preview · Sample conversations · The current release may look different</sub>
+  <sub>Windows v0.1.16 · Sample conversations and files</sub>
 </p>
 
 <br>
@@ -74,7 +74,13 @@
 - **Private LAN chat.** Start a separate, consent-based, mutual-TLS encrypted text session directly between verified devices on an allowed local network—with no internet relay or silent fallback.
 - **Read-only AI.** In a regular Windows chat, ask `@name` about that conversation. Searching another conversation needs your approval. In Zibblu Assistant, attach chats or turn on the magnifying glass for one web question on supported models. Your AI provider may charge for this. Private LAN chats stay out of cloud AI.
 
-### In the Windows preview
+<p align="center">
+  <a href="assets/showcase/preview-assistant-slider.png"><img src="assets/showcase/preview-assistant-slider.png" width="420" alt="Zibblu Assistant with the reasoning slider, search button and sources"></a>
+  <br>
+  <sub>Select the gauge to adjust reasoning effort. Turn on the magnifying glass to search the web for one question.</sub>
+</p>
+
+### Files and video editing on Windows
 
 Select the folder icon in Files to locate a document on your computer. Right-click and choose **Save as** to keep an editable copy.
 
@@ -97,18 +103,18 @@ Open a video and choose the scissors. Right-click a clip and choose **Unlink** t
 
 ## Get Zibblu
 
-| Platform | Target & Notes | Direct Download (**v0.1.15**) | Verification | Release Notes |
+| Platform | Target & Notes | Direct Download (**v0.1.16**) | Verification | Release Notes |
 | --- | --- | --- | --- | --- |
-| **Windows** | Windows 10 / 11 · x64 (unsigned) | [Zibblu_0.1.15_windows-x64_Setup.exe](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_windows-x64_Setup.exe) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
-| **Linux** | Debian / Ubuntu · amd64 (`.deb`) | [Zibblu_0.1.15_linux-amd64.deb](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_linux-amd64.deb) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
-| **Android** | arm64-v8a (test-signed APK) | [Zibblu_0.1.15_android-arm64-v8a-debug.apk](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_android-arm64-v8a-debug.apk) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
-| **iOS** | iOS 16.4+ · arm64 (unsigned IPA) | [Zibblu_0.1.15_ios-arm64-unsigned.ipa](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/Zibblu_0.1.15_ios-arm64-unsigned.ipa) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.15) |
+| **Windows** | Windows 10 / 11 · x64 (unsigned) | [Zibblu_0.1.16_windows-x64_Setup.exe](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/Zibblu_0.1.16_windows-x64_Setup.exe) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.16) |
+| **Linux** | Debian / Ubuntu · amd64 (`.deb`) | [Zibblu_0.1.16_linux-amd64.deb](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/Zibblu_0.1.16_linux-amd64.deb) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.16) |
+| **Android** | arm64-v8a (test-signed APK) | [Zibblu_0.1.16_android-arm64-v8a-debug.apk](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/Zibblu_0.1.16_android-arm64-v8a-debug.apk) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.16) |
+| **iOS** | iOS 16.4+ · arm64 (unsigned IPA) | [Zibblu_0.1.16_ios-arm64-unsigned.ipa](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/Zibblu_0.1.16_ios-arm64-unsigned.ipa) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.16) |
 
-Sign in or create an account on **Zibblu Online**. To use a compatible server, enter its HTTPS origin under **Advanced** in v0.1.15 or select **+** beside the server icons in the preview. Verify every download against [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.15/SHA256SUMS):
+Sign in or create an account on **Zibblu Online**. To use a compatible server, select **+** beside the server icons and enter its HTTPS address. Verify every download against [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/SHA256SUMS):
 
 - **Windows**: The setup executable is unsigned and installs Microsoft WebView2 on demand if missing.
-- **Linux**: Install on Debian / Ubuntu amd64 with `sudo apt install ./Zibblu_0.1.15_linux-amd64.deb`.
-- **Android**: This APK uses a temporary test signing key; uninstall it before switching to a future release-signed build.
+- **Linux**: Install on Debian / Ubuntu amd64 with `sudo apt install ./Zibblu_0.1.16_linux-amd64.deb`.
+- **Android**: The temporary test signature may prevent an in-place update. Back up important chats before uninstalling, as this removes local history.
 - **iOS**: The `.ipa` is unsigned and must be signed with your own Apple Developer certificate or sideloading tool (such as AltStore, SideStore, or Sideloadly).
 
 <p align="center">
@@ -119,7 +125,7 @@ Sign in or create an account on **Zibblu Online**. To use a compatible server, e
     <img src="assets/showcase/preview-accounts.png" alt="Saved accounts for the selected server and the Add account tile" width="316">
   </a>
   <br>
-  <sub>Windows preview · Select a server, then sign in or choose a saved account</sub>
+  <sub>Windows · Select a server, then sign in or choose a saved account</sub>
 </p>
 
 <p align="center">
@@ -127,7 +133,7 @@ Sign in or create an account on **Zibblu Online**. To use a compatible server, e
     <img src="assets/showcase/preview-settings.png" alt="General settings with language choices and close button previews" width="640">
   </a>
   <br>
-  <sub>Windows preview · Settings opens in a separate window so you can keep chatting.</sub>
+  <sub>Windows · Settings opens in a separate window so you can keep chatting.</sub>
 </p>
 
 <br>
