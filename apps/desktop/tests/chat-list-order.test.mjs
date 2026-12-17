@@ -4,7 +4,8 @@ import { createServer } from "vite";
 
 const vite = await createServer({ configFile: false, server: { watch: null, ws: false }, appType: "custom" });
 after(() => vite.close());
-const { buildChatContextMenu, sortConversationsForDisplay } = await vite.ssrLoadModule("/src/chat-list-menu.ts");
+const { buildChatContextMenu, chatSearchKey, sortConversationsForDisplay } = await vite.ssrLoadModule("/src/chat-list-menu.ts");
+const { builtinAssistantId } = await vite.ssrLoadModule("/src/ai-api.ts");
 const { applyAppLanguage } = await vite.ssrLoadModule("/src/locale.ts");
 
 function makeChat(overrides = {}) {
@@ -55,7 +56,28 @@ test("sortConversationsForDisplay keeps pinned chats ahead of unpinned chats and
   assert.deepEqual(filtered.map(chat => chat.id), [olderPinned.id, newerNormal.id]);
 });
 
-test("buildChatContextMenu produces the exact 6 items without info/search items", () => {
+test("chat search moves focus before opening ambiguous results and respects text composition", () => {
+  assert.equal(chatSearchKey({ key: "Enter" }, 1, -1), "open");
+  assert.equal(chatSearchKey({ key: "Enter" }, 3, -1), 0);
+  assert.equal(chatSearchKey({ key: "Enter" }, 3, 1), undefined);
+  assert.equal(chatSearchKey({ key: "ArrowDown" }, 3, -1), 0);
+  assert.equal(chatSearchKey({ key: "ArrowDown" }, 3, 0), 1);
+  assert.equal(chatSearchKey({ key: "ArrowDown" }, 3, 2), 2);
+  assert.equal(chatSearchKey({ key: "ArrowUp" }, 3, -1), 2);
+  assert.equal(chatSearchKey({ key: "ArrowUp" }, 3, 0), -1);
+  assert.equal(chatSearchKey({ key: "Escape" }, 0, -1), "clear");
+  for (const key of ["Enter", "ArrowDown", "ArrowUp"]) {
+    assert.equal(chatSearchKey({ key }, 0, -1), undefined);
+  }
+  for (const key of ["Enter", "Escape", "ArrowDown", "ArrowUp"]) {
+    for (const modifier of [{ isComposing: true }, { keyCode: 229 }, { altKey: true }, { ctrlKey: true }, { metaKey: true }, { shiftKey: true }]) {
+      assert.equal(chatSearchKey({ key, ...modifier }, 1, -1), undefined);
+    }
+  }
+  assert.equal(chatSearchKey({ key: "Enter", repeat: true }, 1, -1), undefined);
+});
+
+test("chat menu follows conversation and platform capabilities without info/search duplicates", () => {
   applyAppLanguage("zh-CN");
   const calls = [];
   const handlers = {
@@ -77,7 +99,7 @@ test("buildChatContextMenu produces the exact 6 items without info/search items"
     ["置顶聊天", "标为已读", "消息免打扰", "独立窗口显示", "隐藏聊天", "删除聊天"],
   );
   assert.equal(items[3].divider, true);
-  assert.equal(items[3].disabled, false);
+  assert.ok(!items[3].disabled);
   assert.equal(items[5].divider, true);
   assert.equal(items[5].danger, true);
   assert.ok(!items.some(item => item.label === "聊天信息" || item.label === "查找聊天内容"));
@@ -92,7 +114,7 @@ test("buildChatContextMenu produces the exact 6 items without info/search items"
     ["delete"],
   ]);
 
-  // Verify toggled states (pinned, manual_unread only, muted) and non-desktop disabled popout.
+  // The mobile menu has no window command, even in its disabled state.
   const toggledCalls = [];
   const manualUnreadChat = makeChat({ unread: 0, manual_unread: true, pinned: true, muted: true });
   const toggled = buildChatContextMenu(manualUnreadChat, {
@@ -106,17 +128,21 @@ test("buildChatContextMenu produces the exact 6 items without info/search items"
   });
   assert.deepEqual(
     toggled.map(item => item.label),
-    ["取消置顶", "标为已读", "取消免打扰", "独立窗口显示", "隐藏聊天", "删除聊天"],
+    ["取消置顶", "标为已读", "取消免打扰", "隐藏聊天", "删除聊天"],
   );
-  assert.equal(toggled[3].disabled, true);
-  toggled[0].action();
-  toggled[1].action();
-  toggled[2].action();
+  assert.equal(toggled[3].divider, true);
+  assert.equal(toggled[4].danger, true);
+  for (const item of toggled) item.action();
   assert.deepEqual(toggledCalls, [
     ["pin", false],
     ["read", false],
     ["mute", false],
+    ["hide"],
+    ["delete"],
   ]);
+  const assistant = makeChat({ id: builtinAssistantId });
+  assert.deepEqual(buildChatContextMenu(assistant, handlers).map(item => item.label), ["置顶聊天", "独立窗口显示", "删除聊天"]);
+  assert.deepEqual(buildChatContextMenu(assistant, { ...handlers, desktop: false }).map(item => item.label), ["置顶聊天", "删除聊天"]);
 
   // Read chat shows 标为未读 and passes unread = true.
   let nextRead;
@@ -131,5 +157,8 @@ test("buildChatContextMenu produces the exact 6 items without info/search items"
   applyAppLanguage("en");
   assert.deepEqual(buildChatContextMenu(unreadChat, handlers).map(item => item.label), [
     "Pin chat", "Mark as read", "Mute chat", "Open in a new window", "Hide chat", "Delete chat",
+  ]);
+  assert.deepEqual(buildChatContextMenu(unreadChat, { ...handlers, desktop: false }).map(item => item.label), [
+    "Pin chat", "Mark as read", "Mute chat", "Hide chat", "Delete chat",
   ]);
 });

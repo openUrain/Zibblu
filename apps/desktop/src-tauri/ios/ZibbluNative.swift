@@ -4,6 +4,7 @@ import Foundation
 import ImageIO
 import Network
 import PhotosUI
+import QuickLook
 import Security
 import UIKit
 import UniformTypeIdentifiers
@@ -426,6 +427,54 @@ func zibbluShare(_ path: UnsafePointer<CChar>) -> Bool {
         }
         controller.present(sheet, animated: true)
         return true
+    }
+    return Thread.isMainThread ? present() : DispatchQueue.main.sync(execute: present)
+}
+
+private final class AttachmentPreview: NSObject, QLPreviewControllerDataSource, QLPreviewControllerDelegate {
+    // Quick Look holds its data source and delegate weakly.
+    static var active: AttachmentPreview?
+    let item: NSURL
+
+    init(_ item: NSURL) { self.item = item }
+
+    func numberOfPreviewItems(in controller: QLPreviewController) -> Int { 1 }
+
+    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
+        item
+    }
+
+    func previewController(_ controller: QLPreviewController, editingModeFor previewItem: QLPreviewItem) -> QLPreviewItemEditingMode {
+        .disabled
+    }
+
+    func previewController(_ controller: QLPreviewController, shouldOpen url: URL, for item: QLPreviewItem) -> Bool {
+        false
+    }
+
+    func previewControllerDidDismiss(_ controller: QLPreviewController) {
+        if Self.active === self { Self.active = nil }
+    }
+}
+
+@_cdecl("zibblu_ios_open_file")
+func zibbluOpenFile(_ path: UnsafePointer<CChar>) -> Int32 {
+    let url = URL(fileURLWithPath: String(cString: path))
+    guard FileManager.default.isReadableFile(atPath: url.path),
+          (try? url.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true else { return -1 }
+    let present = { () -> Int32 in
+        guard UIApplication.shared.applicationState == .active,
+              let controller = appWindow()?.rootViewController,
+              controller.viewIfLoaded?.window != nil, controller.presentedViewController == nil else { return -1 }
+        let item = url as NSURL
+        guard QLPreviewController.canPreview(item) else { return 0 }
+        let source = AttachmentPreview(item)
+        let preview = QLPreviewController()
+        AttachmentPreview.active = source
+        preview.dataSource = source
+        preview.delegate = source
+        controller.present(preview, animated: true)
+        return 1
     }
     return Thread.isMainThread ? present() : DispatchQueue.main.sync(execute: present)
 }

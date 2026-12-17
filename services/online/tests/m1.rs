@@ -1494,6 +1494,125 @@ async fn send(client: &Client, chat: Uuid, text: &str) -> Result<()> {
         .await
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn managed_files_arrive_on_desktop_and_wait_for_a_tap_on_other_clients() -> Result<()> {
+    let db = PgPoolOptions::new()
+        .max_connections(6)
+        .connect(&std::env::var("ZIBBLU_TEST_DATABASE_URL")?)
+        .await?;
+    let app = zibblu_online::router(db).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let server = format!("http://{}", listener.local_addr()?);
+    let task = tokio::spawn(async move { axum::serve(listener, app).await });
+    let suffix = &Uuid::new_v4().simple().to_string()[..10];
+    let password = format!("acceptance-{suffix}");
+    let first = tempfile::tempdir()?;
+    let second = tempfile::tempdir()?;
+    let exports = tempfile::tempdir()?;
+    let desktop = sign_in(
+        first.path(),
+        &server,
+        &format!("dest_{suffix}"),
+        &password,
+        true,
+    )
+    .await?;
+    let manual = sign_in(
+        second.path(),
+        &server,
+        &format!("tap_{suffix}"),
+        &password,
+        true,
+    )
+    .await?;
+    desktop.enable_auto_downloads();
+    desktop.add_contact(manual.user.id).await?;
+    manual.respond_contact(desktop.user.id, true).await?;
+    desktop.sync().await?;
+    let chat = desktop
+        .create_conversation(ConversationRequest::Direct {
+            contact_id: manual.user.id,
+        })
+        .await?;
+    manual.sync().await?;
+
+    let send_file = |sender: Arc<Client>, file: std::path::PathBuf, content: &'static [u8]| async move {
+        std::fs::write(&file, content)?;
+        let id = sender.queue_upload(chat, file).await?.attachment.id;
+        wait_transfer(&sender, id, Direction::Upload, |job| {
+            job.status == TransferStatus::Complete
+        })
+        .await?;
+        anyhow::Ok(id)
+    };
+    let bytes = b"Quarterly report";
+    let received = send_file(manual.clone(), second.path().join("report.docx"), bytes).await?;
+    desktop.sync().await?;
+    wait_transfer(&desktop, received, Direction::Download, |job| {
+        job.status == TransferStatus::Complete
+    })
+    .await?;
+    let original = desktop
+        .verified_attachment_path(received)
+        .await?
+        .context("Missing original")?;
+    assert!(desktop.preview_attachment(received).await?.local_file);
+    assert!(desktop.saved_destination(received).await?.is_none());
+    assert!(
+        desktop
+            .transfers_for_ui()
+            .await?
+            .iter()
+            .all(|job| job.attachment.id != received)
+    );
+    assert_eq!(std::fs::read(&original)?, bytes);
+
+    let saved = exports.path().join("copy.docx");
+    desktop.queue_download(received, saved.clone()).await?;
+    wait_transfer(&desktop, received, Direction::Download, |job| {
+        job.status == TransferStatus::Complete
+    })
+    .await?;
+    assert_eq!(std::fs::read(&saved)?, bytes);
+    assert!(
+        desktop
+            .transfers_for_ui()
+            .await?
+            .iter()
+            .any(|job| job.attachment.id == received && job.saving_as)
+    );
+    std::fs::write(&saved, b"Edited outside Zibblu")?;
+    assert_eq!(
+        desktop.verified_attachment_path(received).await?,
+        Some(original.clone())
+    );
+    assert_eq!(std::fs::read(&original)?, bytes);
+
+    let response = send_file(desktop.clone(), first.path().join("agenda.pptx"), b"Slides").await?;
+    manual.sync().await?;
+    assert!(manual.verified_attachment_path(response).await?.is_none());
+    assert!(
+        manual
+            .transfers()
+            .await?
+            .iter()
+            .all(|job| job.attachment.id != response)
+    );
+    manual.queue_managed_download(response).await?;
+    wait_transfer(&manual, response, Direction::Download, |job| {
+        job.status == TransferStatus::Complete
+    })
+    .await?;
+    task.abort();
+    let ready = manual
+        .verified_attachment_path(response)
+        .await?
+        .context("Missing offline copy")?;
+    assert_eq!(std::fs::read(ready)?, b"Slides");
+    assert!(manual.saved_destination(response).await?.is_none());
+    Ok(())
+}
+
 async fn wait_transfer(
     client: &Client,
     id: Uuid,

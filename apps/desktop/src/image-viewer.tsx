@@ -1,7 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import {
-  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Copy,
@@ -10,10 +9,12 @@ import {
   Maximize,
   Minimize,
   Pen,
+  RotateCcw,
   RotateCw,
+  Scissors,
   Shrink,
   X,
-} from "lucide-react";
+} from "./icons";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { CSSProperties, KeyboardEvent, PointerEvent, ReactNode } from "react";
 import { api, errorMessage } from "./api";
@@ -28,29 +29,25 @@ import { MediaSplitButton } from "./media-split-button";
 import type { ResolvedForwardAttempt } from "./media-forward-picker";
 import type {
   ImageAnnotationDoc,
-  VideoExportProgress,
+  AudioExportFormat,
   VideoProbeInfo,
-  VideoTrimRange,
+  VideoEditPlan,
   ViewTransform,
 } from "./media-viewer-types";
-import { formatTrimTime } from "./video-trimmer";
-import { VideoExportBar, VideoTrimmer } from "./video-trimmer-view";
+import { PreviewWait } from "./preview-wait";
+import { useVideoExport } from "./use-video-export";
+import { CLIP_MIN, editFrameRate } from "./video-trimmer";
+import { VideoExportBar, VideoSequencePreview, VideoTrimmer } from "./video-trimmer-view";
 import { WindowControls, WindowDrag, windows } from "./window-chrome";
-import "./image-viewer.css";
 
 type Point = { x: number; y: number };
 type View = Point & { scale?: number; turn: number };
 type Size = { width: number; height: number };
 type CloseGuard = {
+  busy: boolean;
   needsConfirm: () => boolean;
   promptClose: () => void;
 };
-type PendingVideoSend = {
-  batchId: string;
-  targets: ForwardTarget[];
-  fileName: string;
-};
-
 const centered: View = { x: 0, y: 0, turn: 0 };
 const empty: Size = { width: 0, height: 0 };
 const appWindow = getCurrentWindow();
@@ -62,13 +59,40 @@ function editedFileName(originalName: string, kind: "image" | "video", ext: stri
   return `${stem}${suffix}.${ext}`;
 }
 
+function DiscardEdits({ kind, keep, discard, switching = false, exporting = false }: {
+  kind: ViewerSelection["media_kind"]; keep: () => void; discard: () => void; switching?: boolean; exporting?: boolean;
+}) {
+  const initial = useRef<HTMLButtonElement>(null);
+  useEffect(() => { initial.current?.focus({ preventScroll: true }); }, []);
+  return <Dialog title={exporting ? t("Stop exporting?", "停止导出？") : t("Discard edits?", "放弃编辑？")}
+    className="viewer-discard" close={keep} dismissOnBackdrop>
+    <p className="viewer-dialog-copy">{exporting
+      ? t("Closing stops the export and discards this edit.", "关闭会停止导出，并丢弃当前剪辑。")
+      : kind === "image" ? t("The annotations will be lost. The original will stay intact.", "当前标注会丢失，原图保留。")
+        : t("The edit will be lost. The original will stay intact.", "当前剪辑会丢失，原视频保留。")}</p>
+    <div className="viewer-dialog-actions">
+      <button ref={initial} type="button" className="button subtle" onClick={keep}>
+        {exporting ? t("Keep exporting", "继续导出") : t("Keep editing", "继续编辑")}
+      </button>
+      <button type="button" className="button danger" onClick={discard}>
+        {exporting ? t("Stop and close", "停止并关闭") : switching ? t("Discard and open", "放弃并打开") : t("Discard edits", "放弃编辑")}
+      </button>
+    </div>
+  </Dialog>;
+}
+
 export function ImageViewer() {
-  const [selection, setSelection] = useState<ViewerSelection>();
+  const openedAt = useRef<number | undefined>(undefined);
+  const [selection, setSelection] = useState<ViewerSelection & { previewStart: number }>();
   const [failure, setFailure] = useState("");
   const [fullscreen, setFullscreen] = useState(false);
   const generation = useRef(0);
   const closeGuardRef = useRef<CloseGuard | undefined>(undefined);
   const bypassCloseGuardRef = useRef(false);
+  const [question, setQuestion] = useState<{ request: string; id: string }>();
+  const [switchFailed, setSwitchFailed] = useState(false);
+  const switching = useRef(false);
+  const handled = useRef<string | undefined>(undefined);
 
   const registerCloseGuard = useCallback((guard: CloseGuard | undefined) => {
     closeGuardRef.current = guard;
@@ -92,11 +116,19 @@ export function ImageViewer() {
   }, [forceCloseWindow]);
 
   const refresh = useCallback(async () => {
+    if (switching.current) return;
     const request = ++generation.current;
+    // A lazy component may render well before React commits it. Start the
+    // budget with the first actual native request, not the speculative render.
+    const start = openedAt.current ??= performance.now();
     try {
       const selected = await invoke<ViewerSelection>("image_viewer_selection");
       if (generation.current === request) {
-        setSelection(selected);
+        const now = performance.now();
+        setSelection(previous => ({
+          ...selected,
+          previewStart: !previous ? start : previous.file.id === selected.file.id ? previous.previewStart : now,
+        }));
         setFailure("");
       }
     } catch (error) {
@@ -108,11 +140,57 @@ export function ImageViewer() {
     }
   }, [forceCloseWindow]);
 
+  // A chat can request a different item even while this window is editing.
+  // Use the same guard as closing or stepping. Only native code can promote
+  // the requested item to the active selection.
+  const answerSwitch = useCallback(async (request: string, id: string, accept: boolean) => {
+    if (switching.current) return;
+    switching.current = true;
+    generation.current++;
+    setQuestion(undefined);
+    setSwitchFailed(false);
+    try {
+      await invoke("viewer_answer_switch", { id, request, accept });
+    } catch {
+      if (accept) setSwitchFailed(true);
+    } finally {
+      switching.current = false;
+      await refresh();
+    }
+  }, [refresh]);
+
+  const requested = selection?.switch_request;
+  const currentId = selection?.file.id;
+  useEffect(() => {
+    if (!requested || !currentId) {
+      setQuestion(undefined);
+      return;
+    }
+    if (handled.current === requested) return;
+    handled.current = requested;
+    const guard = closeGuardRef.current;
+    if (!guard || guard.busy || document.querySelector("dialog[open]")) {
+      void answerSwitch(requested, currentId, false);
+    } else if (guard.needsConfirm()) {
+      setQuestion({ request: requested, id: currentId });
+    } else {
+      void answerSwitch(requested, currentId, true);
+    }
+  }, [requested, currentId, answerSwitch]);
+
+  useEffect(() => {
+    if (!switchFailed) return;
+    const timer = window.setTimeout(() => setSwitchFailed(false), 3500);
+    return () => window.clearTimeout(timer);
+  }, [switchFailed]);
+
   useEffect(() => {
     void refresh();
+    const stop = appWindow.listen("media-open-requested", () => void refresh());
     const timer = globalThis.setInterval(refresh, 750);
     return () => {
       globalThis.clearInterval(timer);
+      void stop.then(unlisten => unlisten());
       generation.current++;
     };
   }, [refresh]);
@@ -120,6 +198,10 @@ export function ImageViewer() {
   useEffect(() => {
     const unlisten = appWindow.onCloseRequested(event => {
       if (bypassCloseGuardRef.current) return;
+      if (switching.current || document.querySelector("dialog.viewer-discard[open]")) {
+        event.preventDefault();
+        return;
+      }
       const guard = closeGuardRef.current;
       if (guard && guard.needsConfirm()) {
         event.preventDefault();
@@ -137,7 +219,7 @@ export function ImageViewer() {
   }, []);
   useEffect(() => {
     function escape(event: globalThis.KeyboardEvent) {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || document.querySelector("dialog[open]")) return;
       event.preventDefault();
       void appWindow.isFullscreen().then(active => {
         if (active) return changeFullscreen(false);
@@ -157,9 +239,14 @@ export function ImageViewer() {
       ? <VideoCanvas key={selection.file.id} {...selection} {...{ refresh, fullscreen, changeFullscreen, registerCloseGuard, forceCloseWindow }} />
       : <ImageCanvas key={selection.file.id} {...selection} {...{ refresh, fullscreen, changeFullscreen, registerCloseGuard, forceCloseWindow }} />)
       : <><ViewerToolbar fullscreen={fullscreen} /><div className="image-viewer-note" role={failure ? "alert" : "status"}>
-        {failure || <LoaderCircle className="preview-spinner" aria-label={t("Loading media", "正在加载媒体")} />}
+        {failure || <PreviewWait label={t("Loading media", "正在加载媒体")} />}
       </div></>}
-    {selection && failure && <div className="image-action-status" role="alert">{failure}</div>}
+    {selection && (failure || switchFailed) && <div className="image-action-status" role="alert">
+      {failure || t("Couldn’t open that item.", "暂时无法打开该文件。")}
+    </div>}
+    {question && selection && <DiscardEdits kind={selection.media_kind} switching
+      keep={() => void answerSwitch(question.request, question.id, false)}
+      discard={() => void answerSwitch(question.request, question.id, true)} />}
   </main>;
 }
 
@@ -171,6 +258,30 @@ function ViewerToolbar({ fullscreen, children }: { fullscreen: boolean; children
       {!fullscreen && windows && <><WindowDrag /><WindowControls /></>}
     </div>
   </header>;
+}
+
+function tool(label: string, icon: ReactNode, action: () => void, disabled = false, pressed?: boolean, shortcut?: string) {
+  return <button type="button" className="icon-button"
+    title={shortcut ? `${label} (${shortcut.replace("Control+", "Ctrl+")})` : label}
+    aria-label={label} aria-pressed={pressed} aria-keyshortcuts={shortcut}
+    onClick={action} disabled={disabled}>{icon}</button>;
+}
+
+function handlesOwnKeys(event: KeyboardEvent) {
+  return event.defaultPrevented || event.nativeEvent.isComposing ||
+    (event.target instanceof Element && !!event.target.closest("dialog, .media-split-button, input, textarea, select"));
+}
+
+function ViewerStatus({ error, status, saving }: { error?: string; status: string; saving: boolean }) {
+  const [hidden, setHidden] = useState(false);
+  useEffect(() => {
+    setHidden(false);
+    if (error || !status || saving) return;
+    const timer = window.setTimeout(() => setHidden(true), 2500);
+    return () => window.clearTimeout(timer);
+  }, [error, status, saving]);
+  if (!error && (hidden || !status)) return null;
+  return <div className="image-action-status" role={error ? "alert" : "status"}>{error || status}</div>;
 }
 
 function ViewerSplitSendButton({
@@ -185,15 +296,16 @@ function ViewerSplitSendButton({
   onOpenForward: () => void;
 }) {
   return <MediaSplitButton className="viewer-split-send"
-    label={t("Send", "发送")} menuLabel={t("Send options", "发送选项")}
+    label={t("Send to current chat", "发送到当前会话")} menuLabel={t("Send options", "发送选项")}
     disabled={disabled || busy} run={onSendCurrent}
     choices={[{ label: t("Forward", "转发"), run: onOpenForward }]}>
     {busy && <LoaderCircle className="preview-spinner" size={14} aria-hidden />}
-    {t("Send", "发送")}
+    <span>{t("Send", "发送")}</span>
   </MediaSplitButton>;
 }
 
 type CanvasSharedProps = ViewerSelection & {
+  previewStart: number;
   refresh: () => Promise<void>;
   fullscreen: boolean;
   changeFullscreen: (value: boolean) => Promise<void>;
@@ -204,6 +316,7 @@ type CanvasSharedProps = ViewerSelection & {
 function ImageCanvas({
   conversation_id,
   file,
+  previewStart,
   previous,
   next,
   download,
@@ -239,6 +352,9 @@ function ImageCanvas({
 
   const hasUnsentEdits = Boolean(annotationDoc && annotationDoc.items.length > 0);
   const dirtyInAnnotator = annotating && JSON.stringify(annotationDoc) !== JSON.stringify(annotatorSnapshotRef.current);
+  useEffect(() => {
+    if (!annotating) stage.current?.focus({ preventScroll: true });
+  }, [annotating]);
 
   useEffect(() => {
     cachedExportRef.current = null;
@@ -247,7 +363,8 @@ function ImageCanvas({
 
   useEffect(() => {
     registerCloseGuard({
-      needsConfirm: () => pendingImageEdit || hasUnsentEdits,
+      busy: busy || sendingMedia || forwardOpen,
+      needsConfirm: () => dirtyInAnnotator || pendingImageEdit || hasUnsentEdits,
       promptClose: () => {
         setPendingDiscardAction(() => () => {
           setAnnotationDoc(null);
@@ -258,11 +375,10 @@ function ImageCanvas({
       },
     });
     return () => registerCloseGuard(undefined);
-  }, [pendingImageEdit, forceCloseWindow, hasUnsentEdits, registerCloseGuard]);
+  }, [busy, sendingMedia, forwardOpen, dirtyInAnnotator, pendingImageEdit, forceCloseWindow, hasUnsentEdits, registerCloseGuard]);
 
   useEffect(() => {
     const element = stage.current!;
-    element.focus({ preventScroll: true });
     const observer = new ResizeObserver(() => {
       setViewport({ width: element.clientWidth, height: element.clientHeight });
     });
@@ -334,7 +450,7 @@ function ImageCanvas({
   }
   function step(forward: boolean) {
     if (busy || sendingMedia || !(forward ? next : previous)) return;
-    if (annotating || hasUnsentEdits) {
+    if (dirtyInAnnotator || pendingImageEdit || hasUnsentEdits) {
       setPendingDiscardAction(() => () => {
         setAnnotationDoc(null);
         setAnnotating(false);
@@ -378,7 +494,7 @@ function ImageCanvas({
     setAnnotating(true);
   }
   function exitAnnotator() {
-    if (dirtyInAnnotator) {
+    if (dirtyInAnnotator || pendingImageEdit) {
       setPendingDiscardAction(() => () => {
         const snapshot = annotatorSnapshotRef.current;
         setAnnotationDoc(snapshot && snapshot.items.length > 0 ? snapshot : null);
@@ -450,10 +566,13 @@ function ImageCanvas({
 
   const full = () => operate(() => changeFullscreen(!fullscreen));
   function keys(event: KeyboardEvent) {
-    if (annotating || forwardOpen) return;
-    if (event.ctrlKey && event.key.toLowerCase() === "c") {
+    if (annotating || forwardOpen || handlesOwnKeys(event)) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && !event.shiftKey) {
       event.preventDefault();
-      if (windows) void copy();
+      if (!draft && !saving && !sendingMedia) void save();
+    } else if (windows && event.ctrlKey && event.key.toLowerCase() === "c") {
+      event.preventDefault();
+      void copy();
     } else if (event.target === stage.current && event.shiftKey && pannable && event.key.startsWith("Arrow")) {
       const x = event.key === "ArrowLeft" ? 32 : event.key === "ArrowRight" ? -32 : 0;
       const y = event.key === "ArrowUp" ? 32 : event.key === "ArrowDown" ? -32 : 0;
@@ -488,20 +607,16 @@ function ImageCanvas({
   const saveError = requestedSave && download && ["expired", "failed", "paused"].includes(download.status)
     ? (download.error ? errorMessage(download.error) : t("The image could not be saved. Try again.", "无法保存图片，请重试。")) : "";
   const saveStatus = saving ? t("Saving image…", "正在保存图片…") : requestedSave && download?.status === "complete" ? t("Image saved", "图片已保存") : "";
-  const tool = (label: string, icon: ReactNode, action: () => void, disabled = false, pressed?: boolean) =>
-    <button type="button" className="icon-button" title={label} aria-label={label} aria-pressed={pressed}
-      onClick={action} disabled={disabled}>{icon}</button>;
-
   return <div className="image-canvas" onKeyDown={keys}>
     <ViewerToolbar fullscreen={fullscreen}>
       <div>
-        {tool("Previous media", <ChevronLeft size={18} />, () => step(false), busy || sendingMedia || !previous)}
-        {tool("Next media", <ChevronRight size={18} />, () => step(true), busy || sendingMedia || !next)}
+        {tool(t("Previous media", "上一项"), <ChevronLeft size={18} />, () => step(false), busy || sendingMedia || !previous)}
+        {tool(t("Next media", "下一项"), <ChevronRight size={18} />, () => step(true), busy || sendingMedia || !next)}
       </div>
       <div>
-        {tool("Fit to window", <Shrink size={18} />, () => setScale(), !loaded, view.scale === undefined)}
-        {tool("Original size", <span aria-hidden>1:1</span>, () => setScale(1), !loaded, view.scale === 1)}
-        {tool("Rotate clockwise", <RotateCw size={18} />, () => {
+        {tool(t("Fit to window", "适应窗口"), <Shrink size={18} />, () => setScale(), !loaded, view.scale === undefined)}
+        {tool(t("Original size", "原始大小"), <span aria-hidden>1:1</span>, () => setScale(1), !loaded, view.scale === 1)}
+        {tool(t("Rotate clockwise", "顺时针旋转"), <RotateCw size={18} />, () => {
           setView(current => ({ ...current, x: 0, y: 0, turn: (current.turn + 1) % 4 }));
         }, !loaded)}
       </div>
@@ -510,9 +625,12 @@ function ImageCanvas({
           if (annotating) exitAnnotator();
           else enterAnnotator();
         }, !loaded || failed || busy || sendingMedia, annotating || hasUnsentEdits)}
-        {windows && tool("Copy image", <Copy size={18} />, () => void copy(), !loaded || busy)}
-        {!draft && tool("Save image", <Download size={18} />, () => void save(), busy || saving)}
-        {tool(fullscreen ? "Exit full screen" : "Full screen", fullscreen ? <Minimize size={18} /> : <Maximize size={18} />, () => void full())}
+        {windows && tool(hasUnsentEdits || annotating ? t("Copy original image", "复制原图") : t("Copy image", "复制图片"),
+          <Copy size={18} />, () => void copy(), !loaded || busy, undefined, annotating ? undefined : "Control+C")}
+        {!draft && tool(hasUnsentEdits ? t("Save edited copy", "保存编辑副本") : t("Save image", "保存图片"),
+          <Download size={18} />, () => void save(), busy || saving || sendingMedia || annotating, undefined,
+          annotating ? undefined : "Control+S")}
+        {tool(fullscreen ? t("Exit full screen", "退出全屏") : t("Full screen", "全屏"), fullscreen ? <Minimize size={18} /> : <Maximize size={18} />, () => void full())}
       </div>
       {!draft && (
         <div>
@@ -580,12 +698,10 @@ function ImageCanvas({
           <button type="button" className="button subtle small" onClick={() => {
             setAttempt(value => value + 1);
             setFailed(false);
-          }}><RotateCw size={16} />{t("Retry preview", "重试预览")}</button></>
-          : <LoaderCircle className="preview-spinner" role="status" aria-label={t("Loading image", "正在加载图片")} />}
+          }}><RotateCcw size={16} />{t("Retry preview", "重试预览")}</button></>
+          : <PreviewWait since={attempt ? undefined : previewStart} overlay label={t("Loading image", "正在加载图片")} />}
       </div>}
-      {(notice || actionError || saveStatus || saveError) && <div className="image-action-status" role={actionError || saveError ? "alert" : "status"}>
-        {actionError || saveError || notice || saveStatus}
-      </div>}
+      <ViewerStatus error={actionError || saveError} status={notice || saveStatus} saving={saving} />
     </div>
     <MediaForwardPicker
       open={forwardOpen}
@@ -613,31 +729,16 @@ function ImageCanvas({
       }}
       onDoneAfterPartial={() => forceCloseWindow()}
     />
-    {pendingDiscardAction && (
-      <Dialog title={t("Discard edits?", "放弃编辑？")} close={() => setPendingDiscardAction(null)}>
-        <p className="viewer-dialog-copy">
-          {t("Your unsent annotations will be discarded and the original image stays unchanged.", "当前未发送的标注将被丢弃，原图不会受影响。")}
-        </p>
-        <div className="viewer-dialog-actions">
-          <button type="button" className="button subtle" onClick={() => setPendingDiscardAction(null)}>
-            {t("Continue viewing", "继续查看")}
-          </button>
-          <button type="button" className="button danger" onClick={() => {
-            const action = pendingDiscardAction;
-            setPendingDiscardAction(null);
-            action();
-          }}>
-            {t("Discard edits", "放弃编辑")}
-          </button>
-        </div>
-      </Dialog>
-    )}
+    {pendingDiscardAction && <DiscardEdits kind="image"
+      keep={() => setPendingDiscardAction(null)}
+      discard={() => { setPendingDiscardAction(null); pendingDiscardAction(); }} />}
   </div>;
 }
 
 function VideoCanvas({
   conversation_id,
   file,
+  previewStart,
   previous,
   next,
   download,
@@ -650,9 +751,9 @@ function VideoCanvas({
   forceCloseWindow,
 }: CanvasSharedProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
+  const stage = useRef<HTMLDivElement>(null);
   const resumeState = useRef<{ time: number; play: boolean } | null>(null);
   const prevHasOriginal = useRef(Boolean(video?.has_local_original));
-  const pendingVideoSendRef = useRef<PendingVideoSend | null>(null);
   const pendingCurrentSendRef = useRef<{ key: string; batchId: string; target: ForwardTarget } | null>(null);
   const [sourceRevision, setSourceRevision] = useState(0);
   const [loaded, setLoaded] = useState(false);
@@ -664,16 +765,20 @@ function VideoCanvas({
   const [busy, setBusy] = useState(false);
 
   const [trimming, setTrimming] = useState(false);
+  useEffect(() => {
+    if (!trimming) stage.current?.focus({ preventScroll: true });
+  }, [trimming]);
   const [pendingVideoEdit, setPendingVideoEdit] = useState(false);
-  const [previewHeight, setPreviewHeight] = useState(66);
+  const [previewHeight, setPreviewHeight] = useState(58);
   const [loadingTrimAssets, setLoadingTrimAssets] = useState(false);
   const [probe, setProbe] = useState<VideoProbeInfo | null>(null);
   const [thumbnails, setThumbnails] = useState<string[]>([]);
-  const [trimRange, setTrimRange] = useState<VideoTrimRange | null>(null);
+  const [trimPlan, setTrimPlan] = useState<VideoEditPlan | null>(null);
+  const [peaks, setPeaks] = useState<number[]>();
   const [confirmOriginalDownload, setConfirmOriginalDownload] = useState(false);
   const [pendingOpenTrimmer, setPendingOpenTrimmer] = useState(false);
   const [pendingDiscardAction, setPendingDiscardAction] = useState<(() => void) | null>(null);
-  const [exportProgress, setExportProgress] = useState<VideoExportProgress | null>(null);
+  const exporter = useVideoExport(file.id);
   const [confirmingCancelExport, setConfirmingCancelExport] = useState(false);
   const [forwardOpen, setForwardOpen] = useState(false);
   const [sendingMedia, setSendingMedia] = useState(false);
@@ -683,41 +788,56 @@ function VideoCanvas({
   const origDownloading = startingOriginal
     || origDownload?.status === "downloading"
     || origDownload?.status === "verifying";
-  const exportRunning = exportProgress?.status === "running";
-  const hasUnsentEdits = trimRange !== null;
+  const exportRunning = exporter.active;
+  const hasUnsentEdits = trimPlan !== null;
+  const [workingPlan, setWorkingPlan] = useState<VideoEditPlan | null>(null);
+  const outputPlan = trimming ? workingPlan : trimPlan;
+  const busyExport = useRef(false);
 
-  const finalizeCompletedExport = useCallback(async (status: VideoExportProgress) => {
-    const sendSpec = pendingVideoSendRef.current;
-    if (!sendSpec) return;
-    pendingVideoSendRef.current = null;
-    try {
-      await api.viewerSendTrimmedVideo(
-        file.id,
-        status.export_id,
-        sendSpec.batchId,
-        sendSpec.targets,
-        sendSpec.fileName,
-      );
-      forceCloseWindow();
-    } catch (error) {
-      setActionError(errorMessage(error));
-      setSendingMedia(false);
-    }
-  }, [file.id, forceCloseWindow]);
+  useEffect(() => {
+    if (!exportRunning) setConfirmingCancelExport(false);
+  }, [exportRunning]);
+
+  useEffect(() => {
+    if (!trimming) return;
+    // Native owns the previous bounds and preserves any manual resize.
+    // A refused OS resize still leaves the compact editor fully usable.
+    void invoke("viewer_set_editing", { id: file.id, editing: true }).catch(() => {});
+    return () => { void invoke("viewer_set_editing", { id: file.id, editing: false }).catch(() => {}); };
+  }, [file.id, trimming]);
+
+  useEffect(() => {
+    if (!trimming || !probe?.has_audio || peaks) return;
+    let stale = false;
+    void api.viewerVideoPeaks(file.id).then(values => {
+      if (!stale) setPeaks(values);
+    }).catch(() => {
+      if (!stale) setPeaks([]);
+    });
+    return () => { stale = true; };
+  }, [file.id, trimming, probe, peaks]);
 
   const openTrimmer = useCallback(async () => {
     setActionError("");
     setNotice("");
     setPendingOpenTrimmer(false);
+    videoRef.current?.pause();
+    setWorkingPlan(null);
     setTrimming(true);
-    setLoadingTrimAssets(true);
+    setLoadingTrimAssets(!probe);
     try {
-      const [probeInfo, frames] = await Promise.all([
-        probe ? Promise.resolve(probe) : api.viewerVideoProbe(file.id),
-        thumbnails.length > 0 ? Promise.resolve(thumbnails) : api.viewerVideoThumbnails(file.id, 10),
-      ]);
-      setProbe(probeInfo);
-      setThumbnails(frames);
+      // The time ruler and transport can be used before the strip is decoded.
+      const info = probe ?? await api.viewerVideoProbe(file.id);
+      if (!Number.isFinite(info.duration_sec) || info.duration_sec > 7 * 86400) {
+        throw new Error(t("This video can’t be edited here.", "暂不支持剪辑这段视频。"));
+      }
+      if (info.duration_sec < CLIP_MIN || Math.round(info.duration_sec * editFrameRate(info.fps)) < 1) {
+        throw new Error(t("This video is too short to edit.", "视频太短，无法剪辑。"));
+      }
+      setProbe(info);
+      if (!thumbnails.length) {
+        void api.viewerVideoThumbnails(file.id, 12).then(setThumbnails).catch(() => {});
+      }
     } catch (error) {
       setTrimming(false);
       setActionError(errorMessage(error));
@@ -728,17 +848,17 @@ function VideoCanvas({
 
   useEffect(() => {
     registerCloseGuard({
+      busy: busy || sendingMedia || forwardOpen || exportRunning,
       needsConfirm: () => exportRunning || pendingVideoEdit || hasUnsentEdits,
       promptClose: () => {
         if (exportRunning) {
           setPendingDiscardAction(() => () => {
-            pendingVideoSendRef.current = null;
             forceCloseWindow();
           });
           return;
         }
         setPendingDiscardAction(() => () => {
-          setTrimRange(null);
+          setTrimPlan(null);
           setTrimming(false);
           setForwardOpen(false);
           forceCloseWindow();
@@ -746,7 +866,7 @@ function VideoCanvas({
       },
     });
     return () => registerCloseGuard(undefined);
-  }, [exportRunning, forceCloseWindow, hasUnsentEdits, pendingVideoEdit, registerCloseGuard]);
+  }, [busy, sendingMedia, forwardOpen, exportRunning, forceCloseWindow, hasUnsentEdits, pendingVideoEdit, registerCloseGuard]);
 
   // Seamlessly switch playback to the verified local original once downloaded.
   useEffect(() => {
@@ -758,7 +878,7 @@ function VideoCanvas({
       setFailed(false);
       setLoaded(false);
       setSourceRevision(value => value + 1);
-      setNotice(t("Switched to local original video", "已切换至本地原视频"));
+      setNotice(t("Playing original", "正在播放原视频"));
       if (pendingOpenTrimmer) {
         void openTrimmer();
       }
@@ -773,29 +893,6 @@ function VideoCanvas({
     }, 250);
     return () => globalThis.clearInterval(timer);
   }, [origDownloading, refresh]);
-
-  useEffect(() => {
-    if (!exportRunning || !exportProgress) return;
-    const exportId = exportProgress.export_id;
-    const timer = globalThis.setInterval(() => {
-      void api.viewerVideoExportStatus(exportId).then(status => {
-        if (!status) return;
-        setExportProgress(status);
-        if (status.status === "complete") {
-          setConfirmingCancelExport(false);
-          void finalizeCompletedExport(status);
-        } else if (status.status !== "running") {
-          setConfirmingCancelExport(false);
-          pendingVideoSendRef.current = null;
-          setSendingMedia(false);
-          if (status.error) {
-            setActionError(errorMessage(status.error));
-          }
-        }
-      }).catch(() => {});
-    }, 250);
-    return () => globalThis.clearInterval(timer);
-  }, [exportProgress, exportRunning, finalizeCompletedExport]);
 
   async function operate(action: () => Promise<void>) {
     setActionError("");
@@ -814,9 +911,9 @@ function VideoCanvas({
   }
   function step(forward: boolean) {
     if (busy || sendingMedia || !(forward ? next : previous) || exportRunning) return;
-    if (trimming || hasUnsentEdits) {
+    if (pendingVideoEdit || hasUnsentEdits) {
       setPendingDiscardAction(() => () => {
-        setTrimRange(null);
+        setTrimPlan(null);
         setTrimming(false);
         void performStep(forward);
       });
@@ -860,9 +957,10 @@ function VideoCanvas({
     }
   }
   function clickEditTrim() {
-    if (draft || exportRunning || sendingMedia || failed) return;
+    if (draft || exportRunning || sendingMedia || (failed && hasOriginal && !trimming)) return;
     if (trimming) {
-      setPendingDiscardAction(() => () => setTrimming(false));
+      if (pendingVideoEdit) setPendingDiscardAction(() => () => setTrimming(false));
+      else setTrimming(false);
       return;
     }
     if (hasOriginal) {
@@ -877,67 +975,47 @@ function VideoCanvas({
     setConfirmOriginalDownload(true);
   }
   async function handleCancelExport() {
-    if (!exportProgress) return;
     setConfirmingCancelExport(false);
-    pendingVideoSendRef.current = null;
-    setSendingMedia(false);
-    try {
-      const nextStatus = await api.viewerCancelVideoExport(exportProgress.export_id);
-      setExportProgress(nextStatus ?? null);
-      setNotice(t("Video export cancelled", "已取消视频导出"));
-    } catch (error) {
-      setActionError(errorMessage(error));
-    }
+    await operate(async () => {
+      await exporter.cancel();
+      setNotice(t("Export cancelled", "已取消导出"));
+    });
   }
 
-  async function startTrimmedExportAndSend(batchId: string, targets: ForwardTarget[]): Promise<void> {
-    if (!trimRange) return;
-    setForwardOpen(false);
-    setActionError("");
-    setNotice("");
-    setSendingMedia(true);
-    pendingVideoSendRef.current = {
-      batchId,
-      targets,
-      fileName: editedFileName(file.name, "video", "mp4"),
-    };
+  async function saveEdited(plan: VideoEditPlan, format: "mp4" | AudioExportFormat) {
+    if (busyExport.current) return;
+    busyExport.current = true;
     try {
-      const initial = await api.viewerStartVideoExport(
-        file.id,
-        trimRange.startSec,
-        trimRange.endSec,
-        trimRange.durationSec,
-      );
-      setExportProgress(initial);
-      if (initial.status === "complete") {
-        await finalizeCompletedExport(initial);
-      } else if (initial.status !== "running") {
-        pendingVideoSendRef.current = null;
-        setSendingMedia(false);
-        if (initial.error) throw new Error(initial.error);
-      }
-    } catch (error) {
-      pendingVideoSendRef.current = null;
-      setSendingMedia(false);
-      setActionError(errorMessage(error));
-    }
+      await operate(async () => {
+        const saved = await exporter.render(plan, format, id => api.viewerSaveVideoExport(file.id, id));
+        if (saved) setNotice(format === "mp4" ? t("Video saved", "视频已保存") : t("Audio saved", "音频已保存"));
+      });
+    } finally { busyExport.current = false; }
   }
 
   async function executeSendVideo(batchId: string, targets: ForwardTarget[]): Promise<ResolvedForwardAttempt> {
-    if (trimRange !== null) {
-      await startTrimmedExportAndSend(batchId, targets);
-      return {
-        batchId,
-        items: targets.map(target => ({ target, status: "queued" })),
-      };
+    if (!trimPlan) return { batchId, items: await api.viewerSendUnedited(file.id, batchId, targets) };
+    setActionError("");
+    setNotice("");
+    setForwardOpen(false);
+    try {
+      const items = await exporter.render(trimPlan, "mp4", id => api.viewerSendTrimmedVideo(
+        file.id, id, batchId, targets, editedFileName(file.name, "video", "mp4"),
+      ));
+      if (!items) return { batchId, items: [] };
+      const failed = items.find(item => item.status === "failed");
+      if (failed) throw new Error(failed.error || t("Could not send media", "发送失败"));
+      forceCloseWindow();
+      return { batchId, items };
+    } catch (error) {
+      setActionError(errorMessage(error));
+      throw error;
     }
-    const items = await api.viewerSendUnedited(file.id, batchId, targets);
-    return { batchId, items };
   }
 
   async function sendCurrentChat() {
     if (sendingMedia || exportRunning || trimming || failed || draft) return;
-    const sendKey = `${file.id}:${trimRange ? `${trimRange.startSec}-${trimRange.endSec}` : "orig"}`;
+    const sendKey = file.id + ":" + JSON.stringify(trimPlan);
     if (!pendingCurrentSendRef.current || pendingCurrentSendRef.current.key !== sendKey) {
       pendingCurrentSendRef.current = {
         key: sendKey,
@@ -946,8 +1024,11 @@ function VideoCanvas({
       };
     }
     const { batchId, target } = pendingCurrentSendRef.current;
-    if (trimRange !== null) {
-      await startTrimmedExportAndSend(batchId, [target]);
+    if (trimPlan) {
+      setSendingMedia(true);
+      try { await executeSendVideo(batchId, [target]); }
+      catch { /* executeSendVideo reports the failure in the viewer. */ }
+      finally { setSendingMedia(false); }
       return;
     }
     setActionError("");
@@ -972,33 +1053,48 @@ function VideoCanvas({
   const saveError = requestedSave && download && ["expired", "failed", "paused"].includes(download.status)
     ? (download.error ? errorMessage(download.error) : t("The video could not be saved. Try again.", "无法保存视频，请重试。")) : "";
   const saveStatus = saving ? t("Saving video…", "正在保存视频…") : requestedSave && download?.status === "complete" ? t("Video saved", "视频已保存") : "";
-  const tool = (label: string, icon: ReactNode, action: () => void, disabled = false, pressed?: boolean) =>
-    <button type="button" className="icon-button" title={label} aria-label={label} aria-pressed={pressed}
-      onClick={action} disabled={disabled}>{icon}</button>;
-
   const origPct = origDownload && origDownload.total > 0
-    ? Math.min(100, Math.round((origDownload.received / origDownload.total) * 100))
-    : 0;
+    ? Math.min(100, Math.round((origDownload.received / origDownload.total) * 100)) + "%"
+    : "";
   const videoSrc = hasOriginal
     ? api.mediaUrl(file.id, "video-original") + (sourceRevision ? "&rev=" + sourceRevision : "")
     : api.mediaUrl(file.id, "video-stream") + (sourceRevision ? "&rev=" + sourceRevision : "");
 
-  return <div className="image-canvas" onKeyDown={event => {
-    if (trimming || forwardOpen || (event.target instanceof Element && event.target.closest("video"))) return;
-    if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+  return <div className="image-canvas" data-editing-video={trimming || undefined} onKeyDown={event => {
+    if (forwardOpen || event.defaultPrevented || event.nativeEvent.isComposing
+      || document.querySelector("dialog[open], [role=menu]")) return;
+    if (outputPlan && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "m"
+      && !event.shiftKey && !event.altKey) {
+      event.preventDefault();
+      if (!event.repeat && !draft && !exportRunning && !busy && !sendingMedia) void saveEdited(outputPlan, "mp4");
+      return;
+    }
+    if (trimming || handlesOwnKeys(event)) return;
+    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "s" && !event.shiftKey) {
+      event.preventDefault();
+      if (!draft && !saving && !sendingMedia && !exportRunning) {
+        if (trimPlan) void saveEdited(trimPlan, "mp4");
+        else void save();
+      }
+    } else if (event.target instanceof HTMLVideoElement) {
+      return;
+    } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
       event.preventDefault();
       step(event.key === "ArrowRight");
     }
   }}>
     <ViewerToolbar fullscreen={fullscreen}>
       <div>
-        {tool("Previous media", <ChevronLeft size={18} />, () => step(false), busy || sendingMedia || !previous || exportRunning)}
-        {tool("Next media", <ChevronRight size={18} />, () => step(true), busy || sendingMedia || !next || exportRunning)}
+        {tool(t("Previous media", "上一项"), <ChevronLeft size={18} />, () => step(false), busy || sendingMedia || !previous || exportRunning)}
+        {tool(t("Next media", "下一项"), <ChevronRight size={18} />, () => step(true), busy || sendingMedia || !next || exportRunning)}
       </div>
       <div>
-        {!draft && tool(t("Trim video", "剪辑视频"), <Pen size={18} />, clickEditTrim, busy || failed || exportRunning || sendingMedia, trimming || hasUnsentEdits)}
-        {!draft && tool("Save video", <Download size={18} />, () => void save(), busy || saving)}
-        {tool(fullscreen ? "Exit full screen" : "Full screen", fullscreen ? <Minimize size={18} /> : <Maximize size={18} />,
+        {!draft && tool(t("Trim video", "剪辑视频"), <Scissors size={18} />, clickEditTrim, busy || (failed && hasOriginal && !trimming) || exportRunning || sendingMedia, trimming || hasUnsentEdits)}
+        {!draft && tool(trimming || trimPlan ? t("Export MP4", "导出 MP4") : t("Save video", "保存视频"),
+          <Download size={18} />, () => { if (outputPlan) void saveEdited(outputPlan, "mp4"); else void save(); },
+          busy || saving || sendingMedia || exportRunning || (trimming && !workingPlan), undefined,
+          trimming || trimPlan ? "Control+M" : "Control+S")}
+        {tool(fullscreen ? t("Exit full screen", "退出全屏") : t("Full screen", "全屏"), fullscreen ? <Minimize size={18} /> : <Maximize size={18} />,
           () => void operate(() => changeFullscreen(!fullscreen)))}
       </div>
       {!draft && (
@@ -1015,14 +1111,14 @@ function VideoCanvas({
     <div className="video-workspace">
     <div className="video-layout" data-trimming={trimming || undefined}
       style={{ "--trim-preview": `${previewHeight}%` } as CSSProperties}>
-    <div className="image-stage video-stage" tabIndex={0} aria-label={file.name}>
+    <div ref={stage} className="image-stage video-stage" tabIndex={0} aria-label={file.name}>
       {!failed && <video
         ref={videoRef}
         key={sourceRevision}
         className="video-stage-player"
         src={videoSrc}
         poster={api.mediaUrl(file.id, "video-cover")}
-        controls={!trimming}
+        controls={loaded && !trimming && !trimPlan}
         controlsList="nodownload noremoteplayback"
         playsInline
         preload="auto"
@@ -1036,52 +1132,36 @@ function VideoCanvas({
             if (time > 0 && Number.isFinite(el.duration) && time < el.duration) {
               el.currentTime = time;
             }
-            if (play) void el.play().catch(() => {});
+            if (play && !trimming && !trimPlan) void el.play().catch(() => {});
           }
-          setLoaded(true);
         }}
         onLoadedData={() => setLoaded(true)}
-        onPlay={event => {
-          if (!trimming && trimRange) {
-            const el = event.currentTarget;
-            if (el.currentTime < trimRange.startSec || el.currentTime >= trimRange.endSec - 0.02) {
-              el.currentTime = trimRange.startSec;
-            }
-          }
-        }}
-        onTimeUpdate={event => {
-          if (!trimming && trimRange) {
-            const el = event.currentTarget;
-            if (el.currentTime < trimRange.startSec - 0.05) {
-              el.currentTime = trimRange.startSec;
-            } else if (el.currentTime >= trimRange.endSec) {
-              el.pause();
-              el.currentTime = trimRange.startSec;
-            }
-          }
-        }}
         onError={() => { setLoaded(false); setFailed(true); }}
       />}
-      {!trimming && trimRange && (
-        <div className="viewer-trim-badge" role="status">
-          {t("Trimmed preview", "剪辑预览")} {formatTrimTime(trimRange.startSec)} – {formatTrimTime(trimRange.endSec)}
-        </div>
-      )}
-      {!loaded && <div className="image-viewer-note">
+      {!trimming && loaded && trimPlan && <VideoSequencePreview plan={trimPlan} videoRef={videoRef} />}
+      {exporter.progress && <VideoExportBar
+        progress={exporter.progress}
+        format={exporter.format}
+        confirmingCancel={confirmingCancelExport}
+        onRequestCancel={() => setConfirmingCancelExport(true)}
+        onConfirmCancel={() => void handleCancelExport()}
+        onContinueExport={() => setConfirmingCancelExport(false)}
+      />}
+      {!loaded && !(trimming && loadingTrimAssets) && <div className="image-viewer-note">
         {failed ? <>
-          <p role="alert">{t("Video preview unavailable.", "暂无法播放视频预览。")}</p>
+          <p role="alert">{hasOriginal || draft ? t("Couldn’t play this video.", "暂时无法播放此视频。")
+            : t("Preview unavailable. You can still download the original.", "预览不可用，可以查看原视频。")}</p>
           <div className="video-error-actions">
             <button type="button" className="button subtle small" onClick={() => {
               setFailed(false);
               setSourceRevision(value => value + 1);
-            }}><RotateCw size={16} /> {t("Retry", "重试")}</button>
+            }}><RotateCcw size={16} /> {t("Retry", "重试")}</button>
           </div>
-        </> : <LoaderCircle className="preview-spinner" role="status" aria-label={t("Loading video", "正在加载视频")} />}
+        </> : <PreviewWait since={sourceRevision ? undefined : previewStart} overlay label={t("Loading video", "正在加载视频")} />}
       </div>}
       {trimming && loadingTrimAssets && (
-        <div className="image-viewer-note" role="status">
-          <LoaderCircle className="preview-spinner" aria-label={t("Preparing trimmer", "正在加载剪辑轨道")} />
-          <p>{t("Loading timeline…", "正在加载剪辑时间轴…")}</p>
+        <div className="image-viewer-note">
+          <PreviewWait overlay label={t("Loading timeline", "正在加载时间线")} />
         </div>
       )}
       {!draft && !hasOriginal && !trimming && <div className="viewer-original-video-bar">
@@ -1089,8 +1169,8 @@ function VideoCanvas({
           <span className="viewer-original-video-pill" role="status">
             <LoaderCircle className="preview-spinner" size={14} aria-hidden />
             {origDownload?.status === "verifying"
-              ? t("Verifying original…", "校验原视频中…")
-              : `${t("Downloading original", "下载原视频")} ${origPct}%`}
+              ? t("Checking video…", "正在检查原视频…")
+              : `${t("Downloading original", "正在下载原视频")} ${origPct}`}
           </span>
           <button type="button" className="viewer-original-video-cancel" aria-label={t("Cancel original download", "取消原视频下载")}
             onClick={() => void cancelOriginalDownload()}><X size={14} /></button>
@@ -1100,19 +1180,8 @@ function VideoCanvas({
             : `${t("View original video", "查看原视频")} ${decimalSize(video?.original_size ?? file.size)}`}
         </button>}
       </div>}
-      {exportProgress && exportProgress.status !== "cancelled" && (
-        <VideoExportBar
-          progress={exportProgress}
-          confirmingCancel={confirmingCancelExport}
-          onRequestCancel={() => setConfirmingCancelExport(true)}
-          onConfirmCancel={() => void handleCancelExport()}
-          onContinueExport={() => setConfirmingCancelExport(false)}
-        />
-      )}
-      {(notice || actionError || saveStatus || saveError || origDownload?.error) && <div className="image-action-status"
-        role={actionError || saveError || origDownload?.error ? "alert" : "status"}>
-        {actionError || saveError || (origDownload?.error && errorMessage(origDownload.error)) || notice || saveStatus}
-      </div>}
+      <ViewerStatus error={actionError || saveError || (origDownload?.error && errorMessage(origDownload.error))}
+        status={notice || saveStatus} saving={saving} />
     </div>
     {trimming && <div className="video-trim-divider" role="separator" tabIndex={0}
       aria-label={t("Resize video preview", "调整视频预览高度")} aria-orientation="horizontal"
@@ -1137,17 +1206,17 @@ function VideoCanvas({
         <VideoTrimmer
           attachmentId={file.id}
           videoRef={videoRef}
-          initialRange={trimRange}
+          initialPlan={trimPlan}
+          onPlanChange={setWorkingPlan}
           probe={probe}
+          hasAudio={probe.has_audio}
           thumbnails={thumbnails}
-          onComplete={range => {
-            const isFull = Math.abs(range.startSec) < 1e-4 && Math.abs(range.endSec - range.durationSec) < 1e-4;
-            setTrimRange(isFull ? null : range);
+          peaks={peaks}
+          onExportAudio={saveEdited}
+          onComplete={plan => {
+            setTrimPlan(plan);
             setTrimming(false);
-            const el = videoRef.current;
-            if (el && !isFull) {
-              el.currentTime = range.startSec;
-            }
+            setPendingVideoEdit(false);
           }}
           onRequestCancel={dirty => {
             if (!dirty) {
@@ -1167,8 +1236,10 @@ function VideoCanvas({
       submitting={sendingMedia}
       onClose={() => setForwardOpen(false)}
       onConfirm={async (batchId, targets) => {
-        if (trimRange !== null) {
-          return await executeSendVideo(batchId, targets);
+        if (trimPlan) {
+          setSendingMedia(true);
+          try { return await executeSendVideo(batchId, targets); }
+          finally { setSendingMedia(false); }
         }
         setSendingMedia(true);
         try {
@@ -1195,8 +1266,8 @@ function VideoCanvas({
       <Dialog title={t("Download original video?", "下载原视频以剪辑？")} close={() => setConfirmOriginalDownload(false)}>
         <p className="viewer-dialog-copy">
           {t(
-            `Trimming requires the verified original video (${decimalSize(video?.original_size ?? file.size)}). Download it now?`,
-            `剪辑需要已校验的原视频（${decimalSize(video?.original_size ?? file.size)}），是否立即下载？`,
+            `Download the original (${decimalSize(video?.original_size ?? file.size)}) to start trimming.`,
+            `剪辑需要原视频，大小为 ${decimalSize(video?.original_size ?? file.size)}。`,
           )}
         </p>
         <div className="viewer-dialog-actions">
@@ -1213,24 +1284,8 @@ function VideoCanvas({
         </div>
       </Dialog>
     )}
-    {pendingDiscardAction && (
-      <Dialog title={t("Discard edits?", "放弃编辑？")} close={() => setPendingDiscardAction(null)}>
-        <p className="viewer-dialog-copy">
-          {t("Your unsent video trim will be discarded and the original video stays unchanged.", "当前未发送的视频剪辑将被丢弃，原视频不会受影响。")}
-        </p>
-        <div className="viewer-dialog-actions">
-          <button type="button" className="button subtle" onClick={() => setPendingDiscardAction(null)}>
-            {t("Continue viewing", "继续查看")}
-          </button>
-          <button type="button" className="button danger" onClick={() => {
-            const action = pendingDiscardAction;
-            setPendingDiscardAction(null);
-            action();
-          }}>
-            {t("Discard edits", "放弃编辑")}
-          </button>
-        </div>
-      </Dialog>
-    )}
+    {pendingDiscardAction && <DiscardEdits kind="video" exporting={exportRunning}
+      keep={() => setPendingDiscardAction(null)}
+      discard={() => { setPendingDiscardAction(null); pendingDiscardAction(); }} />}
   </div>;
 }

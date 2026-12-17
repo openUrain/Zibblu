@@ -489,6 +489,7 @@ mod tests {
         let reply = AiLocalReply {
             id: Uuid::new_v4(), prompt_id: prompt.id, conversation_id: conv, provider: prompt.provider,
             text: "Private answer".into(), created_at: 3000, sources: Vec::new(),
+            web_sources: Vec::new(),
         };
         client.insert_ai_prompt(&prompt).await?;
         assert_eq!(client.directory().await?.conversations[0].preview.as_deref(), Some("Private question"));
@@ -508,6 +509,16 @@ mod tests {
 
         let local = AiLocalPrompt { id: Uuid::new_v4(), conversation_id: ZIBBLU_ASSISTANT, ..prompt };
         client.insert_ai_prompt(&local).await?;
+        let web_reply = AiLocalReply {
+            id: Uuid::new_v4(),
+            prompt_id: local.id,
+            conversation_id: ZIBBLU_ASSISTANT,
+            web_sources: vec![crate::assistant::AiWebSource {
+                title: "Example".into(), url: "https://example.org/".into(), marks: vec![(0, 3)],
+            }],
+            ..reply
+        };
+        assert!(client.insert_ai_reply(&web_reply).await?);
         client.set_conversation_pinned(ZIBBLU_ASSISTANT, true).await?;
         let update = client.local_update().await?;
         assert_eq!(update.directory.conversations.len(), 1);
@@ -521,10 +532,13 @@ mod tests {
         assert!(reopened.list_ai_prompts(conv).await?.is_empty());
         assert!(reopened.list_ai_replies(conv).await?.is_empty());
         assert_eq!(reopened.list_ai_prompts(ZIBBLU_ASSISTANT).await?, [local]);
+        assert_eq!(reopened.list_ai_replies(ZIBBLU_ASSISTANT).await?, [web_reply]);
         let other = open_test_client(data.path(), peer, Uuid::new_v4(), false).await?;
         assert!(other.list_ai_prompts(ZIBBLU_ASSISTANT).await?.is_empty());
+        assert!(other.list_ai_replies(ZIBBLU_ASSISTANT).await?.is_empty());
         assert!(!other.local_update().await?.assistant_chat.pinned);
         reopened.clear_assistant_history().await?;
+        assert!(reopened.list_ai_replies(ZIBBLU_ASSISTANT).await?.is_empty());
         assert!(reopened.local_update().await?.assistant_chat.preview.is_none());
         assert!(reopened.local_update().await?.assistant_chat.pinned);
         Ok(())

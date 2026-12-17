@@ -1,10 +1,11 @@
 import { FloatingField } from "./floating-field";
 import { Selector } from "./selector";
 import {
-  AtSign, Bot, ChevronRight, CircleAlert, CircleCheck, Clock3, FileText, ListChecks,
-  Copy, LockKeyhole, MessageSquare, Paperclip, Send, Trash2, X,
-} from "lucide-react";
-import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+  AtSign, Bot, ChevronRight, CircleAlert, Clock3, FileText, ListChecks,
+  Copy, LockKeyhole, MessageSquare, Paperclip, RotateCcw, Send, Trash2, X,
+} from "./icons";
+import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { listen } from "@tauri-apps/api/event";
 import type { FormEvent } from "react";
 import { ai, aiProviders, builtinAssistantId } from "./ai-api";
 import { aiTermsLabel, useAiTerms } from "./ai-terms";
@@ -15,13 +16,25 @@ import { api, errorMessage } from "./api";
 import { decimalSize, splitFileName } from "./file-labels";
 import { actions, appLanguage, t } from "./locale";
 import { RichMessage } from "./rich-message";
+import { messageSummary } from "./rich-markdown";
 import type { Attachment, Conversation, Message, User } from "./api";
-import { bytes, chatName, Choice, dateTimeLabel, Dialog, People, PersonAvatar, SegmentedControl, displayName } from "./common";
+import { bytes, chatName, Choice, ChatTime, Dialog, People, PersonAvatar, SegmentedControl, displayName } from "./common";
 import { copyText, useRowMenu } from "./context-menu";
-import "./ai.css";
 
 const MAX_MESSAGES = 60;
 const MAX_FILES = 3;
+
+export function AiHistoryNotice({ retry }: { retry: () => Promise<void> }) {
+  const [busy, setBusy] = useState(false);
+  const label = t("Reload local assistant history", "重新加载本机助手记录");
+  return <div className="ai-history-notice">
+    <span role="status">{t("Some assistant messages couldn’t load.", "部分助手记录未能加载")}</span>
+    <button className="icon-button" type="button" aria-label={label} title={label} aria-busy={busy} disabled={busy}
+      onClick={() => { setBusy(true); void retry().finally(() => setBusy(false)); }}>
+      <RotateCcw size={16} className={busy ? "preview-spinner" : undefined} />
+    </button>
+  </div>;
+}
 
 function attachmentTypeDisplay(file: Attachment): string {
   if (file.kind === "folder") return t("Folder", "文件夹");
@@ -36,50 +49,86 @@ function FileLabel({ name }: { name: string }) {
   </span>;
 }
 
-export function ProviderLogo({ provider }: { provider: AiProvider }) {
+export function ProviderLogo({ provider, decorative }: { provider: AiProvider; decorative?: boolean }) {
   const { label, icon } = aiProviders[provider];
-  return <span className="ai-provider-icon" title={label}><img src={"/providers/" + icon} alt={label} /></span>;
+  return <span className="ai-provider-icon" title={label}><img src={"/providers/" + icon} alt={decorative ? "" : label} /></span>;
 }
 
-export function AssistantSettings({ assistants, failure, changed, onNotice }: {
-  assistants: Assistant[]; failure: string; changed: (assistants: Assistant[]) => void;
+// A completed save takes precedence over older in-flight provider reads.
+export function useAssistantDirectory() {
+  const [assistants, setAssistants] = useState<Assistant[]>([]);
+  const [failure, setFailure] = useState("");
+  const [loading, setLoading] = useState(true);
+  const version = useRef(0);
+  const changed = useCallback((next: Assistant[]) => {
+    version.current++;
+    setAssistants(next);
+    setFailure("");
+    setLoading(false);
+  }, []);
+  const refresh = useCallback(() => {
+    const request = ++version.current;
+    void ai.assistants().then(next => {
+      if (request === version.current) changed(next);
+    }).catch(error => {
+      if (request !== version.current) return;
+      setFailure(errorMessage(error));
+      setLoading(false);
+    });
+  }, [changed]);
+  useEffect(() => {
+    refresh();
+    const stop = listen("zibblu-assistant-settings", refresh);
+    return () => { version.current++; void stop.then(unlisten => unlisten()); };
+  }, [refresh]);
+  return { assistants, loading, failure, changed, retry: () => { setLoading(true); refresh(); } };
+}
+
+type EditOperation = "test" | "save" | "remove";
+const providers = Object.keys(aiProviders) as AiProvider[];
+
+export function AssistantSettings({ assistants, loading, failure, retry, changed, onNotice }: ReturnType<typeof useAssistantDirectory> & {
   onNotice?: (text: string) => void;
 }) {
-  const [editing, setEditing] = useState<AiProvider>();
+  const [selected, setSelected] = useState<AiProvider>();
+  const [busy, setBusy] = useState<EditOperation>();
   const terms = useAiTerms();
-  return <section className="settings-group ai-settings">
-    <div className="ai-settings-head">
-      <h2>{t("AI assistants", "AI 助理")}</h2>
-      <button type="button" className="text-button ai-terms-link" onClick={terms.review}>{aiTermsLabel()}</button>
-    </div>
-    {failure && <p className="inline-error" role="alert">{failure}</p>}
-    {(Object.keys(aiProviders) as AiProvider[]).map(provider => {
-      const details = aiProviders[provider];
-      const assistant = assistants.find(entry => entry.provider === provider);
-      return <div className="ai-settings-provider" key={provider}>
-        <button type="button" className="ai-settings-row" aria-expanded={editing === provider}
-          onClick={() => setEditing(editing === provider ? undefined : provider)}>
-          <ProviderLogo provider={provider} />
-          <span className="ai-settings-name"><strong>{details.label}</strong>
-            <small>{assistant ? "@" + assistant.name + " · " + assistant.model : t("Not configured", "未配置")}</small>
-          </span>
-          <ChevronRight size={16} />
-        </button>
-        {editing === provider && <AssistantEditor provider={provider} assistant={assistant}
+  const provider = selected ?? assistants[0]?.provider ?? providers[0];
+  const assistant = assistants.find(entry => entry.provider === provider);
+  return <>
+    <button type="button" className="text-button ai-terms-link" onClick={terms.review}>{aiTermsLabel()}</button>
+    <section className="settings-group ai-settings">
+      {loading ? <p className="muted" role="status">{t("Loading…", "正在读取…")}</p>
+        : failure ? <div className="settings-feedback">
+          <p className="inline-error" role="alert">{failure}</p>
+          <button type="button" className="button subtle small" onClick={retry}>{actions.retry}</button>
+        </div> : <>
+        <SegmentedControl<AiProvider> label={t("AI services", "AI 服务")} value={provider} className="ai-provider-tabs"
+          onChange={setSelected} disabled={!!busy}
+          options={providers.map(id => {
+            const configured = assistants.find(entry => entry.provider === id);
+            return {
+              value: id, icon: <ProviderLogo provider={id} decorative />,
+              label: <>
+                <strong>{aiProviders[id].label}</strong>
+                <small title={configured?.model} dir="auto">{configured ? "@" + configured.name : t("Not set", "未配置")}</small>
+              </>,
+            };
+          })} />
+        <AssistantEditor key={provider} provider={provider} assistant={assistant} busy={busy} setBusy={setBusy}
           requireTerms={terms.requireAcceptance} saved={(next, removed) => {
-          changed(next);
-          setEditing(undefined);
-          onNotice?.(removed ? t("Assistant removed", "已移除助理") : actions.saved);
-        }} />}
-      </div>;
-    })}
+            changed(next);
+            onNotice?.(removed ? t("Assistant removed", "已移除助理") : actions.saved);
+          }} />
+      </>}
+    </section>
     {terms.dialog}
-  </section>;
+  </>;
 }
 
-function AssistantEditor({ provider, assistant, saved, requireTerms }: {
+function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBusy }: {
   provider: AiProvider; assistant?: Assistant; saved: (assistants: Assistant[], removed?: boolean) => void;
-  requireTerms: () => Promise<boolean>;
+  requireTerms: () => Promise<boolean>; busy?: EditOperation; setBusy: (operation?: EditOperation) => void;
 }) {
   const [name, setName] = useState(assistant?.name ?? aiProviders[provider].name);
   const [model, setModel] = useState(assistant?.model ?? aiProviders[provider].model);
@@ -89,7 +138,8 @@ function AssistantEditor({ provider, assistant, saved, requireTerms }: {
   const key = useRef<HTMLInputElement>(null);
   const modelList = useId();
   const [failure, setFailure] = useState("");
-  const [busy, setBusy] = useState<"save" | "test" | "remove">();
+  const [confirmRemove, setConfirmRemove] = useState(false);
+  const cancelRemove = () => { setConfirmRemove(false); setFailure(""); };
 
   function resetTest() {
     setModels([]);
@@ -105,8 +155,8 @@ function AssistantEditor({ provider, assistant, saved, requireTerms }: {
       const result = await ai.testConnection(provider, baseUrl, key.current?.value.trim() || undefined);
       setModels(result.models);
       setConnection(result.authenticated
-        ? result.models.length ? "Connection verified. Choose a detected model or enter its ID." : "Connection verified. Enter the model ID manually."
-        : "The server responded, but its model list is unavailable. Enter the model ID manually.");
+        ? result.models.length ? t("Connected", "已连接") : t("Connected. No models returned.", "已连接，未返回模型列表。")
+        : t("Server responded. Models unavailable.", "服务有响应，模型列表暂不可用。"));
     } catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(undefined); }
   }
@@ -116,18 +166,27 @@ function AssistantEditor({ provider, assistant, saved, requireTerms }: {
     if (busy) return;
     setBusy("save");
     setFailure("");
-    try { saved(await ai.saveAssistant(provider, name, model, baseUrl, key.current?.value.trim() || undefined)); }
-    catch (error) { setFailure(errorMessage(error)); }
-    finally {
+    try {
+      saved(await ai.saveAssistant(provider, name, model, baseUrl, key.current?.value.trim() || undefined));
+      // A failed validation must not turn the next save into a reuse of the old key.
       if (key.current) key.current.value = "";
-      setBusy(undefined);
-    }
+      resetTest();
+    } catch (error) { setFailure(errorMessage(error)); }
+    finally { setBusy(undefined); }
   }
 
   async function remove() {
     setBusy("remove");
     setFailure("");
-    try { saved(await ai.removeAssistant(provider), true); }
+    try {
+      saved(await ai.removeAssistant(provider), true);
+      setName(aiProviders[provider].name);
+      setModel(aiProviders[provider].model);
+      setBaseUrl("");
+      if (key.current) key.current.value = "";
+      setConfirmRemove(false);
+      resetTest();
+    }
     catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(undefined); }
   }
@@ -135,35 +194,47 @@ function AssistantEditor({ provider, assistant, saved, requireTerms }: {
   return <form className="ai-settings-form" onSubmit={save} autoComplete="off">
     <fieldset className="ai-editor-fields" disabled={!!busy}>
     <div className="ai-settings-fields">
-      <FloatingField label={t("Mention name", "@ 名称")} prefixIcon={<AtSign size={16} />} value={name} onChange={event => setName(event.target.value)} maxLength={32} required />
-      <FloatingField label={t("Model ID", "模型 ID")} value={model} onChange={event => setModel(event.target.value)} maxLength={128} required
+      <FloatingField label={t("Assistant name", "助理名称")} prefixIcon={<AtSign size={16} />} value={name} onChange={event => setName(event.target.value)} maxLength={32} required />
+      <FloatingField label={t("Model", "模型")} value={model} onChange={event => setModel(event.target.value)} maxLength={128} required
         list={models.length ? modelList : undefined} />
       {models.length > 0 && <datalist id={modelList}>{models.map(id => <option key={id} value={id} />)}</datalist>}
     </div>
-    <FloatingField label={t("API key", "API 密钥")} ref={key} type="password" autoComplete="off" spellCheck={false} maxLength={512} required={!assistant}
-        onChange={resetTest} placeholder={assistant ? t("Saved · enter a new key to replace it", "已保存 · 输入新密钥以替换") : t("Paste your provider API key", "粘贴提供商 API 密钥")} />
+    <FloatingField label={assistant ? t("Replace API key", "更换 API 密钥") : t("API key", "API 密钥")} ref={key} type="password" autoComplete="off" spellCheck={false} maxLength={512} required={!assistant}
+        onChange={resetTest} />
     <details className="ai-advanced" open={assistant?.base_url ? true : undefined}>
-      <summary>{t("Advanced connection settings", "高级连接设置")}</summary>
-      <FloatingField label={t("Base URL", "接口地址")} type="url" value={baseUrl} placeholder={aiProviders[provider].base} maxLength={2048}
+      <summary>{t("Connection settings", "连接设置")}</summary>
+      <FloatingField label={t("Service address", "服务地址")} type="url" value={baseUrl} placeholder={aiProviders[provider].base} maxLength={2048}
         onChange={event => { setBaseUrl(event.target.value); resetTest(); }} />
-      <p className="muted">{t("Use the HTTPS API base path. The key is sent to this address when you test or ask the assistant.", "填写 HTTPS API 基础路径。测试连接或向助手提问时，密钥会发送至此地址。")}</p>
+      <p className="muted">{t("Testing or asking sends the key to this address.", "测试连接或提问时，密钥会发往此地址。")}</p>
     </details>
     </fieldset>
     {connection && <p className="muted" role="status">{connection}</p>}
-    {failure && <p className="inline-error" role="alert">{failure}</p>}
+    {!confirmRemove && failure && <p className="inline-error" role="alert">{failure}</p>}
     <div className="ai-settings-actions">
-      <span className="muted"><LockKeyhole size={14} /> {t("Protected by this device", "由系统安全存储保护")}</span>
+      {assistant && <button className="icon-button ai-remove danger" type="button" disabled={!!busy}
+        aria-label={t("Remove assistant", "移除助理")} title={t("Remove assistant", "移除助理")}
+        onClick={() => { setFailure(""); setConfirmRemove(true); }}><Trash2 size={18} /></button>}
+      {assistant && <span className="muted"><LockKeyhole size={14} /> {t("Key stored on this device", "密钥已保存在本机")}</span>}
       <button className="button subtle" type="button" disabled={!!busy} onClick={() => void test()}>
         {busy === "test" ? t("Testing…", "测试中…") : t("Test connection", "测试连接")}
       </button>
-      {assistant && <button className="button subtle" type="button" disabled={!!busy} onClick={() => void remove()}>{t("Remove", "移除")}</button>}
       <button className="button primary" type="submit" disabled={!!busy}>{busy === "save" ? actions.saving : actions.save}</button>
     </div>
+    {confirmRemove && assistant && <Dialog title={t("Remove assistant", "移除助理")} close={cancelRemove} closeDisabled={!!busy}>
+      <p>{t(`Remove @${assistant.name} and its saved API key from this device?`, `从本机移除 @${assistant.name} 及其保存的 API 密钥？`)}</p>
+      {failure && <p className="inline-error" role="alert">{failure}</p>}
+      <div className="dialog-actions">
+        <button className="button subtle" type="button" disabled={!!busy} onClick={cancelRemove}>{actions.cancel}</button>
+        <button className="button danger" type="button" disabled={!!busy} onClick={() => void remove()}>
+          {busy ? t("Removing…", "正在移除…") : t("Remove assistant", "移除助理")}
+        </button>
+      </div>
+    </Dialog>}
   </form>;
 }
 
 const scopes = [
-  { kind: "prompt", labels: ["Prompt only", "仅发送问题"], Icon: MessageSquare },
+  { kind: "prompt", labels: ["No messages", "不附消息"], Icon: MessageSquare },
   { kind: "selected", labels: ["Select messages", "选择消息"], Icon: ListChecks },
   { kind: "recent", labels: ["Recent", "最近消息"], Icon: Clock3 },
 ] as const;
@@ -246,7 +317,7 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
       void answered;
       close();
     } catch (error) {
-      setFailure(errorMessage(error) + t(" Start a new request to retry.", " 请重新发起请求。"));
+      setFailure(errorMessage(error) + t(" Ask again to retry.", " 请重新提问。"));
     } finally {
       setBusy(undefined);
     }
@@ -262,14 +333,14 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
 
   return <Dialog className="ai-request" title={t(`Ask @${assistant.name}`, `向 @${assistant.name} 提问`)} mobilePage closeDisabled={!!busy} close={close}>
     <div className="ai-destination">
-      <ProviderLogo provider={chosenAssistant.provider} />
+      <ProviderLogo provider={chosenAssistant.provider} decorative />
       <div className="ai-destination-info">
         <div className="ai-destination-title">
           <strong>{provider}</strong>
           <span className="ai-model-tag">{chosenAssistant.model}</span>
         </div>
         <small title={preview?.endpoint ?? chosenAssistant.base_url ?? aiProviders[chosenAssistant.provider].base}>
-          {t("Outbound →", "将发送至 →")} {preview?.endpoint ?? chosenAssistant.base_url ?? aiProviders[chosenAssistant.provider].base}
+          {t("Send to", "发送至")} {preview?.endpoint ?? chosenAssistant.base_url ?? aiProviders[chosenAssistant.provider].base}
         </small>
       </div>
     </div>
@@ -319,12 +390,12 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
         <div className="ai-section-line">
           <small className="muted">{t("Up to 3 UTF-8 files · 32 KiB each", "最多添加 3 个 UTF-8 文件，每个不超过 32 KiB")}</small>
           <button type="button" className="button subtle" onClick={() => void pick()} disabled={disabled || files.length >= MAX_FILES}>
-            <Paperclip size={15} />{t("Add text file", "添加文本文件")}{" "}</button>
+            <Paperclip size={15} />{t("Add text file", "添加文本文件")}</button>
         </div>
         {files.length > 0 ? <ul className="ai-file-chips">
           {files.map(file => <li key={file.id}><FileText size={15} /><FileLabel name={file.name} />
             <small>{bytes(file.bytes)}</small>
-            <button className="icon-button" type="button" disabled={disabled} aria-label={"Remove " + file.name}
+            <button className="icon-button" type="button" disabled={disabled} aria-label={t("Remove", "移除") + " " + file.name}
               onClick={() => void remove(file)}><X size={14} /></button>
           </li>)}
         </ul> : null}
@@ -343,7 +414,7 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
           </div>)}
         </details>}
         {preview.snapshot.attachments.length > 0 && <details open>
-          <summary><Paperclip size={15} /> {t("Outbound attachments", "外发附件列表")} <span>{preview.snapshot.attachments.length}</span></summary>
+          <summary><Paperclip size={15} /> {t("Attachments to send", "随问题发送的附件")} <span>{preview.snapshot.attachments.length}</span></summary>
           <ul className="ai-attachment-disclosure">
             {preview.snapshot.attachments.map(att => <li key={`${att.seq}-${att.id}`}>
               <FileLabel name={att.name} />
@@ -351,7 +422,7 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
                 <span>{att.file_type}</span>
                 <span>{decimalSize(att.size)}</span>
                 <span className={att.cached ? "ai-cache-badge cached" : "ai-cache-badge"}>
-                  {att.cached ? t("Cached locally", "本地已缓存") : t("Will download on send", "将按需下载")}
+                  {att.cached ? t("On this device", "已下载") : t("Downloads on send", "发送时下载")}
                 </span>
               </span>
             </li>)}
@@ -364,7 +435,7 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
       </div>}
       {!preview && preparing && <p className="muted" role="status">{t("Preparing content preview…", "正在准备内容预览…")}</p>}
       <div className="ai-request-footer">
-        <p className="ai-visibility-note"><LockKeyhole size={14} />{t("One-time, read-only request. Reply visible only to you.", "本次请求仅限读取，回复仅自己可见。")}</p>
+        <p className="ai-visibility-note"><LockKeyhole size={14} />{t("Read only, just this once. Only you see the reply.", "仅本次可读，回复仅自己可见。")}</p>
         {(failure || previewFailure) && <p className="inline-error" role="alert">{failure || previewFailure}</p>}
         <div className="dialog-actions">
           <button className="button subtle" onClick={close} disabled={!!busy}>{spent ? t("Close", "关闭") : t("Cancel", "取消")}</button>
@@ -416,13 +487,15 @@ export function useAiMessageMenu(failed: (error: unknown) => void) {
   });
 }
 
-export function AiSources({ sources, open, failed }: {
+export function AiSources({ sources, hidden, recalled, open, failed }: {
+  hidden: ReadonlySet<number>; recalled: ReadonlySet<number>;
   sources: AiSource[]; open: (number: number) => void; failed: (error: unknown) => void;
 }) {
   const menu = useRowMenu<HTMLSpanElement>();
-  if (!sources.length) return null;
+  const visible = sources.filter(source => !hidden.has(source.seq) && !recalled.has(source.seq));
+  if (!visible.length) return null;
   return <ul className="ai-sources" aria-label={t("Sources", "来源")}>
-    {sources.map(source => {
+    {visible.map(source => {
       const time = new Date(source.created_at);
       const title = new Intl.DateTimeFormat(appLanguage(), {
         year: "numeric", month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit",
@@ -438,7 +511,7 @@ export function AiSources({ sources, open, failed }: {
         })}
         onClick={event => { if (!selectedText(event.currentTarget)) open(source.number); }}
         onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); open(source.number); } }}>
-        [{source.number}] {source.label} <time dateTime={time.toISOString()} title={title}>{dateTimeLabel(source.created_at)}</time>
+        [{source.number}] {source.label} <ChatTime value={source.created_at} detail={title} />
       </span></li>;
     })}
   </ul>;
@@ -447,16 +520,16 @@ export function AiSources({ sources, open, failed }: {
 export function AiPromptBubble({ prompt, assistantName, sender, menu, builtin = false }: {
   prompt: AiPrompt; assistantName?: string; sender: User; builtin?: boolean; menu?: React.HTMLAttributes<HTMLDivElement>;
 }) {
-  const target = assistantName ? `@${assistantName}` : aiProviders[prompt.provider].label;
-  return <div className="message-row mine ai-prompt-row" tabIndex={menu ? 0 : undefined} aria-haspopup={menu ? "menu" : undefined} {...menu}>
+  const target = `@${assistantName || aiProviders[prompt.provider].label}`;
+  return <div className="message-row mine ai-prompt-row" tabIndex={menu ? 0 : -1} aria-haspopup={menu ? "menu" : undefined} {...menu}>
     <div className="message-body">
       <div className="message-content">
         <div className="bubble ai-prompt-bubble">
-          {!builtin && <><span className="ai-prompt-target">{target}</span>{" "}</>}
+          {!builtin && <><bdi className="ai-prompt-target" title={target}>{target}</bdi>{" "}</>}
           <span>{prompt.prompt_text}</span>
         </div>
       </div>
-      {!builtin && <div className="message-meta">
+      {!builtin && <div className="message-meta ai-prompt-meta">
         <small className="ai-only-you-badge">
           <LockKeyhole size={12} aria-hidden="true" />
           <span>{t("Only visible to you", "仅自己可见")}</span>
@@ -480,7 +553,8 @@ export function AiJobBubble({ job, onCancel, onDismiss, menu }: {
     catch (error) { setAccessError(errorMessage(error)); }
     finally { setBusy(false); }
   }
-  const phaseLabel = job.phase === "searching" ? t("Searching messages…", "正在检索消息…")
+  const phaseLabel = job.phase === "web_searching" ? t("Searching the web…", "正在搜索网页…")
+    : job.phase === "searching" ? t("Searching messages…", "正在搜索消息…")
     : job.phase === "downloading" ? t("Downloading attachment…", "正在下载附件…")
     : job.phase === "preparing" ? t("Analyzing attachment…", "正在分析附件…")
     : t("Generating reply…", "正在生成回复…");
@@ -491,7 +565,7 @@ export function AiJobBubble({ job, onCancel, onDismiss, menu }: {
       ? t(`Chunk ${job.status_text}`, `分块 ${job.status_text}`)
       : undefined;
 
-  return <div className="message-row ai-job-row" tabIndex={menu ? 0 : undefined} aria-haspopup={menu ? "menu" : undefined} {...menu}>
+  return <div className="message-row ai-job-row" tabIndex={menu ? 0 : -1} aria-haspopup={menu ? "menu" : undefined} {...menu}>
     <ProviderLogo provider={job.provider} />
     <div className="message-body">
       <div className="message-content">
@@ -499,19 +573,20 @@ export function AiJobBubble({ job, onCancel, onDismiss, menu }: {
           <CircleAlert className="ai-job-error-icon" size={16} aria-hidden="true" />
           <div className="ai-job-copy">
             <strong>{t("AI request failed", "AI 生成失败")}</strong>
-            <span className="ai-job-error-text">{job.error ? errorMessage(job.error) : t("Could not complete the request.", "请求未能完成。")}</span>
+            <span className="ai-job-error-text">{job.error ? errorMessage(job.error) : t("No reply received.", "未收到回复。")}</span>
           </div>
           {onDismiss && <button type="button" className="icon-button ai-job-cancel"
             aria-label={t("Dismiss failed AI status", "关闭失败提示")} title={t("Dismiss", "关闭")}
             onClick={() => onDismiss(job.id)}><X size={15} /></button>}
         </div> : job.access ? <div className="bubble ai-access-card">
-          <strong>{t("Read another conversation?", "允许读取另一个会话？")} · {job.access.name}</strong>
-          <p>{t("For this task, relevant ordinary messages and attachments from this conversation may be sent to", "本次任务可能向以下提供商发送该会话中相关的普通消息和附件")}</p>
-          <small>{job.access.endpoint} · {t("Only you", "仅自己可见")}</small>
+          <strong>{t(`Allow access to “${job.access.name}”?`, `允许读取「${job.access.name}」的聊天记录？`)}</strong>
+          <p>{t("The assistant may send related messages and attachments from that chat to ", "助手可能将这段聊天中的相关消息和附件发送至 ")}
+            <bdi>{job.access.endpoint}</bdi>{t(".", "。")}</p>
+          <small>{t("Read only, just this once. Only you see this prompt.", "仅本次可读，只有你能看到此提示。")}</small>
           {accessError && <p className="inline-error" role="alert">{accessError}</p>}
           <div className="dialog-actions">
-            <button type="button" className="button subtle" onClick={() => onCancel(job.id)}>{actions.cancel}</button>
-            <button type="button" className="button subtle" disabled={busy} onClick={() => void answerAccess(false)}>{t("Deny", "拒绝")}</button>
+            <button type="button" className="button subtle" onClick={() => onCancel(job.id)}>{t("Cancel task", "取消任务")}</button>
+            <button type="button" className="button subtle" disabled={busy} onClick={() => void answerAccess(false)}>{t("Deny access", "拒绝读取")}</button>
             <button type="button" className="button primary" disabled={busy} onClick={() => void answerAccess(true)}>{t("Allow this time", "仅允许本次")}</button>
           </div>
         </div> : <div className="bubble ai-job-bubble">
@@ -548,8 +623,12 @@ export function ShareAiReply({ reply, members, close, published, destinations = 
   const lockedReaders = useRef<string[] | undefined>(undefined);
   const shareText = reply.text;
   const tooLong = new TextEncoder().encode(shareText.trim()).length > 24 * 1024;
+  const memberIds = new Set(targetMembers.map(user => user.id));
+  const changed = readers.some(id => !memberIds.has(id));
+  const canShare = !posting && !changed && !tooLong && readers.length > 0;
 
   async function post() {
+    if (!canShare) return;
     setPosting(true);
     setFailure("");
     try {
@@ -562,30 +641,49 @@ export function ShareAiReply({ reply, members, close, published, destinations = 
     finally { setPosting(false); }
   }
 
-  return <Dialog title={t("Visible to", "分享给")} mobilePage closeDisabled={posting} close={close}>
-    <p className="muted">{t("Share this reply with the selected chat members. You will also be able to see it.", "将此回复分享给所选成员，你也会同时看到。")}</p>
-    {!!reply.sources?.length && <><p className="muted">{t(
-      "Generated text may contain information from other conversations. Review the reply before sharing. Each recipient sees only sources they can access.",
-      "生成文本可能包含其他会话的信息。请核对正文后再分享。每位接收者只会看到有权限访问的来源。",
-    )}</p><RichMessage text={shareText} /></>}
+  if (builtin && !destinations.length) return <Dialog title={t("Share reply", "分享回复")} mobilePage close={close}>
+    <p className="muted" role="status">{t("No ordinary chats available.", "暂无可以分享的普通会话。")}</p>
+  </Dialog>;
+  return <Dialog className="ai-share-dialog" title={t("Share reply", "分享回复")} mobilePage closeDisabled={posting} close={close}>
+    <details className="ai-share-preview" open={!!reply.sources?.length}>
+      <summary title={t("Show or hide the full reply", "展开或收起完整回复")}>
+        <ProviderLogo provider={reply.provider} />
+        <span className="ai-share-excerpt" dir="auto">{messageSummary(shareText, reply) || t("Preview reply", "预览回复")}</span>
+        <span className="ai-share-full-label">{t("Full reply", "完整回复")}</span>
+        <ChevronRight size={16} aria-hidden />
+      </summary>
+      <RichMessage text={shareText} cacheKey={reply} />
+    </details>
+    {!!reply.sources?.length && <p className="muted">{t(
+      "The reply may include other chats. Sources are only visible to people with access.",
+      "回复可能包含其他聊天内容。来源仅对有权限的人可见。",
+    )}</p>}
     {builtin && <label className="ai-share-target">{t("Conversation", "会话")} <Selector value={target} disabled={posting || !!lockedReaders.current}
       onChange={event => { setTarget(event.currentTarget.value); setReaders([]); }}>
       <option value="">{t("Choose a conversation", "选择会话")}</option>
       {destinations.map(chat => <option key={chat.id} value={chat.id}>{chatName(chat, own!, remarks)}</option>)}
     </Selector></label>}
-    <fieldset className="dialog-contacts" disabled={posting || !!lockedReaders.current}>
-      <legend>{t("Chat members", "会话成员")}</legend>
+    {(!builtin || target) && <fieldset className="dialog-contacts" disabled={posting || !!lockedReaders.current}>
+      <legend>{t("Chat members", "会话成员")}{!!readers.length && !changed && <span role="status">
+        {t(`${readers.length} selected`, `已选 ${readers.length} 人`)}
+      </span>}</legend>
       {targetMembers.map(user => <Choice key={user.id} checked={readers.includes(user.id)} onChange={event => {
           setReaders(event.target.checked ? [...readers, user.id] : readers.filter(id => id !== user.id));
         }}>
-        <span>{displayName(user, remarks)}</span>
+        <PersonAvatar user={user} /><span>{displayName(user, remarks)}</span>
       </Choice>)}
-    </fieldset>
-    {tooLong && <p className="inline-error">{t("Replies up to 24 KiB can be shared.", "最多可分享 24 KiB 的回复。")}</p>}
+    </fieldset>}
+    {changed ? <p className="inline-error" role="alert">{lockedReaders.current
+      ? t("Membership changed. Check the conversation before trying again.", "成员已变动，请先检查会话中的分享结果。")
+      : <>{t("A selected member has left.", "所选成员已离开会话。")}{" "}
+          <button className="text-button" onClick={() => setReaders([])}>{t("Choose again", "重新选择")}</button></>}
+    </p> : <p className="ai-visibility-note"><LockKeyhole size={13} aria-hidden />
+      {t("In this chat, only you and the selected members will see the reply.", "在会话中，仅你和选中的成员可见。")}</p>}
+    {tooLong && <p className="inline-error" role="alert">{t("Replies up to 24 KiB can be shared.", "最多可分享 24 KiB 的回复。")}</p>}
     {failure && <p className="inline-error" role="alert">{failure}</p>}
     <div className="dialog-actions">
-      <button type="button" className="button subtle" disabled={posting} onClick={close}>{t("Close", "关闭")}</button>
-      <button type="button" className="button primary" disabled={posting || tooLong || !readers.length}
+      <button type="button" className="button subtle" disabled={posting} onClick={close}>{actions.cancel}</button>
+      <button type="button" className="button primary" disabled={!canShare}
         onClick={() => void post()}>{posting ? t("Sharing…", "分享中…") : t("Share reply", "分享回复")}</button>
     </div>
   </Dialog>;
@@ -600,9 +698,8 @@ export function AssistantMenu({ id, assistants, active, choose, settings }: {
       {assistants.map((assistant, index) => <button className="ai-mention-option" id={id + "-" + index}
         key={assistant.provider} type="button" role="option" aria-selected={active === index}
         onClick={() => choose(assistant)}>
-        <ProviderLogo provider={assistant.provider} />
+        <ProviderLogo provider={assistant.provider} decorative />
         <span><strong>@{assistant.name}</strong><small>{aiProviders[assistant.provider].label} · {assistant.model}</small></span>
-        {active === index && <CircleCheck size={15} aria-hidden="true" />}
       </button>)}
     </div>
     {assistants.length === 0 && <button className="ai-mention-option" type="button" onClick={settings}>

@@ -16,6 +16,7 @@ type SelectionCallback = extern "C" fn(*mut c_void, i32, *const u8, usize);
 unsafe extern "C" {
     fn zibblu_ios_install(network_changed: extern "C" fn(bool));
     fn zibblu_ios_share(path: *const std::ffi::c_char) -> bool;
+    fn zibblu_ios_open_file(path: *const c_char) -> i32;
     fn zibblu_ios_data_dir(buffer: *mut u8, capacity: usize) -> usize;
     fn zibblu_ios_copy_text(text: *const c_char) -> bool;
     fn zibblu_ios_pick_photo(context: *mut c_void, callback: SelectionCallback);
@@ -89,6 +90,17 @@ pub(crate) fn share_file(path: &Path) -> Result<()> {
         "Could not open the iOS share sheet"
     );
     Ok(())
+}
+
+pub(crate) fn open_file(path: &Path) -> Result<()> {
+    let path = CString::new(path.as_os_str().as_bytes())?;
+    match unsafe { zibblu_ios_open_file(path.as_ptr()) } {
+        1 => Ok(()),
+        0 => anyhow::bail!(
+            "This file type cannot be opened on this device. Try sharing the file instead."
+        ),
+        _ => anyhow::bail!("Could not open the saved file. Try again."),
+    }
 }
 
 pub(crate) fn copy_text(text: &str) -> Result<()> {

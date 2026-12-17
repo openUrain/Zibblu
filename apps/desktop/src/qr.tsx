@@ -1,10 +1,10 @@
-import { Camera, ImageUp } from "lucide-react";
+import { Camera, ImageUp } from "./icons";
 import { useContext, useEffect, useRef, useState } from "react";
 import jsQR from "jsqr";
 import QRCode from "qrcode";
 import { api, errorMessage } from "./api";
 import type { GroupPreview, PrivateCode, Session, User } from "./api";
-import { Avatar, Dialog, People, PersonAvatar, dateTimeLabel, displayName, messageTimeLabel } from "./common";
+import { Avatar, Dialog, People, PersonAvatar, ChatTime, displayName } from "./common";
 import { ios } from "./ios";
 import { mobile } from "./platform";
 import { t } from "./locale";
@@ -21,29 +21,33 @@ export function ShareQr({ code, server, close }: { code: SharedCode; server: str
 }
 
 export function QrContent({ code, server }: { code: SharedCode; server: string }) {
+  const { kind, value, expiresAt } = code;
   const [image, setImage] = useState("");
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     let current = true;
-    const url = new URL("zibblu://" + code.kind);
+    setImage("");
+    setError("");
+    const url = new URL("zibblu://" + kind);
     url.searchParams.set("server", server);
-    url.searchParams.set("v", code.value);
+    url.searchParams.set("v", value);
     QRCode.toDataURL(url.toString(), { width: 320, margin: 2, errorCorrectionLevel: "M" })
       .then(value => { if (current) setImage(value); })
       .catch(() => { if (current) setError(t("Could not generate this QR code.", "无法生成此二维码。")); });
-    const tick = code.expiresAt ? window.setTimeout(() => setNow(Date.now()), Math.max(0, code.expiresAt - Date.now())) : undefined;
-    return () => { current = false; window.clearInterval(tick); };
-  }, [code, server]);
-  const expired = code.expiresAt !== undefined && now >= code.expiresAt;
+    const tick = expiresAt ? window.setTimeout(() => setNow(expiresAt), Math.max(0, expiresAt - Date.now())) : undefined;
+    return () => { current = false; window.clearTimeout(tick); };
+  }, [kind, value, expiresAt, server]);
+  const expired = expiresAt !== undefined && now >= expiresAt;
   return <div className="qr-content">
       {error && <p className="inline-error" role="alert">{error}</p>}
       {expired
         ? <p role="status">{t("This QR code expired.", "此二维码已过期。")}</p>
-        : image && <img className="qr-image" src={image} alt={t("Zibblu QR code", "Zibblu 二维码")} />}
+        : image ? <img className="qr-image" src={image} alt={code.name} />
+        : !error && <p role="status">{t("Creating QR code…", "正在生成二维码…")}</p>}
       {code.kind === "private" && !expired &&
         <p>{t("Anyone with this code on the allowed LAN can join. They receive messages sent after they join.", "允许的局域网内，持有此二维码的人都可以加入。对方只能收到加入后发送的消息。")}</p>}
-      {code.expiresAt && !expired && <p className="muted">{t("Expires", "到期时间")}{" "}{code.kind === "private" ? messageTimeLabel(code.expiresAt) : dateTimeLabel(code.expiresAt)}
+      {code.expiresAt && !expired && <p className="muted">{t("Expires", "到期时间")}{" "}<ChatTime value={code.expiresAt} />
       </p>}
   </div>;
 }
@@ -66,18 +70,24 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
   const video = useRef<HTMLVideoElement>(null);
   const mounted = useRef(true);
 
-  useEffect(() => () => { mounted.current = false; }, []);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
 
   async function decode(text: string) {
     setCamera(false);
     setBusy(true);
     setFailure("");
+    const invalid = t("This is not a Zibblu QR code.", "这不是 Zibblu 二维码。");
+    const invalidPrivate = t("This private QR code is invalid.", "此私密聊天二维码无效。");
     try {
-      if (text.length > 4096) throw new Error("This is not a Zibblu QR code.");
-      const url = new URL(text);
+      if (text.length > 4096) throw new Error(invalid);
+      let url: URL;
+      try { url = new URL(text); } catch { throw new Error(invalid); }
       const value = url.searchParams.get("v");
-      if (url.protocol !== "zibblu:" || !value) throw new Error("This is not a Zibblu QR code.");
-      if (url.searchParams.get("server") !== session.server) throw new Error("This code belongs to a different Zibblu server.");
+      if (url.protocol !== "zibblu:" || !value) throw new Error(invalid);
+      if (url.searchParams.get("server") !== session.server) throw new Error(t("This code belongs to a different Zibblu server.", "此二维码属于其他 Zibblu 服务器。"));
       if (url.hostname === "login" && mobile) {
         const [id, key, extra] = value.split(".");
         if (extra !== undefined || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(id) || !/^[0-9a-f]{64}$/i.test(key)) {
@@ -86,23 +96,24 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
         if (mounted.current) setResult({ kind: "login", id, key });
       } else if (url.hostname === "contact") {
         const user = await api.findUser(value);
-        if (user.id === session.user.id) throw new Error("This is your own contact code.");
+        if (user.id === session.user.id) throw new Error(t("This is your own contact code.", "这是你自己的好友二维码。"));
         if (mounted.current) setResult({ kind: "contact", user });
       } else if (url.hostname === "group") {
         const group = await api.groupPreview(value);
         if (mounted.current) setResult({ kind: "group", group, code: value });
       } else if (url.hostname === "private") {
-        const code = JSON.parse(value) as PrivateCode;
+        let code: PrivateCode;
+        try { code = JSON.parse(value); } catch { throw new Error(invalidPrivate); }
         if (!code || typeof code.room !== "string" || typeof code.expires_at !== "number") {
-          throw new Error("This private QR code is invalid.");
+          throw new Error(invalidPrivate);
         }
-        if (code.expires_at <= Date.now()) throw new Error("This private QR code expired.");
+        if (code.expires_at <= Date.now()) throw new Error(t("This private QR code expired.", "此私密聊天二维码已过期。"));
         setResult({ kind: "private", code });
       } else {
-        throw new Error("This is not a Zibblu QR code.");
+        throw new Error(invalid);
       }
     } catch (error) {
-      if (mounted.current) setFailure(error instanceof Error ? error.message : errorMessage(error));
+      if (mounted.current) setFailure(errorMessage(error));
     } finally {
       if (mounted.current) setBusy(false);
     }
@@ -154,7 +165,7 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
       const bitmap = await createImageBitmap(new Blob([bytes], { type: "image/png" }));
       try {
         const text = readImage(document.createElement("canvas"), bitmap, bitmap.width, bitmap.height);
-        if (!text) throw new Error("No QR code was found in this image.");
+        if (!text) throw new Error(t("No QR code was found in this image.", "没有在图片中识别到二维码。"));
         if (mounted.current) await decode(text);
       } finally { bitmap.close(); }
     } catch (error) { if (mounted.current) setFailure(errorMessage(error)); }
@@ -162,8 +173,8 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
   }
 
   async function startCamera() {
-    if (!ios) { setCamera(!camera); return; }
     setFailure("");
+    if (!ios) { setCamera(!camera); return; }
     setBusy(true);
     try {
       const code = await api.scanIosQr();
@@ -194,20 +205,26 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
     } finally { if (mounted.current) setBusy(false); }
   }
 
+  const name = result?.kind === "contact" ? displayName(result.user, remarks) : "";
   return <Dialog title={t("Scan a QR code", "扫一扫")} mobilePage closeDisabled={busy} close={close}>
     <div className="qr-content">
       {camera && <video className="qr-camera" ref={video} muted playsInline />}
       {result ? <>
-        {result.kind === "contact" && <><PersonAvatar user={result.user} large /><strong>{displayName(result.user, remarks)}</strong></>}
-        {result.kind === "group" && <><Avatar name={result.group.title} group large />
-          <strong>{result.group.title}</strong><p>{result.group.member_count}{t("members · New messages only", "位成员 · 仅接收新消息")}</p></>}
+        {result.kind === "contact" && <><PersonAvatar user={result.user} large />
+          {name === result.user.handle || name === "@" + result.user.handle
+            ? <strong>@{result.user.handle}</strong>
+            : <><strong>{name}</strong><small>@{result.user.handle}</small></>}</>}
+        {result.kind === "group" && <><Avatar seed={result.group.id} name={result.group.title} large />
+          <strong>{result.group.title}</strong><p>{result.group.member_count}{t(" members · New messages only", " 位成员 · 仅接收新消息")}</p></>}
         {result.kind === "private" && <p>{t("Join this temporary private chat over the local network.", "通过局域网加入此临时私密聊天。")}</p>}
         {result.kind === "login" && <p>{t(`Allow the computer to sign in as ${session.user.handle}?`, `允许这台电脑以 ${session.user.handle} 的身份登录？`)}</p>}
         <button className="button primary" disabled={busy} onClick={() => void confirm()}>
-          {result.kind === "login" ? t("Approve sign-in", "确认登录") : result.kind === "contact" ? t("View profile", "查看资料") : t("Join chat", "加入聊天")}
+          {busy ? t("Working…", "处理中…") : result.kind === "login" ? t("Approve sign-in", "确认登录")
+            : result.kind === "contact" ? t("View profile", "查看资料") : result.kind === "private"
+              ? t("Join private chat", "加入私密聊天") : t("Join group", "加入群聊")}
         </button>
       </> : <div className="qr-actions">
-        <button className="button subtle" disabled={busy} onClick={() => void startCamera()}>
+        <button className={camera ? "button subtle" : "button primary"} disabled={busy} onClick={() => void startCamera()}>
           <Camera size={21} /> {camera ? t("Stop camera", "关闭相机") : t("Use camera", "打开相机")}
         </button>
         <button className="button subtle" disabled={busy} onClick={() => void image()}>

@@ -5,7 +5,7 @@ import { createServer } from "vite";
 const vite = await createServer({ configFile: false, server: { watch: null }, appType: "custom" });
 after(() => vite.close());
 const { renderMessage, messageSummary, conversationSummary, safeWebUrl } = await vite.ssrLoadModule("/src/rich-markdown.ts");
-const { ChatHistoryCache } = await vite.ssrLoadModule("/src/chat-history-cache.ts");
+const { ChatHistoryCache, historyVersion } = await vite.ssrLoadModule("/src/chat-history-cache.ts");
 
 function walk(node, fn) {
   if (node) {
@@ -25,6 +25,49 @@ function text(tree) {
   walk(tree, node => { if (node.type === "text") parts.push(node.value); });
   return parts.join("");
 }
+
+test("linked source numbers require an unambiguous annotation and cannot modify cached chat text", () => {
+  const key = {};
+  const url = "https://example.org/report";
+  const source = "山🌅[1]，再看【2】 [3]。";
+  const plain = renderMessage(source, key);
+  const cited = renderMessage(source, key, [{ url, marks: [[2,5],[8,11]] }]);
+  assert.equal(text(cited), source);
+  assert.deepEqual(elements(cited, "a").map(link => [text(link), link.properties.href]), [["[1]",url],["【2】",url]]);
+  assert.equal(elements(plain, "a").length, 0);
+  assert.equal(renderMessage(source, key), plain);
+  assert.equal(messageSummary(source, key), source);
+  const invalid = renderMessage(source, key, [
+    { url, marks: [[2,5], [0,2], [8,12], [-1,4]] },
+    { url: "https://example.net/", marks: [[2,5]] },
+    { url: "javascript:hello", marks: [[8,11]] },
+  ]);
+  assert.equal(elements(invalid, "a").length, 0);
+});
+
+test("web annotations leave formulas, code and existing Markdown links alone", () => {
+  const source = "`[1]` / [[1]](https://example.net/) / $[1]$ / **[[1]]**";
+  const marks = [...source.matchAll(/\[1\]/g)].map(match => [match.index, match.index + 3]);
+  marks[3] = [marks[3][0] - 1, marks[3][1] + 1];
+  const cited = renderMessage(source, {}, [{ url: "https://example.org", marks }]);
+  const links = elements(cited, "a");
+  assert.deepEqual(links.map(link => link.properties.href), ["https://example.net/", "https://example.org/"]);
+  assert.equal(text(links[1]), "[[1]]");
+  assert.equal(elements(elements(cited,"code")[0],"a").length, 0);
+});
+
+test("the on-demand highlighter keeps code literal and falls back on large or unknown input", async () => {
+  const { highlight } = await vite.ssrLoadModule("/src/code-highlighter.ts");
+  const source = 'const example = "<img src=x onerror=example()>";';
+  const highlighted = highlight("JS", source);
+  assert.equal(text(highlighted), source);
+  assert.ok(elements(highlighted, "span").length > 0);
+  assert.equal(elements(highlighted, "img").length, 0);
+  assert.deepEqual(highlighted.children, highlight("javascript", source).children);
+  assert.equal(highlight("unknown-language", source), undefined);
+  assert.equal(highlight("js", "a".repeat(8193)), undefined);
+  assert.equal(text(highlight("js", "a".repeat(8192))), "a".repeat(8192));
+});
 
 test("math delimiters keep prices, escapes and code literal", () => {
   const source = [
@@ -95,18 +138,36 @@ test("normal rendering is cached by record and content; complex inputs fall back
   assert.equal(renderMessage("|" + " h |".repeat(48) + "\n|" + " --- |".repeat(48) + "\n" + "| x |\n".repeat(40)), null);
 });
 
+test("reopening a mixed chat never seeds old media after an update, a new message or a group rejoin", () => {
+  const history = new ChatHistoryCache();
+  const chat = { latest_seq: 72, preview_seq: 72, joined_after: 2 };
+  const version = historyVersion(1, chat);
+  const items = Array.from({ length: 70 }, (_, i) => ({ seq: 72 - i, text: null, attachment: { id: String(i) } }));
+  history.save("room", version, { items, has_more: false });
+  assert.deepEqual(history.get("room", version), { items: items.slice(0, 60), has_more: true });
+  assert.equal(history.get("room", historyVersion(2, chat)), undefined);
+  assert.equal(history.get("room", historyVersion(1, { ...chat, latest_seq: 73 })), undefined);
+  assert.equal(history.get("room", historyVersion(1, { ...chat, joined_after: 40 })), undefined);
+  assert.equal(history.get("room", historyVersion(1, { ...chat, preview_seq: 74 })), undefined);
+  history.retain(new Set(["other"]));
+  assert.equal(history.get("room", version), undefined);
+  history.save("room", version, { items, has_more: false });
+  history.discard("room");
+  assert.equal(history.get("room", version), undefined);
+});
+
 test("history refresh reuses unchanged rendering by conversation, sequence and source", () => {
   const history = new ChatHistoryCache();
   const previous = { seq: 1, text: "**source**" };
   const refreshed = { ...previous };
-  history.save("first", { items: [previous], has_more: false });
+  history.save("first", "1/1/", { items: [previous], has_more: false });
   const tree = renderMessage(previous.text, previous);
-  history.save("first", { items: [refreshed], has_more: false });
+  history.save("first", "2/1/", { items: [refreshed], has_more: false });
   assert.strictEqual(renderMessage(refreshed.text, refreshed), tree);
   const updated = { ...refreshed, text: "*edited*" };
-  history.save("first", { items: [updated], has_more: false });
+  history.save("first", "3/1/", { items: [updated], has_more: false });
   assert.notStrictEqual(renderMessage(updated.text, updated), tree);
   const other = { ...refreshed };
-  history.save("second", { items: [other], has_more: false });
+  history.save("second", "1/1/", { items: [other], has_more: false });
   assert.notStrictEqual(renderMessage(other.text, other), tree);
 });

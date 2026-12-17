@@ -15,10 +15,10 @@ Small, durable decisions only. Add a dated entry when an actual choice changes; 
 | D-009 | M2 uses short-lived account-bound device certificates, signed per-account approval, and a temporary room coordinated by the initiating device. Managed sites can opt in to routed private subnets. | Invitations and QR joins work across devices without sending private content through the account service. | Accepted |
 | D-010 | Normal group QR admission grants access from the message sequence recorded at join. | New members see post-join messages and attachments. | Accepted |
 | D-011 | M3 sends a one-use snapshot directly to a configured provider. Replies start in local memory; sharing requires a separate explicit normal-chat post. | The authorization covers a single inference request and the user controls group visibility. | Accepted |
-| D-012 | `docs/DESIGN_SYSTEM.md` defines the corresponding Windows, iPhone and iPad WeChat interfaces as the interaction baseline under Issue #54. Zibblu keeps its original assets and **Lavender** identity. Exact brand HEX pending visual approval. | Platform-specific layouts and system behaviors make everyday tasks familiar. | Accepted |
-| D-013 | **Chat and profile/settings reference WeChat**; keep existing Zibblu message bubbles. Desktop uses three panes; phone four bottom tabs; tablet two panes; maintain native platform fonts and gestures. | Preserve familiar interaction logic while avoiding destructive bubble redesign or pixel-identical platform copies. | Accepted |
+| D-012 | `docs/DESIGN_SYSTEM.md` defines the corresponding Windows, iPhone and iPad WeChat interfaces as the interaction baseline under Issue #54. Zibblu keeps its original assets. D-022 supersedes the original color choice. | Platform-specific layouts and system behaviors make everyday tasks familiar. | Accepted |
+| D-013 | **Chat and profile/settings reference WeChat**. D-022 updates the message bubbles. Desktop uses three panes; phone four bottom tabs; tablet two panes; maintain native platform fonts and gestures. | Preserve familiar interaction logic while avoiding destructive bubble redesign or pixel-identical platform copies. | Accepted |
 | D-014 | **Files view lists only non-inline-previewable/download-required ordinary attachments.** Photos/videos live in chat media history. File cards and in-chat transfer progress follow WeChat; management and media viewer capabilities follow QQ. | Separate media discovery from downloadable documents; combine QQ efficiency with a quiet chat surface. | Accepted |
-| D-015 | Normal UI is **light with subtle Lavender tint**; M2 private mode remains independently dark. Mostly flat, small-radius controls; glass only for overlays, line icons with filled selected state, natural restrained motion. | Maintain usability, legibility and consistent appearance without overdecorating. | Accepted |
+| D-015 | Normal UI is **light** with the palette in D-022. M2 private mode remains independently dark. Small-radius controls, translucent surfaces with opaque fallbacks, line icons with filled selected state and restrained motion. | Maintain usability, legibility and consistent appearance without overdecorating. | Accepted |
 | D-016 | Keep AI visually integrated in ordinary chat, with explicit one-shot authorization; forbid excess ornamentation, crowded controls and inconsistent interaction logic. | Visual simplicity must not conceal M2 safety or M3 disclosure states. | Accepted |
 
 
@@ -55,6 +55,18 @@ Small, durable decisions only. Add a dated entry when an actual choice changes; 
 [Issue #157](https://github.com/openUrain/Zibblu/issues/157) 确认方案 A。Windows AI 默认提供只读自主检索，由安装流程或应用内入口披露外发范围并取得当前条款版本的同意。普通聊天中主动提交 `@名称` 默认仅授权当前普通会话，跨普通会话仍须对具体会话授予本次权限。
 
 [Issue #160](https://github.com/openUrain/Zibblu/issues/160) 升级 Windows AI 条款至第 2 版：对已接受第 2 版条款的用户，在内置「Zibblu 助手」中主动提交问题不再重复弹出单次发送确认或跨普通会话授权卡片；如需检索普通聊天，须在当次提问输入区显式关联目标普通会话，由后端固定本次任务的会话范围（不通过提问文本子串自动扩权，且发送后清空避免跨任务复用）；未接受最新条款仍由后端阻断外发，普通聊天 `@名称` 跨会话单次授权、账号与成员权限校验及 M2 私密会话隔离保持不变。
+
+## D-022 · 2026-12-15 · 应用内蓝白配色与消息密度
+
+按 Owner 确认，普通界面采用 openUrain 蓝白配色，保留原创双气泡图标与独立的深色私密模式。采用浅蓝玻璃背景，个人缺省头像用灰底首字，群头像按首次入群顺序拼接至多四位当前成员的头像。按钮仅在悬停时改变外观，保留键盘焦点与选择状态。本方消息使用纯色亮蓝底，接收消息使用白底，Markdown 框分别用近白和浅灰。缩减气泡内边距，保留正文行高与消息间距。此决定更新 D-012、D-013、D-015 和 D-019 中的配色与气泡约定。具体数值见 [设计规范](DESIGN_SYSTEM.md)。
+
+## D-023 · 2026-12-15 · 桌面材质、会话识别和普通文件操作
+
+本项更新 D-022 中的窗口背景、默认头像和按钮反馈。Windows 左栏与顶栏使用中性半透明材质，内容面板保持实色。个人缺省头像使用明暗分面的半身像，群头像保留成员拼图，内置助手使用应用图标。免打扰会话的未读提示收至头像右上角。普通文件在桌面端收到时自动下载到受管目录，在移动端按需下载。打开时提供只读副本，另存为写到用户选择的外部位置。详情见[设计规范](DESIGN_SYSTEM.md)与[附件边界](SECURITY.md)。
+
+## D-024 · 2026-12-16 · 桌面登录、设置与文件中心
+
+登录、添加服务器和设置采用固定尺寸单卡片。首次登录使用密码或扫码，后续按当前服务器选择头像。桌面端可保留多份受保护的免密凭据。切换不撤销，退出只处理当前账号，启动页可逐个移除。自建服务可在 `/icon.ico` 公开图标。服务器栏的固定加号添加服务，账号区的加号添加当前服务的账号。设置是可独立移动的双栏窗口，通用排在首位。文件中心按可用宽度排布固定卡片，窄屏和会话详情仍使用列表。适用范围见[安全说明](SECURITY.md)和[设计规范](DESIGN_SYSTEM.md)。
 
 ## Open decisions
 

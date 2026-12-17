@@ -1,6 +1,7 @@
-import { ChevronDown } from "lucide-react";
+import { ChevronDown } from "./icons";
 import { useEffect, useId, useRef, useState } from "react";
 import type { ReactNode } from "react";
+import { usePopupDismiss } from "./use-popup-dismiss";
 
 type Choice = { label: string; icon?: ReactNode; run: () => void };
 
@@ -12,16 +13,14 @@ export function MediaSplitButton({ label, menuLabel, children, choices, run, dis
   const root = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
   const options = useRef<HTMLDivElement>(null);
+  const lastOnOpen = useRef(false);
   const id = useId();
 
+  usePopupDismiss(open && !disabled, root, setOpen);
   useEffect(() => {
     if (!open || disabled) return;
-    options.current?.querySelector("button")?.focus();
-    function outside(event: globalThis.PointerEvent) {
-      if (event.target instanceof Node && !root.current?.contains(event.target)) setOpen(false);
-    }
-    document.addEventListener("pointerdown", outside);
-    return () => document.removeEventListener("pointerdown", outside);
+    options.current?.querySelector<HTMLButtonElement>(lastOnOpen.current ? "button:last-child" : "button")?.focus();
+    lastOnOpen.current = false;
   }, [disabled, open]);
 
   function dismiss() {
@@ -30,19 +29,28 @@ export function MediaSplitButton({ label, menuLabel, children, choices, run, dis
   }
 
   return <div ref={root} className={`media-split-button ${className}`}
-    onBlur={event => {
-      if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
-    }}
     onKeyDown={event => {
       if (event.key === "Escape" && open) {
         event.preventDefault();
         event.stopPropagation();
         dismiss();
+        return;
       }
-      if (event.key === "ArrowDown" && event.target === toggle.current) {
+      const down = event.key === "ArrowDown";
+      const up = event.key === "ArrowUp";
+      if ((down || up) && event.target === toggle.current && !open) {
         event.preventDefault();
-        if (open) options.current?.querySelector("button")?.focus();
-        else setOpen(true);
+        lastOnOpen.current = up;
+        setOpen(true);
+        return;
+      }
+      if (open && (down || up || event.key === "Home" || event.key === "End")) {
+        event.preventDefault();
+        const items = Array.from(options.current!.querySelectorAll("button"));
+        const index = items.findIndex(item => item === event.target);
+        const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+          : (index + (up ? -1 : 1) + items.length) % items.length;
+        items[next]?.focus();
       }
     }}>
     <button type="button" aria-label={label} title={label} aria-pressed={pressed}
@@ -50,8 +58,8 @@ export function MediaSplitButton({ label, menuLabel, children, choices, run, dis
     <button ref={toggle} type="button" className="media-split-toggle" aria-label={menuLabel} title={menuLabel}
       aria-controls={id} aria-expanded={open && !disabled} disabled={disabled || choices.length === 0}
       onClick={() => setOpen(value => !value)}><ChevronDown size={14} aria-hidden /></button>
-    <div id={id} ref={options} className="media-split-options" hidden={!open || disabled}>
-      {choices.map(choice => <button key={choice.label} type="button" onClick={() => {
+    <div id={id} ref={options} role="group" aria-label={menuLabel} className="media-split-options" hidden={!open || disabled}>
+      {choices.map(choice => <button key={choice.label} type="button" aria-current={pressed && choice.label === label} onClick={() => {
         dismiss();
         choice.run();
       }}>{choice.icon}{choice.label}</button>)}

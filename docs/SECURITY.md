@@ -40,6 +40,7 @@ The desktop resolves and verifies the destination before each hop, pins the veri
 ## AI least privilege
 
 - The app presents versioned AI terms covering third-party data handling and potential charges. Windows Setup also shows these terms; silent and passive installs record no acceptance. All native clients require local acceptance of the current terms before model discovery or sending a provider request. iOS uses the reviewed selection flow for each request. Each submitted `@assistant` question in an ordinary chat authorizes default retrieval in its current ordinary conversation, while other conversations require fresh per-task approval. In the built-in Windows Zibblu Assistant, once the user has accepted the current AI terms version, actively submitting a question authorizes that single request to contact the configured provider without repeating per-request or per-conversation confirmation cards; any ordinary conversation retrieval is fixed by the backend to the exact ordinary conversations explicitly attached to that request in the composer (subject to account isolation, membership checks, M2 private-session exclusion, and cancellation on private transition), with no dynamic cross-chat expansion or prompt-substring auto-approval. Prior approvals and earlier assistant messages are not included in a new request. Explicit selection continues to use an immutable scoped snapshot of the selected data.
+- Windows web search is a distinct, single-request task. The user turns on the magnifying glass in Zibblu Assistant for the current prompt. Native checks require the current AI terms, an eligible provider endpoint and model, and an empty set of chat attachments. No previous messages, files, local retrieval tools or other conversation context are sent. The provider may pass queries to a search service and charge for searches. Zibblu requires search evidence and web citations. Links open only when activated. Sharing the reply text can include its inline links. The separate web-source list stays local.
 - Autonomous retrieval uses bounded searches and validated source references. The model cannot supply database queries or paths. Every operation checks the account, conversation, task and source. Search never indexes private LAN content. A shared reply delivers source metadata only to recipients with current access, and opening a source rechecks its availability.
 - No modify/delete APIs, shell execution, silent posting or ongoing background collection.
 - Use read-only file handles for selected attachments and guard against path traversal, symlinks and scope expansion at the capability boundary.
@@ -61,7 +62,9 @@ The desktop resolves and verifies the destination before each hop, pins the veri
 
 M1 使用 Argon2id 保存密码摘要。服务端保存会话令牌和安装设备凭据的摘要，并将会话绑定至账号、平台、有效设备及当前 feed epoch。Windows 和 Linux 会话有效期为七天。Android 和 iOS 会话有效期为 90 天，在恢复或同步确认时续期，并受服务端设备闲置与退役策略约束。同平台重新登录会撤销前一个令牌。旧客户端缺省平台按 Windows 处理。迁移保留每个账号最近的有效旧会话及所有设备和投递记录。
 
-Windows 通过用户范围 DPAPI 保存凭据，Linux 使用桌面 Secret Service，Android 使用 Android Keystore，iOS 使用 Keychain。WebView 只收到账号卡片字段。客户端恢复会话时先向原服务校验身份和设备，再打开本地资料。退出清除保存的令牌并尝试撤销在线会话，退役会撤销该设备的会话和投递任务。
+Windows 通过用户范围 DPAPI 保存凭据，Linux 使用桌面 Secret Service，Android 使用 Android Keystore，iOS 使用 Keychain。WebView 只收到账号卡片字段。客户端恢复会话时先向原服务校验身份和设备，再打开本地资料。桌面端在同一用户的受保护存储中按服务源、账号 ID 保存多份登录凭据。选头像或确认已保存身份均须向对应服务验证。输入建议只读当前服务器的已存身份，不另存密码。切换账号保留原凭据。退出登录移除当前凭据并尝试撤销在线会话，忘记账号只移除该条本机快捷登录。退役会撤销该设备的会话和投递任务。
+
+可接触已解锁电脑的人也可以使用未过期的快捷登录。共用设备上请退出登录，并在账号选择页忘记不再使用的身份。服务器地址、可选备注和公开图标存放在普通本机配置中，备注不应包含秘密。图标由服务器提供，客户端限制响应大小并解码为 PNG。请以真实域名判断服务身份。
 
 电脑二维码只包含短期授权凭据，兑换凭据由电脑原生端保存。手机使用当前服务上的有效登录确认授权，电脑再确认账号。二维码两分钟后失效且只能兑换一次。手机退出或同平台被替换后，服务端会删除由该会话批准的待兑换二维码。
 
@@ -82,6 +85,10 @@ SQLite 落盘后才发送元数据 ACK。完整保存并校验长度和 SHA-256 
 Local attachment paths come from a native picker, an explicitly confirmed drop, or a confirmed Windows File Explorer paste. The native app holds the path list behind a single-use ticket and reads files under the current OS account when the user confirms. Pasted images supply bounded image bytes, without a path. Client-side previews of original attachments use the same authenticated chunk access as downloads. Image previews check SHA-256 and serve a content type derived from the validated bytes with `nosniff`. Image decoding is limited by input size, dimensions and decoded pixels. Animations are limited to 240 frames and 64 million canvas pixels in total. The app does not extract received archives.
 
 Windows 附件仅对原生保存对话框确认的现有普通文件授权覆盖。发布前复核目标的文件标识、大小与最后写入时间，再以同目录已经校验 SHA-256 并同步的暂存文件执行一次替换。新路径维持禁止覆盖。权限不足、文件锁或空间不足等失败会保留原件，并提供重试入口。替换成功后才记录保存完成。
+
+文件夹图标只定位应用生成的同名只读副本。该入口不启动文件，不采用上一次另存的目标，也不把受管原件路径交给前端。Windows 视频导出从已校验的本机原片读取。媒体探测、波形、缩略图和渲染共用本地容器白名单。系统对话框选择新路径，应用复核当前授权后写入独立文件，保留已有同名文件。
+
+自动下载不自动打开附件。点击打开前校验消息所属窗口、会话可见性和当前账号。用独立临时目录生成副本，复核长度及 SHA-256，再设为只读。桌面端仅允许指定格式交给关联程序，Windows 为查看副本写入网络来源标记。另存目标须在应用数据目录之外。在支持命名流的 Windows 目标卷上，另存时先为临时文件写入 `Zone.Identifier`，写入失败则停止替换。移动端重复打开或分享同一条消息时可复用经再次核验的只读副本，交给外部应用前复核会话和账号仍有权限。外部查看器拿不到受管文件路径。清理仅针对仍由应用识别的未修改只读副本，外部应用锁定、改写或另行复制的文件以及异常退出后的临时文件可能保留。
 
 Contact approval can only be performed by the recipient. Recall can only be performed by the original sender within five minutes according to server time. Recalled attachments are unavailable through the service, and the app keeps a notice in the timeline. Copies already saved by a recipient remain on that device.
 

@@ -308,6 +308,15 @@ struct ApprovedAttachment {
     cached: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AiTask {
+    Selected,
+    #[cfg(full_client)]
+    Agent,
+    #[cfg(full_client)]
+    WebSearch,
+}
+
 struct Approval {
     id: Uuid,
     conversation_id: Uuid,
@@ -317,11 +326,26 @@ struct Approval {
     messages: Vec<AiMessage>,
     files: Vec<AiFile>,
     attachments: Vec<ApprovedAttachment>,
-    autonomous: bool,
+    task: AiTask,
     #[cfg(full_client)]
     effort: Option<String>,
     #[cfg(full_client)]
     authorized_chats: Vec<agent::AuthorizedChat>,
+}
+
+impl Approval {
+    fn initial_phase(&self) -> &'static str {
+        match self.task {
+            #[cfg(full_client)]
+            AiTask::WebSearch => "web_searching",
+            #[cfg(full_client)]
+            AiTask::Agent if self.conversation_id != zibblu_core::ZIBBLU_ASSISTANT
+                || !self.authorized_chats.is_empty() => "searching",
+            _ if self.attachments.iter().any(|item| !item.cached) => "downloading",
+            _ if !self.attachments.is_empty() => "preparing",
+            _ => "generating",
+        }
+    }
 }
 
 struct ActiveAiJob {
@@ -838,7 +862,7 @@ pub(crate) async fn ai_prepare(
             messages: encoded_messages,
             files,
             attachments: approved_attachments,
-            autonomous: false,
+            task: AiTask::Selected,
             #[cfg(full_client)]
             effort: None,
             #[cfg(full_client)]
@@ -877,6 +901,10 @@ async fn start_ai_job(
 ) -> CommandResult<SentPrompt> {
     crate::ai_terms::require_accepted(state.data_dir())?;
     #[cfg(full_client)]
+    if approved.task == AiTask::WebSearch {
+        agent::validate_web_search(&approved)?;
+    }
+    #[cfg(full_client)]
     let ai_history = state.ai_history.lock().await;
     let conversation_id = approved.conversation_id;
     ensure_available(state, &client, conversation_id, conversation_id).await?;
@@ -896,21 +924,6 @@ async fn start_ai_job(
 
     let prompt_id = Uuid::new_v4();
     let created_at = client.server_now();
-    let has_uncached = approved.attachments.iter().any(|item| !item.cached);
-    #[cfg(full_client)]
-    let autonomous_search = approved.autonomous
-        && (conversation_id != zibblu_core::ZIBBLU_ASSISTANT || !approved.authorized_chats.is_empty());
-    #[cfg(not(full_client))]
-    let autonomous_search = approved.autonomous;
-    let initial_phase = if autonomous_search {
-        "searching"
-    } else if has_uncached {
-        "downloading"
-    } else if !approved.attachments.is_empty() {
-        "preparing"
-    } else {
-        "generating"
-    };
     let cancelled = Arc::new(AtomicBool::new(false));
     let cancel_notify = Arc::new(Notify::new());
     let (cancel_tx, cancel_rx) = watch::channel(false);
@@ -930,7 +943,7 @@ async fn start_ai_job(
                 prompt_id,
                 conversation_id,
                 provider,
-                phase: initial_phase.into(),
+                phase: approved.initial_phase().into(),
                 status_text: String::new(),
                 progress: None,
                 error: None,
@@ -1351,18 +1364,32 @@ async fn run_ai_job(
 ) {
     let conversation_id = approved.conversation_id;
     let provider = approved.assistant.info.provider;
-    #[cfg(full_client)]
-    let mut sources = Vec::new();
-    let outcome = async {
+    let outcome: Result<_> = async {
         ensure_available(&app.state::<Desktop>(), &client, conversation_id, conversation_id).await?;
-        #[cfg(full_client)]
-        if approved.autonomous {
-            return match agent::execute(&app, &client, job_id, &approved, &key, &cancelled, &cancel_notify, &mut cancel_rx).await {
-                Ok((text, found)) => { sources = found; Ok(text) }
-                Err(error) => Err(error),
-            };
+        match approved.task {
+            #[cfg(full_client)]
+            AiTask::WebSearch => {
+                let desktop = app.state::<Desktop>();
+                let answer = run_with_cancel(
+                    &mut cancel_rx, &cancelled,
+                    agent::search_web(&desktop, &client, &approved, &key),
+                ).await?;
+                Ok((answer.text, Vec::new(), answer.sources))
+            }
+            #[cfg(full_client)]
+            AiTask::Agent => {
+                let (text, sources) = agent::execute(
+                    &app, &client, job_id, &approved, &key, &cancelled, &cancel_notify, &mut cancel_rx,
+                ).await?;
+                Ok((text, sources, Vec::new()))
+            }
+            AiTask::Selected => {
+                let text = execute_ai_job(
+                    &app, &client, job_id, &approved, &key, &cancelled, &cancel_notify, &mut cancel_rx,
+                ).await?;
+                Ok((text, Vec::new(), Vec::new()))
+            }
         }
-        execute_ai_job(&app, &client, job_id, &approved, &key, &cancelled, &cancel_notify, &mut cancel_rx).await
     }.await;
 
     let desktop = app.state::<Desktop>();
@@ -1371,7 +1398,7 @@ async fn run_ai_job(
     }
 
     let outcome = match outcome {
-        Ok(text) => {
+        Ok((text, sources, web_sources)) => {
             if !desktop.ai.lock().expect("AI state").begin_saving(job_id) { return; }
             let reply = AiLocalReply {
                 id: Uuid::new_v4(),
@@ -1380,10 +1407,8 @@ async fn run_ai_job(
                 provider,
                 text,
                 created_at: client.server_now(),
-                #[cfg(full_client)]
                 sources,
-                #[cfg(not(full_client))]
-                sources: Vec::new(),
+                web_sources,
             };
             let saved = client.insert_ai_reply(&reply).await;
             {
@@ -1445,12 +1470,53 @@ mod tests {
             messages: vec![],
             files: vec![],
             attachments: vec![],
-            autonomous: false,
+            task: AiTask::Selected,
             #[cfg(full_client)]
             effort: None,
             #[cfg(full_client)]
             authorized_chats: vec![],
         }
+    }
+
+    #[cfg(full_client)]
+    #[test]
+    fn web_search_is_explicit_and_cannot_be_combined_with_local_context() -> Result<()> {
+        let mut approved = fixture_approval(zibblu_core::ZIBBLU_ASSISTANT, Uuid::new_v4());
+        approved.assistant.info.model = "gpt-5.4-mini".into();
+        assert_eq!(approved.initial_phase(), "generating");
+        approved.task = AiTask::Agent;
+        assert!(agent::validate_web_search(&approved).is_err());
+        assert_eq!(approved.initial_phase(), "generating");
+        approved.task = AiTask::WebSearch;
+        assert_eq!(approved.initial_phase(), "web_searching");
+        agent::validate_web_search(&approved)?;
+        approved.conversation_id = Uuid::new_v4();
+        assert!(agent::validate_web_search(&approved).is_err());
+        approved.conversation_id = zibblu_core::ZIBBLU_ASSISTANT;
+        approved.assistant.info.base_url = Some("https://example.org/v1".into());
+        assert!(agent::validate_web_search(&approved).is_err());
+        approved.assistant.info.base_url = None;
+        approved.authorized_chats.push(agent::AuthorizedChat { id: Uuid::new_v4(), name: "Test".into() });
+        assert!(agent::validate_web_search(&approved).is_err());
+        approved.authorized_chats.clear();
+        approved.message_seqs.push(11);
+        assert!(agent::validate_web_search(&approved).is_err());
+        approved.message_seqs.clear();
+        approved.messages.push(AiMessage { sender: "Test".into(), text: "local".into() });
+        assert!(agent::validate_web_search(&approved).is_err());
+        approved.messages.clear();
+        approved.files.push(AiFile { name: "unit.txt".into(), text: "local".into() });
+        assert!(agent::validate_web_search(&approved).is_err());
+        approved.files.clear();
+        approved.attachments.push(ApprovedAttachment {
+            seq: 123, cached: true,
+            attachment: Attachment {
+                id: Uuid::new_v4(), name: "example.txt".into(), kind: AttachmentKind::File,
+                size: 1, sha256: "0".repeat(64),
+            },
+        });
+        assert!(agent::validate_web_search(&approved).is_err());
+        Ok(())
     }
 
     #[test]

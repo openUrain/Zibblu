@@ -262,6 +262,7 @@ fn show_desktop_prompt(
         .focused(false)
         .visible(false)
         .content_protected(true)
+        .general_autofill_enabled(false)
         .data_directory(desktop.webview_directory())
         .build()?;
     let position = PhysicalPosition::new(

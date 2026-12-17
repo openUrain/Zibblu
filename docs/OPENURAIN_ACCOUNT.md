@@ -24,4 +24,6 @@ The mobile delivery is headless: the typed client can create an in-memory transa
 
 When no clients are configured, the endpoints return 404. The existing official Windows/Linux button is shown only when the desktop check returns success. Legacy auth is unchanged during this pilot. Ensure the finish/redeem/availability requests stay on the same API worker and that POST start/finish/redeem have rate limits. Request bodies, callback queries and token responses must never be logged. Validate incumbent UUID/device/history, rollback, Account revocation contract, and packaging before declaring a production migration complete; do not turn off mobile or desktop old sign-in based solely on these tests.
 
+On upgrade, retain main's 0014_group_avatar_order.sql unchanged. The Account migrations are 0015 (identity binding) and 0016 (approved registration). Verify both a clean install and an upgrade from 0014 with a disposable database; the upgrade must keep existing account IDs, message ownership, and group member order.
+
 To test the SQL fixture on a disposable PostgreSQL database with all migrations applied, run psql -v ON_ERROR_STOP=1 -f services/online/tests/openurain_legacy_binding.sql. It rolls back all synthetic records.

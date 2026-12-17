@@ -1,18 +1,20 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { MessageCircle, X } from "lucide-react";
+import { PreviewWait } from "./preview-wait";
+import { MessageCircle, X } from "./icons";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ai, builtinAssistantId } from "./ai-api";
-import type { AiJob, AiPrompt, AiReply, Assistant } from "./ai-api";
-import { api, errorMessage } from "./api";
+import type { Assistant } from "./ai-api";
+import { useChatAiHistory } from "./chat-ai-history";
+import { api, errorMessage, isExpired } from "./api";
 import type { AddDraftsResult, Directory, Draft, DropOffer, Profile, SyncUpdate, Transfer, User } from "./api";
 import { ChatView } from "./chat";
 import { builtinAssistantName, useBuiltinRemark } from "./ai";
 import { BuiltinAssistant } from "./builtin-assistant";
 import { ChatHistoryCache } from "./chat-history-cache";
-import { Blank, People, chatName } from "./common";
-import { t } from "./locale";
+import { Blank, People, ServerClockOffset, chatName } from "./common";
+import { actions, t } from "./locale";
 import { ProfileView } from "./profile";
 import { WindowControls, WindowDrag, windows } from "./window-chrome";
 import { desktop } from "./platform";
@@ -31,6 +33,7 @@ const hour = 60 * 60 * 1000;
 export function ChatWindow() {
   const [session, setSession] = useState<ChatWindowSession>();
   const [bootError, setBootError] = useState("");
+  const [loadError, setLoadError] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [directory, setDirectory] = useState<Directory>({
     contacts: [],
@@ -42,9 +45,7 @@ export function ChatWindow() {
     read_receipts: false,
   });
   const [assistants, setAssistants] = useState<Assistant[]>([]);
-  const [aiPrompts, setAiPrompts] = useState<AiPrompt[]>([]);
-  const [aiJobs, setAiJobs] = useState<AiJob[]>([]);
-  const [aiReplies, setAiReplies] = useState<AiReply[]>([]);
+  const aiHistory = useChatAiHistory(session?.conversation_id);
   const [recalled, setRecalled] = useState<ReadonlySet<number>>(new Set());
   const [hidden, setHidden] = useState<ReadonlySet<number>>(new Set());
   const [revision, setRevision] = useState(0);
@@ -107,10 +108,32 @@ export function ChatWindow() {
   const refreshLocal = useCallback(async () => {
     try {
       apply(await api.localUpdate());
-    } catch {
-      // Keep last rendered state if a transient local read fails.
+    } catch (error) {
+      const message = typeof error === "object" && error && "message" in error ? error.message : error;
+      if (isExpired(error) || message === "Sign in first" || message === "Sign in to continue" || message === "The session has ended") {
+        setSession(undefined);
+        setBootError(errorMessage(error));
+      } else {
+        // Only the initial load needs an error screen. Keep any rendered history in place.
+        setLoadError(errorMessage(error));
+      }
     }
   }, [apply]);
+
+  async function retryLoad() {
+    if (!session) return;
+    setLoadError("");
+    try {
+      const current = await invoke<ChatWindowSession>("chat_window_session");
+      if (current.user.id !== session.user.id || current.server !== session.server || current.conversation_id !== session.conversation_id) {
+        throw new Error("The session has ended");
+      }
+      await refreshLocal();
+    } catch (error) {
+      setSession(undefined);
+      setBootError(errorMessage(error));
+    }
+  }
 
   const refresh = useCallback(async () => {
     await refreshLocal();
@@ -125,36 +148,16 @@ export function ChatWindow() {
     void api.transfers().then(setTransfers).catch(error => setFailure(errorMessage(error)));
   }, []);
 
-  const aiOrder = useRef(0);
-  const refreshAi = useCallback(async (convId: string) => {
-    const ticket = ++aiOrder.current;
-    try {
-      const [prompts, jobs, replies] = await Promise.all([
-        ai.prompts(convId),
-        ai.jobs(convId),
-        ai.replies(convId),
-      ]);
-      if (ticket !== aiOrder.current) return;
-      setAiPrompts(prompts);
-      setAiJobs(jobs);
-      setAiReplies(replies);
-    } catch {
-      // Keep last known AI state if transient fetch fails.
-    }
-  }, []);
-
   useEffect(() => {
     if (!session) return;
     const convId = session.conversation_id;
     void refreshLocal();
-    void refreshAi(convId);
     changed();
     const onChat = listen("zibblu-chat-changed", () => void refreshLocal());
     const onOutbox = listen("message-outbox-changed", () => void refreshLocal());
     const onAi = listen<string | undefined>("zibblu-ai-changed", event => {
       if (!event.payload || event.payload === convId) {
         void refreshLocal();
-        void refreshAi(convId);
       }
     });
     return () => {
@@ -162,7 +165,7 @@ export function ChatWindow() {
       void onOutbox.then(unlisten => unlisten());
       void onAi.then(unlisten => unlisten());
     };
-  }, [session, refreshLocal, refreshAi, changed]);
+  }, [session, refreshLocal, changed]);
 
   useEffect(() => {
     if (!session) return;
@@ -320,6 +323,7 @@ export function ChatWindow() {
     if (entire) await api.deleteConversation(session.conversation_id);
     else await api.clearHistory(session.conversation_id);
     historyCache.discard(session.conversation_id);
+    aiHistory.clear(session.conversation_id);
     setDraft(previous => entire ? { text: "" } : { ...previous, quote: undefined, nonce: undefined });
     await refreshLocal();
     changed();
@@ -348,13 +352,13 @@ export function ChatWindow() {
   }
 
   const imageScope = useMemo(
-    () => desktop ? { cache: images, clockOffset, previewAccess, avatarExpires: Date.now() + 24 * hour } : undefined,
-    [images, clockOffset, previewAccess],
+    () => desktop ? { cache: images, previewAccess, avatarExpires: Date.now() + 24 * hour } : undefined,
+    [images, previewAccess],
   );
 
   const profileVersion = (id: string) => JSON.stringify([directory.names[id], directory.remarks[id], directory.avatars[id]]);
 
-  return <WorkspaceImages.Provider value={imageScope}>
+  return <ServerClockOffset.Provider value={clockOffset}><WorkspaceImages.Provider value={imageScope}>
     <People.Provider value={{
       remarks: names,
       avatars: directory.avatars,
@@ -372,8 +376,8 @@ export function ChatWindow() {
         }}
       >
         <div className="shell-main">
-          <header className={"topbar" + (windows ? " windows-topbar" : "")}>
-            <WindowDrag className="app-name"><span className="standalone-window-title">{windowTitle}</span></WindowDrag>
+          <header className={"topbar" + (desktop ? " windows-topbar" : "")}>
+            <WindowDrag className="app-name">Zibblu</WindowDrag>
             {windows && <WindowControls />}
           </header>
           {failure && <div className="workspace-error" role="alert">
@@ -383,22 +387,24 @@ export function ChatWindow() {
             </button>
           </div>}
           <div className="workspace-content" style={desktop ? { marginLeft: "var(--shell-inset)" } : undefined}>
-            {bootError ? (
+            {bootError || (!loaded && loadError) ? (
               <section className="chat-blank">
-                <Blank icon={<MessageCircle size={28} />} title={t("Unable to open chat window", "无法打开独立聊天窗口")}>
-                  <p className="inline-error" role="alert">{bootError}</p>
-                  <button type="button" className="button primary" onClick={() => void appWindow.close()}>
-                    {t("Close window", "关闭窗口")}
-                  </button>
+                <Blank icon={<MessageCircle size={28} />} title={t("Can’t open chat", "无法打开聊天")}>
+                  <p className="inline-error" role="alert">{bootError || loadError}</p>
+                  {bootError ? (
+                    <button type="button" className="button primary" onClick={() => void appWindow.close()}>
+                      {t("Close window", "关闭窗口")}
+                    </button>
+                  ) : <button type="button" className="button primary" onClick={() => void retryLoad()}>{actions.retry}</button>}
                 </Blank>
               </section>
             ) : !session || !loaded ? (
               <section className="chat-blank">
-                <Blank icon={<MessageCircle size={28} />} title={t("Loading chat…", "正在加载会话…")} />
+                <PreviewWait label={t("Loading chat", "正在加载聊天")} />
               </section>
             ) : conversationId === builtinAssistantId ? (
-              <BuiltinAssistant own={session.user} assistants={assistants} chats={directory.conversations}
-                prompts={aiPrompts} replies={aiReplies} jobs={aiJobs} refresh={refresh}
+              <BuiltinAssistant own={session.user} hidden={hidden} recalled={recalled} assistants={assistants} chats={directory.conversations}
+                {...aiHistory.history} refresh={refresh}
                 back={() => void appWindow.close()} settings={() => void ai.openBuiltinSettings().catch(error => setFailure(errorMessage(error)))} />
             ) : active ? (
               <ChatView
@@ -410,20 +416,17 @@ export function ChatWindow() {
                 revision={revision}
                 latestAiSeq={latestAiSeq}
                 recalled={recalled}
-                clockOffset={clockOffset}
                 transfers={transfers}
                 changed={changed}
                 refresh={refresh}
                 back={() => void appWindow.close()}
                 pickAttachments={pickAttachments}
                 pasteFiles={pasteFiles}
-                openPrivate={() => setFailure(t("Open private chats from the main Zibblu window.", "请在主窗口中发起或查看私密聊天。"))}
+                openPrivate={() => setFailure(t("Open private chats in the main window.", "请在主窗口打开私密聊天。"))}
                 aiChat={{
                   assistants,
-                  settings: () => setFailure(t("Manage AI assistants in the main window Settings.", "请在主窗口设置中管理 AI 助理。")),
-                  prompts: aiPrompts,
-                  jobs: aiJobs,
-                  replies: aiReplies,
+                  settings: () => setFailure(t("Manage assistants in Settings in the main window.", "请从主窗口的设置管理 AI 助理。")),
+                  ...aiHistory.history,
                   cancelJob: id => {
                     void ai.cancelJob(id).catch(error => setFailure(errorMessage(error)));
                   },
@@ -444,13 +447,13 @@ export function ChatWindow() {
                 beginSending={beginSending}
                 endSending={endSending}
                 profileOpen={false}
-                visibleOnNarrow={true}
+                paneVisible={true}
                 historyCache={historyCache}
               />
             ) : (
               <section className="chat-blank">
-                <Blank icon={<MessageCircle size={28} />} title={t("This conversation is no longer available", "该会话已不可用")}>
-                  <p className="muted">{t("It may have been deleted or you may have left the group.", "该会话可能已被删除，或你已退出该群聊。")}</p>
+                <Blank icon={<MessageCircle size={28} />} title={t("Chat unavailable", "聊天不可用")}>
+                  <p className="muted">{t("The chat may have been deleted, or you may have left the group.", "聊天可能已删除，或你已退出群聊。")}</p>
                   <button type="button" className="button primary" onClick={() => void appWindow.close()}>
                     {t("Close window", "关闭窗口")}
                   </button>
@@ -479,5 +482,5 @@ export function ChatWindow() {
         )}
       </main>
     </People.Provider>
-  </WorkspaceImages.Provider>;
+  </WorkspaceImages.Provider></ServerClockOffset.Provider>;
 }

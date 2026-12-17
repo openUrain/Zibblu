@@ -105,12 +105,21 @@
   align-items: center;
   justify-content: center;
   gap: 8px;
+  width: max-content;
   max-width: calc(100% - 24px);
   padding: 4px 8px;
-  background: var(--panel);
+  background: var(--glass-panel);
+  backdrop-filter: var(--glass-filter);
   border: 1px solid var(--line);
-  border-radius: 8px;
-  box-shadow: var(--shadow);
+  border-radius: var(--surface-radius);
+  box-shadow: var(--popover-shadow);
+}
+@media (max-width: 900px) {
+  .image-annotator-toolbar { gap: 6px 12px; }
+  .annotator-divider { display: none; }
+}
+@media (max-height: 240px), (pointer: coarse) and (max-height: 300px) {
+  .image-annotator-toolbar { max-height: calc(100% - 16px); overflow-y: auto; }
 }
 .image-annotator-toolbar .media-split-options {
   max-height: min(144px, calc(100dvh - 120px));
@@ -121,6 +130,17 @@
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+.annotator-group:has(select) { flex-wrap: wrap; min-width: 0; justify-content: center; }
+.annotator-group select {
+  min-width: 0;
+  max-width: 144px;
+  border: 1px solid var(--control-line);
+  border-radius: var(--control-radius);
+  padding: 4px 8px;
+  background: var(--panel);
+  color: var(--ink);
+  font-size: 13px;
 }
 
 .annotator-divider {
@@ -141,7 +161,6 @@
   background: transparent;
   color: var(--muted);
   border-radius: 6px;
-  transition: background 100ms ease, color 100ms ease;
 }
 
 .annotator-tool-btn {
@@ -187,6 +206,7 @@
 }
 
 .annotator-swatch-dot {
+  forced-color-adjust: none;
   width: 16px;
   height: 16px;
   border-radius: 9999px;
@@ -231,10 +251,39 @@
   font-size: 12px;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .annotator-tool-btn,
-  .annotator-size-btn,
-  .annotator-swatch-btn {
-    transition: none;
+@media (pointer: coarse) {
+  .image-annotator-toolbar :is(.annotator-group, .annotator-size-group) { flex-wrap: wrap; justify-content: center; }
+  .image-annotator-toolbar button { min-width: 40px; min-height: 40px; }
+  .image-annotator-toolbar .annotator-actions button { min-height: 40px; }
+  .image-annotator-toolbar .media-split-options { max-height: min(192px, calc(100dvh - 132px)); }
+  .image-annotator-toolbar .media-split-options button { min-height: 44px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .image-annotator-toolbar { animation: annotation-tools-enter 160ms var(--ease-out); }
+  .annotator-tool-btn, .annotator-size-btn, .annotator-swatch-btn {
+    transition: background-color var(--feedback), color var(--feedback);
+  }
+  .annotator-swatch-btn[aria-pressed="true"] .annotator-swatch-dot {
+    animation: swatch-select 160ms var(--ease-out);
+  }
+  @keyframes annotation-tools-enter {
+    from { opacity: 0; transform: translate(-50%, -4px); }
+  }
+  @keyframes swatch-select {
+    from { transform: scale(.8); }
+  }
+}
+
+@media (prefers-reduced-transparency: reduce), (forced-colors: active) {
+  .image-annotator-text-input { background: var(--panel); }
+}
+
+@media (forced-colors: active) {
+  .annotator-stroke-dot { forced-color-adjust: none; background: ButtonText; }
+  .annotator-swatch-btn[aria-pressed="true"] .annotator-swatch-dot { outline-color: Highlight; }
+  .annotator-tool-btn[aria-pressed="true"], .annotator-size-btn[aria-pressed="true"] {
+    box-shadow: inset 0 0 0 1px Highlight;
+    border: 1px solid Highlight;
   }
 }

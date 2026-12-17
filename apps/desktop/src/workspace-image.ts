@@ -4,7 +4,7 @@ import type { Attachment, Message } from "./api";
 import type { ImageCache } from "./workspace-cache";
 
 export const WorkspaceImages = createContext<{
-  cache: ImageCache; clockOffset: number; avatarExpires: number;
+  cache: ImageCache; avatarExpires: number;
   previewAccess: (conversation: string, seq: number) => "cached" | "online" | undefined;
 } | undefined>(undefined);
 

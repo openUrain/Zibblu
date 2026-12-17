@@ -3,6 +3,7 @@ mod ai_terms;
 #[cfg(target_os = "android")]
 mod android;
 mod attachment_drafts;
+mod attachment_open;
 mod chat_window;
 mod clipboard;
 mod commands;
@@ -17,6 +18,9 @@ mod private_runtime;
 mod qr_sign_in;
 mod remote_image;
 mod saved_session;
+mod server_book;
+#[cfg(desktop)]
+mod utility_window;
 mod video_edit;
 #[cfg(windows)]
 mod windows_shell;
@@ -32,6 +36,7 @@ fn quit(app: &AppHandle) {
     if !EXITING.swap(true, Ordering::Relaxed) {
         let app = app.clone();
         tauri::async_runtime::spawn(async move {
+            app.state::<Desktop>().clear_open_files();
             app.state::<Desktop>().close_private(&app).await;
             app.exit(0);
         });
@@ -49,18 +54,29 @@ fn restrict_viewer(
     handler: impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static,
 ) -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
     move |invoke| {
+        #[cfg(desktop)]
+        if !utility_window::allows(invoke.message.webview().label(), invoke.message.command()) {
+            invoke
+                .resolver
+                .reject("This command is unavailable in this window");
+            return true;
+        }
         if invoke.message.webview().label() == image_viewer::LABEL
             && !matches!(
                 invoke.message.command(),
                 "app_language"
                     | "image_viewer_selection"
                     | "image_viewer_step"
+                    | "viewer_answer_switch"
                     | "copy_viewer_image"
                     | "save_attachment"
                     | "viewer_download_original_video"
                     | "viewer_cancel_original_video"
                     | "viewer_video_probe"
                     | "viewer_video_thumbnails"
+                    | "viewer_video_peaks"
+                    | "viewer_set_editing"
+                    | "viewer_save_video_export"
                     | "viewer_start_video_export"
                     | "viewer_video_export_status"
                     | "viewer_cancel_video_export"
@@ -81,7 +97,9 @@ fn restrict_viewer(
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let builder = tauri::Builder::default();
+    let builder = tauri::Builder::default().manage(server_book::ServerBook::default());
+    #[cfg(desktop)]
+    let builder = builder.manage(utility_window::UtilityWindows::default());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri_plugin_fs::init()).plugin(android::init());
     builder
@@ -135,9 +153,15 @@ pub fn run() {
             #[cfg(target_os = "ios")]
             ios::install();
             let config = &app.config().app.windows[0];
+            #[cfg(windows)]
+            let config = &windows_shell::initial_main_window(app.handle(), config);
+            #[cfg(target_os = "linux")]
+            let config = &utility_window::sign_in_config(config);
             let builder = WebviewWindowBuilder::from_config(app, config)?.on_navigation(local_navigation);
             #[cfg(desktop)]
-            let builder = builder.data_directory(data.join("webview"));
+            let builder = builder
+                .general_autofill_enabled(false)
+                .data_directory(data.join("webview"));
             #[cfg(windows)]
             {
                 let window = builder
@@ -150,7 +174,7 @@ pub fn run() {
                     .visible(false)
                     .decorations(false)
                     .build()?;
-                windows_shell::center_on_startup(&window, config)?;
+                windows_shell::place_main_window(&window, config, true)?;
                 windows_shell::create_tray(app.handle())?;
                 window.show()?;
             }
@@ -167,10 +191,19 @@ pub fn run() {
                 image_viewer::release_closed_viewer(window.app_handle());
                 return;
             }
+            #[cfg(desktop)]
+            if label == utility_window::SETTINGS && matches!(event, WindowEvent::Destroyed) {
+                let _ = window.emit_to("main", "zibblu-settings-window", false);
+                return;
+            }
             let is_main = label == "main";
             let is_chat = chat_window::is_chat_window(&label);
             if !is_main && !is_chat {
                 return;
+            }
+            #[cfg(windows)]
+            if is_main && matches!(event, WindowEvent::Focused(true) | WindowEvent::Resized(_)) {
+                windows_shell::apply_pending_layout(window.app_handle());
             }
             if is_main && let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
@@ -204,6 +237,13 @@ pub fn run() {
             commands::ios_layout,
             commands::ios_scan_qr,
             commands::preferences,
+            #[cfg(desktop)]
+            utility_window::open_utility,
+            #[cfg(desktop)]
+            utility_window::settings_data,
+            server_book::list_servers,
+            server_book::submit_server,
+            server_book::remove_server,
             commands::set_close_action,
             commands::app_language,
             commands::set_app_language,
@@ -218,6 +258,10 @@ pub fn run() {
             commands::verify_reset_code,
             commands::reset_password,
             commands::restore_session,
+            #[cfg(desktop)]
+            commands::forget_account,
+            #[cfg(desktop)]
+            commands::switch_account,
             #[cfg(desktop)]
             qr_sign_in::qr_sign_in_start,
             #[cfg(desktop)]
@@ -347,15 +391,24 @@ pub fn run() {
             #[cfg(target_os = "android")]
             commands::export_saved_attachment,
             commands::open_saved_attachment,
+            #[cfg(desktop)]
+            commands::reveal_saved_attachment,
             image_viewer::open_image_viewer,
             image_viewer::open_draft_image_viewer,
             image_viewer::image_viewer_selection,
             image_viewer::image_viewer_step,
+            #[cfg(desktop)]
+            image_viewer::viewer_answer_switch,
             image_viewer::copy_viewer_image,
             image_viewer::viewer_download_original_video,
             image_viewer::viewer_cancel_original_video,
             image_viewer::viewer_video_probe,
             image_viewer::viewer_video_thumbnails,
+            image_viewer::viewer_video_peaks,
+            #[cfg(desktop)]
+            image_viewer::viewer_set_editing,
+            #[cfg(desktop)]
+            image_viewer::viewer_save_video_export,
             image_viewer::viewer_start_video_export,
             image_viewer::viewer_video_export_status,
             image_viewer::viewer_cancel_video_export,

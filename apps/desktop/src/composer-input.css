@@ -1,0 +1,74 @@
+.composer-tools {
+  grid-area: tools; display: inline-flex; align-items: center; gap: 0;
+}
+.composer-tools:empty { display: none; }
+.composer-input.ai-composer { container-type: inline-size; }
+.composer-label-short { display: none; }
+@container (width < 354px) {
+  .composer-input .composer-label-full { display: none; }
+  .composer-input .composer-label-short { display: inline; }
+}
+:is(.windows, .mobile) .chat-view .builtin-composer-input:has(.composer-tools:not(:empty)) {
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas: ". editor . ." "attach editor tools send";
+}
+.chat-view .composer-input .composer-tool {
+  flex: none; width: var(--composer-leading); height: var(--composer-leading); border-radius: 50%;
+}
+.composer-tool[aria-pressed="true"] {
+  background: var(--tint); color: var(--accent);
+}
+.chat-view .composer .button.send-icon-button[aria-busy="true"] {
+  background: var(--primary); color: #fff;
+}
+@media (forced-colors: active) {
+  .chat-view .composer .button.send-icon-button[aria-busy="true"] { color: GrayText; }
+  .composer-tool[aria-pressed="true"] { outline: 2px solid Highlight; }
+}
+
+
+.search-web-tool { position: relative; display: inline-flex; }
+.lens-glint { opacity: 0; stroke-dasharray: 7; stroke-dashoffset: 7; }
+.search-web-tool .composer-tool[aria-disabled="true"] { opacity: .56; cursor: default; }
+.search-web-tool .composer-tool[aria-pressed="true"] { background: var(--tint); color: var(--accent); }
+.search-web-tool [aria-pressed="true"] .lens-glint { opacity: 1; stroke-dashoffset: 0; }
+.web-tool-hint {
+  position: absolute; inset: auto -12px calc(100% + 13px) auto; z-index: 10;
+  display: grid; gap: 2px; padding: 9px 12px; border-radius: 12px; width: max-content;
+  max-width: min(225px, 49vw); color: var(--body); font-size: 12px; line-height: 1.5;
+  background: var(--panel); border: 1px solid var(--line); box-shadow: var(--popover-shadow);
+  opacity: 0; visibility: hidden; pointer-events: none; text-align: start;
+}
+.web-tool-hint b { font-weight: 600; color: var(--ink); }
+.search-web-tool[data-hint] .web-tool-hint { opacity: 1; visibility: visible; }
+.search-web-tool[data-hint="hover"] .web-tool-hint { transition-delay: 450ms; }
+.assistant-sources { font-size: 12px; max-width: 100%; min-width: 0; }
+.assistant-sources summary {
+  display: inline-flex; width: fit-content; align-items: center; gap: 5px; cursor: pointer;
+  min-height: 26px; padding: 1px 8px; border-radius: 16px;
+  list-style: none; color: var(--muted); user-select: none; font-variant-numeric: tabular-nums;
+}
+.assistant-sources summary::-webkit-details-marker { display: none; }
+.assistant-sources summary:hover, .assistant-sources[open] summary { color: var(--accent); background: var(--tint); }
+.assistant-sources[open] summary svg:last-child { transform: rotate(180deg); }
+.assistant-sources ol {
+  width: min(390px, 100%); background: var(--panel); padding: 4px; margin: 5px 0 0;
+  border-radius: 14px; list-style: none;
+}
+.assistant-sources .rich-link {
+  display: grid; grid-template-columns: 20px minmax(0,1fr) 16px; align-items: center;
+  gap: 8px; border-radius: 10px; padding: 7px; text-decoration: none; color: var(--ink);
+}
+.assistant-sources .rich-link:hover { background: var(--soft); }
+.assistant-sources .rich-link > span:first-child {
+  border-radius: 6px; line-height: 20px; text-align: center; background: var(--tint);
+  color: var(--accent); font-size: 11px; font-variant-numeric: tabular-nums;
+}
+.assistant-sources .rich-link bdi { font-size: 13px; display: block; overflow-wrap: anywhere; line-height: 1.45; }
+.assistant-sources .rich-link small { color: var(--muted); font-size: 11px; display: block; overflow-wrap: anywhere; margin-top: 1px; }
+.assistant-sources .rich-link svg { color: var(--muted); }
+@media (prefers-reduced-motion: no-preference) {
+  .lens-glint { transition: stroke-dashoffset 200ms var(--ease-out), opacity 160ms; }
+  .web-tool-hint { transition: opacity 120ms ease, visibility 120ms ease; }
+  .assistant-sources summary svg:last-child { transition: transform 180ms var(--ease-out); }
+}

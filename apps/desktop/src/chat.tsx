@@ -1,23 +1,27 @@
+import { ComposerInput } from "./composer-input";
 import { FloatingField } from "./floating-field";
 import {
-  ArrowDown, ArrowLeft, ArrowRight, BellOff, Bot, Clock, Check, CheckCheck, ChevronLeft, ChevronRight, CircleAlert, Copy, Download, FolderOpen, Ghost, LockKeyhole,
-  LoaderCircle, LogOut, MessageCircle, MoreHorizontal, Paperclip, Pin, Play, Plus, QrCode, Radar, Reply, RotateCcw, ScanLine, Search, Trash2, Undo2, Upload, UserRoundPlus, UsersRound, X,
-} from "lucide-react";
+  ArrowLeft, BellOff, Clock, Check, CheckCheck, ChevronLeft, ChevronRight, CircleAlert, Copy, Download, FolderOpen, Ghost, LockKeyhole,
+  LogOut, MessageCircle, MoreHorizontal, Paperclip, Pin, Play, Plus, QrCode, Radar, Reply, RotateCcw, ScanLine, Search, Share, Trash2, Undo2, Upload, UserRoundPlus, X,
+} from "./icons";
 import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { ai, builtinAssistantId } from "./ai-api";
 import { useAiTerms } from "./ai-terms";
-import type { AiJob, AiPrompt, AiReply, Assistant } from "./ai-api";
-import { AiJobBubble, AiPromptBubble, AiRequest, AiSources, AssistantMenu, builtinAssistantName, ProviderLogo, selectedText, ShareAiReply, useAiMessageMenu } from "./ai";
-import { buildChatContextMenu, sortConversationsForDisplay } from "./chat-list-menu";
+import type { AiReply, Assistant } from "./ai-api";
+import type { ChatAiHistory } from "./chat-ai-history";
+import { AiHistoryNotice, AiJobBubble, AiPromptBubble, AiRequest, AiSources, AssistantMenu, builtinAssistantName, ProviderLogo, selectedText, ShareAiReply, useAiMessageMenu } from "./ai";
+import { buildChatContextMenu, chatSearchKey, sortConversationsForDisplay } from "./chat-list-menu";
+import { PreviewWait } from "./preview-wait";
+import { useDelayedStatus } from "./use-delayed-status";
 import { api, errorMessage, fileExpired, isSourceChanged } from "./api";
 import type { Conversation, Draft, DraftAttachment, Message, MessageReceipt, Page, PrivateSummary, Transfer, User } from "./api";
 import { canPreview, mediaKind, MAX_IMAGE_BYTES } from "./attachment-media";
-import { Avatar, Blank, Dialog, People, PersonAvatar, SegmentedControl, chatName, dateTimeLabel, displayName, messageTimeLabel, startsTimeGroup, usePage } from "./common";
-import { clearMessageSelectionOnBlank, copyText, useEditMenu, useMenu, useMenuAnchor, useRowMenu } from "./context-menu";
+import { Avatar, Blank, Brand, Dialog, GroupAvatar, People, PersonAvatar, SegmentedControl, ServerClockOffset, chatName, displayName, ChatTime, fullTimeLabel, startsTimeGroup, usePage } from "./common";
+import { captureMenuTarget, clearMessageSelectionOnBlank, copyText, useEditMenu, useMenu, useMenuAnchor, useRowMenu } from "./context-menu";
 import { deriveDraftPreview } from "./draft-preview";
 import { decimalSize, splitFileName } from "./file-labels";
-import { FileIcon, FilesView, TransferList, useAttachmentSave } from "./files";
+import { FileIcon, FilesView, TransferList, transferPercent, saveFileItem, useAttachmentActions } from "./files";
 import { ChatAttachment, MediaHistory, MediaViewer } from "./chat-media";
 import { exclusivePrivateRoom, privatePhaseLabel, privateTitle } from "./private-chat";
 import { RichMessage } from "./rich-message";
@@ -29,7 +33,8 @@ import { ShareQr } from "./qr";
 import type { SharedCode } from "./qr";
 import { windows } from "./window-chrome";
 import { WorkspaceSearchField } from "./workspace-search";
-import type { ChatHistoryCache } from "./chat-history-cache";
+import { LatestJump, UnreadJump } from "./timeline-jumps";
+import { type ChatHistoryCache, historyVersion } from "./chat-history-cache";
 
 type ChatPage = "details" | "search";
 
@@ -45,9 +50,10 @@ function chatPreview(chat: Conversation) {
 }
 
 export function ChatList({ chats, drafts, own, selected, open, newChat, addContact, rooms, activePrivate, openPrivate, createQr, scan, openNearby,
-  onPin, onToggleRead, onMute, onPopout, onHide, onDelete }: {
+  pickContact, onPin, onToggleRead, onMute, onPopout, onHide, onDelete }: {
   chats: Conversation[]; drafts: Record<string, Draft>; own: User; selected?: string; open: (id: string, page?: ChatPage) => void; newChat: () => void;
   addContact: () => void;
+  pickContact?: () => void;
   rooms: PrivateSummary[]; activePrivate?: string; openPrivate: (id: string) => void; createQr: () => void;
   scan: () => void; openNearby: () => void;
   onPin: (id: string, pinned: boolean) => void;
@@ -62,86 +68,112 @@ export function ChatList({ chats, drafts, own, selected, open, newChat, addConta
   const openMenu = useMenu();
   const anchor = useMenuAnchor();
   const plus = useRef<HTMLButtonElement>(null);
+  const searchInput = useRef<HTMLInputElement>(null);
+  const resultsId = useId();
   const [search, setSearch] = useState("");
   const query = search.trim().toLocaleLowerCase();
   const ordered = sortConversationsForDisplay(chats);
   const filtered = ordered.filter(chat => (chat.id === builtinAssistantId ? builtinAssistantName(remarks[chat.id]) : chatName(chat, own.id, remarks)).toLocaleLowerCase().includes(query));
   const paired = rooms.find(room => room.id === activePrivate)?.conversation;
-  const standalone = rooms.filter(room => !chats.some(chat => chat.id === room.conversation));
+  const standalone = query ? [] : rooms.filter(room => !chats.some(chat => chat.id === room.conversation));
+  function navigateMatches(event: KeyboardEvent<HTMLElement>) {
+    if (!query || event.defaultPrevented || !["Enter", "Escape", "ArrowDown", "ArrowUp"].includes(event.key)) return;
+    const rows = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>(".conversation-row"));
+    const index = rows.findIndex(row => row === event.target);
+    if (index < 0 && event.target !== searchInput.current) return;
+    const action = chatSearchKey(event.nativeEvent, rows.length, index);
+    if (action === undefined) return;
+    event.preventDefault();
+    if (action === "open") open(filtered[0].id);
+    else if (action === "clear" || action < 0) {
+      if (action === "clear") setSearch("");
+      searchInput.current?.focus();
+    } else rows[action].focus();
+  }
   const add = <button className="icon-button new-conversation" type="button" ref={plus}
-    aria-label={t("Add", "添加")} title={t("Add", "添加")} aria-haspopup="menu" aria-expanded={!!anchor && anchor === plus.current}
+    aria-label={t("New chat or add friends", "发起聊天或添加朋友")} title={t("New chat or add friends", "发起聊天或添加朋友")} aria-haspopup="menu" aria-expanded={!!anchor && anchor === plus.current}
     onClick={event => openMenu(event.currentTarget, [
-      { label: t("Start group chat", "发起群聊"), icon: <UsersRound size={18} />, action: newChat },
+      { label: t("New conversation", "新建会话"), icon: <MessageCircle size={18} />, action: newChat },
       ...(phone ? [{ label: t("Scan QR code", "扫一扫"), icon: <ScanLine size={18} />, action: scan }] : []),
       { label: t("Add friend", "添加朋友"), icon: <UserRoundPlus size={18} />, action: addContact },
-      { label: t("Private chat QR code", "私聊二维码"), icon: <QrCode size={18} />, action: createQr },
-      ...(fullClient ? [{ label: t("Nearby", "附近设备"), icon: <Radar size={18} />, action: openNearby }] : []),
+      { label: t("Private chat QR code", "私密聊天二维码"), icon: <QrCode size={18} />, divider: true, action: createQr },
+      { label: t("Nearby", "附近设备"), icon: <Radar size={18} />, action: openNearby },
     ])}><Plus size={22} /></button>;
-  return <aside className="chat-list">
+  return <aside className="chat-list" onKeyDown={navigateMatches}>
     {mobile && <header className="chat-list-title"><h1>{t("Chats", "聊天")}</h1>{add}</header>}
-    <form className="chat-list-head" onSubmit={event => {
-      event.preventDefault();
-      if (query && filtered.length === 1) open(filtered[0].id);
-    }}>
-      <WorkspaceSearchField label={t("Search chats", "搜索聊天")} otherIconSize={18}
+    <div className="chat-list-head" role="search">
+      <WorkspaceSearchField ref={searchInput} aria-controls={resultsId} label={t("Search conversations", "搜索会话")} otherIconSize={18}
         value={search} onChange={event => setSearch(event.target.value)} />
       {!mobile && add}
-    </form>
-    <div className="chat-rows">
+    </div>
+    <div className="chat-rows" id={resultsId}>
       {filtered.map(chat => {
         const privateRoom = exclusivePrivateRoom(rooms, chat);
+        const mutedUnread = !privateRoom && chat.muted && (chat.unread > 0 || chat.manual_unread);
         const builtin = chat.id === builtinAssistantId;
         const name = builtin ? builtinAssistantName(remarks[chat.id]) : chatName(chat, own.id, remarks);
         const peer = chat.members.find(user => user.id !== own.id);
         const draftPreview = paired === chat.id ? undefined : deriveDraftPreview(drafts[chat.id]);
+        const rowMenu = privateRoom ? undefined : menu(buildChatContextMenu(chat, {
+          desktop,
+          onPin: pinned => onPin(chat.id, pinned),
+          onRead: unread => onToggleRead(chat.id, unread),
+          onMute: muted => onMute(chat.id, muted),
+          onPopout: () => onPopout(chat.id),
+          onHide: () => onHide(chat.id),
+          onDelete: () => onDelete(chat),
+        }));
         return <div className="conversation-entry" key={chat.id}><button type="button"
           className={"chat-row conversation-row" + (chat.id === selected ? " selected" : "") + (chat.pinned ? " pinned" : "")
             + (privateRoom ? " conversation-private" : "")}
-          {...(!privateRoom && menu(buildChatContextMenu(chat, {
-            desktop,
-            onPin: pinned => onPin(chat.id, pinned),
-            onRead: unread => onToggleRead(chat.id, unread),
-            onMute: muted => onMute(chat.id, muted),
-            onPopout: () => onPopout(chat.id),
-            onHide: () => onHide(chat.id),
-            onDelete: () => onDelete(chat),
-          })))}
+          {...rowMenu}
           aria-current={chat.id === selected ? "true" : undefined} onClick={() => open(chat.id)}>
-          {builtin ? <span className="avatar ai-builtin-avatar"><Bot size={20} /></span>
-            : chat.title || !peer ? <Avatar name={name} group={!!chat.title} /> : <PersonAvatar user={peer} />}
+          <span className="chat-avatar-slot">
+            {builtin ? <Brand avatar />
+              : chat.title ? <GroupAvatar chat={chat} />
+                : peer ? <PersonAvatar user={peer} /> : <Avatar name={name} />}
+            {mutedUnread && <span className="unread-dot" aria-hidden="true" />}
+          </span>
           <span className="chat-row-text"><strong title={name}>{name}</strong><small>{privateRoom
             ? privateRoom.phase === "connected" ? t("Private chat", "私密聊天") : privatePhaseLabel(privateRoom.phase)
             : paired === chat.id
             ? t("Private chat", "私密聊天")
             : draftPreview ? <><span className="draft-prefix">{draftPreview.prefix}</span>{" "}{draftPreview.body}</>
               : chatPreview(chat)}</small></span>
-          <span className="chat-row-status">{chat.activity_at > 0 && <time dateTime={new Date(chat.activity_at).toISOString()} title={dateTimeLabel(chat.activity_at)}>{messageTimeLabel(chat.activity_at)}</time>}
+          <span className="chat-row-status">{chat.activity_at > 0 && <ChatTime value={chat.activity_at} />}
             <span className="chat-row-badges">
               {chat.muted && <BellOff size={13} className="chat-muted-icon" aria-label={t("Muted", "消息免打扰")} />}
               {chat.pinned && <Pin size={12} className="chat-pinned-icon" aria-label={t("Pinned", "已置顶")} />}
               {privateRoom ? <>
                 <LockKeyhole size={13} aria-label={t("Private chat", "私密聊天")} />
                 {privateRoom.unread && <span className="unread-dot" role="img" aria-label={t("Unread private messages", "私密消息未读")} />}
-              </> : chat.unread > 0 ? <span className="unread-count">
+              </> : mutedUnread ? <span className="sr-only">{chat.unread > 0
+                ? t(`${chat.unread} unread messages`, `${chat.unread} 条未读消息`) : t("Marked unread", "标为未读")}</span>
+                : chat.unread > 0 ? <span className="unread-count">
                 <span aria-hidden="true">{chat.unread > 99 ? "99+" : chat.unread}</span>
                 <span className="sr-only">{t(`${chat.unread} unread messages`, `${chat.unread} 条未读消息`)}</span>
               </span> : chat.manual_unread ? <span className="unread-dot" role="img" aria-label={t("Marked unread", "标为未读")} title={t("Unread", "未读")} /> : null}
             </span>
           </span>
         </button>
-          {desktop && !chat.title && peer && <button type="button" className="conversation-avatar"
-            aria-label={t("View profile", "查看资料") + " " + name} onClick={() => showPerson?.(peer)}>
-            <PersonAvatar user={peer} /></button>}
+          {desktop && !chat.title && peer && <button type="button" className="conversation-avatar" {...rowMenu}
+            aria-label={t("View profile", "查看资料") + " " + name} onClick={() => showPerson?.(peer)} />}
         </div>;
       })}
-      {filtered.length === 0 && <p className="list-empty muted">{search ? t("No matching chats.", "没有匹配的会话。") : t("Start a chat with a contact.", "选择联系人开始聊天。")}</p>}
+      {filtered.length === 0 && (query
+        ? <p className="list-empty muted" role="status">{t("No chats found", "未找到聊天")}</p>
+        : !standalone.length && <Blank icon={<MessageCircle size={24} />} title={t("No chats yet", "暂无会话")}>
+          <button className="button primary" type="button" onClick={pickContact ?? addContact}>
+            {pickContact ? t("Choose a contact", "选择联系人") : t("Add friend", "添加朋友")}
+          </button>
+        </Blank>)}
       {standalone.length > 0 && <div className="private-rows" aria-label={t("Private chats", "私密聊天")}>
         <h2>{t("Private chats", "私密聊天")}</h2>
         {standalone.map(room => <button key={room.id} className={"chat-row" + (room.id === activePrivate ? " selected" : "")}
           aria-current={room.id === activePrivate ? "true" : undefined} onClick={() => openPrivate(room.id)}>
           <Ghost size={20} className="private-ghost" />
           <span className="chat-row-text"><strong>{privateTitle(room, own.id, remarks)}</strong><small>
-            {room.phase === "waiting" && room.open ? t("Waiting for a QR scan", "等待扫码") : privatePhaseLabel(room.phase)}
+            {room.phase === "waiting" && room.open ? t("Waiting for someone to scan", "等待对方扫码") : privatePhaseLabel(room.phase)}
           </small></span>
         </button>)}
       </div>}
@@ -149,9 +181,8 @@ export function ChatList({ chats, drafts, own, selected, open, newChat, addConta
   </aside>;
 }
 
-type ChatAssistants = {
+type ChatAssistants = ChatAiHistory & {
   assistants: Assistant[]; settings: () => void;
-  prompts: AiPrompt[]; jobs: AiJob[]; replies: AiReply[];
   cancelJob: (jobId: string) => void;
   dismissJob: (jobId: string) => void;
   dismiss: (id: string) => void;
@@ -172,12 +203,12 @@ function DrawerAction({ icon, children, onClick, className = "", next = true, bu
   </button>;
 }
 
-export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, clockOffset, transfers, changed, refresh, back, pickAttachments, pasteFiles, openPrivate, aiChat,
-  hidden, hide, removeHistory, readReceipts, draft, setDraft, sending, beginSending, endSending, profileOpen, visibleOnNarrow, requested, historyCache, privateRoom, standalone, sourceFocus }: {
-  chat: Conversation; own: User; server: string; revision: number; latestAiSeq: number; recalled: ReadonlySet<number>; clockOffset: number; transfers: Transfer[]; changed: () => void;
+export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, transfers, changed, refresh, back, pickAttachments, pasteFiles, openPrivate, aiChat,
+  hidden, hide, removeHistory, readReceipts, draft, setDraft, sending, beginSending, endSending, profileOpen, paneVisible, requested, historyCache, privateRoom, standalone, sourceFocus }: {
+  chat: Conversation; own: User; server: string; revision: number; latestAiSeq: number; recalled: ReadonlySet<number>; transfers: Transfer[]; changed: () => void;
   refresh: () => Promise<void>; back: () => void; pickAttachments: (kind: "file" | "folder") => Promise<void>; pasteFiles: () => Promise<boolean>; openPrivate: () => void;
   aiChat: ChatAssistants; hidden: ReadonlySet<number>; hide: (seq: number) => Promise<void>; removeHistory: (entire: boolean) => Promise<void>; readReceipts: boolean;
-  profileOpen: boolean; visibleOnNarrow: boolean;
+  profileOpen: boolean; paneVisible: boolean;
   requested?: { page: ChatPage };
   historyCache: ChatHistoryCache;
   privateRoom?: PrivateSummary;
@@ -185,7 +216,7 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
   sourceFocus?: { seq: number };
 } & ChatDraft) {
   const [drawer, setDrawer] = useState(false);
-  const [searchTab, setSearchTab] = useState<"text" | "media" | "files">();
+  const [historyOpen, setHistoryOpen] = useState(false);
   const [media, setMedia] = useState<Message>();
   const [mediaError, setMediaError] = useState("");
   const [clearHistoryOpen, setClearHistoryOpen] = useState(false);
@@ -208,38 +239,31 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
     : privateRoom?.unread ? t("Open private chat, unread messages", "打开私密聊天（有未读消息）") : t("Open private chat", "发起私密聊天");
   const peer = chat.title ? undefined : chat.members.find(user => user.id !== own.id);
   const groupMember = !!chat.title && chat.members.some(member => member.id === own.id);
-  const chatView = useRef<HTMLElement>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
   const drawerReturn = useRef<HTMLButtonElement>(null);
-  const secondaryOpen = profileOpen || searchTab !== undefined || leave || clearHistoryOpen;
+  const secondaryOpen = profileOpen || historyOpen || leave || clearHistoryOpen;
   const detailsVisible = drawer && (desktop || !secondaryOpen);
   function openMedia(message: Message) {
     setMediaError("");
     const file = message.attachment;
     if (desktop && file && mediaKind(file) && canPreview(file)) {
       setMedia(undefined);
-      setSearchTab(undefined);
+      setHistoryOpen(false);
       void api.openImage(file.id).catch(error => setMediaError(errorMessage(error)));
     } else {
       setMedia(message);
     }
   }
 
-  useEffect(() => {
-    if (mobile || requested || sourceFocus || profileOpen || !visibleOnNarrow || chatView.current?.querySelector(".conversation-drawer[open]")) return;
-    const field = chatView.current?.querySelector<HTMLTextAreaElement>(".composer textarea");
-    if (field?.getClientRects().length) field.focus({ preventScroll: true });
-  }, [requested, sourceFocus, profileOpen, visibleOnNarrow]);
-
   useLayoutEffect(() => {
     if (!sourceFocus) return;
-    setSearchTab(undefined);
+    setHistoryOpen(false);
     setDrawer(false);
   }, [sourceFocus]);
 
   useEffect(() => {
     if (requested?.page === "details") setDrawer(true);
-    if (requested?.page === "search") setSearchTab("text");
+    if (requested?.page === "search") setHistoryOpen(true);
   }, [requested]);
 
   useLayoutEffect(() => {
@@ -300,12 +324,23 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
     }
   }
 
-  return <section className="chat-view" ref={chatView} aria-label={heading}>
+  return <section className="chat-view" aria-label={heading}
+    aria-keyshortcuts={desktop ? "Control+f" : undefined}
+    onKeyDown={event => {
+      if (!desktop || event.defaultPrevented || event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229
+        || !event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.key.toLowerCase() !== "f"
+        || document.querySelector("dialog:modal")) return;
+      event.preventDefault();
+      setHistoryOpen(true);
+    }}>
     <header className="chat-header">
       <button className="icon-button mobile-back" onClick={() => { closeDrawer(); back(); }} aria-label={t("Back to chats", "返回聊天列表")}><ArrowLeft size={20} /></button>
       <div className="chat-heading"><h2>{peer && open
-        ? <button className="person-link" type="button" title={name} onClick={() => open(peer)}>{name}</button>
-        : <><span className="chat-title" title={name}>{name}</span>{chat.title && <span className="chat-member-count">{memberCount}</span>}</>}</h2></div>
+        ? <button className="person-link" type="button" title={name} onClick={() => open(peer)}>
+            <PersonAvatar user={peer} /><span className="chat-title">{name}</span>
+          </button>
+        : <>{chat.title && <GroupAvatar chat={chat} />}<span className="chat-title" title={name}>{name}</span>
+            {chat.title && <span className="chat-member-count">{memberCount}</span>}</>}</h2></div>
       {!standalone && <button className="icon-button" aria-label={privateAction} title={privateAction} onClick={openPrivate}>
         <span className="rail-icon"><Ghost size={23} />
           {(privateRoom?.unread || privateRoom?.phase === "invited") && <span className="rail-dot" aria-hidden="true" />}
@@ -321,13 +356,13 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
     {mediaError && <p className="inline-error" role="alert">{mediaError}</p>}
     <div className="chat-content">
       <div className="chat-messages">
-        <ChatMessages chat={chat} own={own} revision={revision} latestAiSeq={latestAiSeq} recalled={recalled} clockOffset={clockOffset} transfers={transfers}
-          visible={!profileOpen} changed={changed} refresh={refresh} pickAttachments={pickAttachments} pasteFiles={pasteFiles} aiChat={aiChat} openMedia={openMedia} sourceFocus={sourceFocus}
+        <ChatMessages chat={chat} own={own} revision={revision} latestAiSeq={latestAiSeq} recalled={recalled} transfers={transfers}
+          visible={!profileOpen && paneVisible} changed={changed} refresh={refresh} pickAttachments={pickAttachments} pasteFiles={pasteFiles} aiChat={aiChat} openMedia={openMedia} sourceFocus={sourceFocus}
           {...{ hidden, hide, readReceipts, draft, setDraft, sending, beginSending, endSending, historyCache }} />
       </div>
       {(desktop || detailsVisible) && <Dialog mobilePage title={details} className="conversation-drawer"
         modal={!desktop} visible={detailsVisible} close={closeDrawer} onKeyDown={keepDrawerFocus}>
-        {chat.title ? <div className="drawer-identity"><Avatar name={name} group large /><strong>{name}</strong></div>
+        {chat.title ? <div className="drawer-identity"><GroupAvatar chat={chat} large /><strong>{name}</strong></div>
           : peer && open && <DrawerAction className="drawer-identity" icon={<PersonAvatar user={peer} large />}
             onClick={button => fromDrawer(button, () => open(peer))}>
             <strong>{name}</strong><small>{t("View profile", "查看资料")}</small>
@@ -345,11 +380,9 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
           {inviteError && <p className="inline-error" role="alert">{inviteError}</p>}
         </section>}
         <div className="drawer-actions">
-          <DrawerAction icon={<Search size={20} />} onClick={button => fromDrawer(button, () => setSearchTab("text"))}>
+          <DrawerAction icon={<Search size={20} />} onClick={button => fromDrawer(button, () => setHistoryOpen(true))}>
             {t("Search chat", "查找聊天内容")}
-          </DrawerAction>
-          <DrawerAction icon={<FolderOpen size={20} />} onClick={button => fromDrawer(button, () => setSearchTab("files"))}>
-            {t("Shared files", "共享文件")}
+            <small>{t("Messages, photos, videos and files", "消息、图片、视频和文件")}</small>
           </DrawerAction>
         </div>
         <div className="drawer-actions">
@@ -368,7 +401,7 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
     {invite && <ShareQr code={invite} server={server} close={() => setInvite(undefined)} />}
     {clearHistoryOpen && <Dialog title={t("Clear chat history", "清空聊天记录")}
       close={() => setClearHistoryOpen(false)} closeDisabled={historyBusy}>
-      <p>{t("Clear chat history on this device? Pending sends will continue.", "清空本设备的聊天记录？已入队的发送任务仍会继续。")}</p>
+      <p>{t("Clear this chat on this device? Pending messages and files will still be sent.", "清空本机聊天记录？待发消息和文件仍会继续发送。")}</p>
       {historyError && <p className="inline-error" role="alert">{historyError}</p>}
       <div className="dialog-actions">
         <button className="button subtle" disabled={historyBusy} onClick={() => setClearHistoryOpen(false)}>{t("Cancel", "取消")}</button>
@@ -376,7 +409,7 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
           setHistoryBusy(true);
           try {
             await removeHistory(false);
-            setMedia(undefined); setSearchTab(undefined);
+            setMedia(undefined); setHistoryOpen(false);
             setClearHistoryOpen(false); setDrawer(false);
           } catch (error) { setHistoryError(errorMessage(error)); }
           finally { setHistoryBusy(false); }
@@ -384,7 +417,7 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
       </div>
     </Dialog>}
     {leave && <Dialog title={t("Leave group", "退出群聊")} close={() => setLeave(false)} closeDisabled={leaving}>
-      <p>{t(`You will stop receiving messages from ${name}.`, `退出后将不再接收「${name}」的消息。`)}</p>
+      <p>{t(`You’ll stop receiving messages from ${name}.`, `退出后将不再收到「${name}」的消息。`)}</p>
       {leaveError && <p className="inline-error" role="alert">{leaveError}</p>}
       <div className="dialog-actions">
         <button className="button subtle" disabled={leaving} onClick={() => setLeave(false)}>{t("Cancel", "取消")}</button>
@@ -396,21 +429,23 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
         }}>{t("Leave group", "退出群聊")}</button>
       </div>
     </Dialog>}
-    {searchTab && <ChatSearch conversation={chat.id} initialTab={searchTab} {...{ revision, latestAiSeq, recalled, hidden, transfers, changed }}
-      openMedia={openMedia} close={() => setSearchTab(undefined)} />}
+    {historyOpen && <ChatSearch conversation={chat.id} {...{ revision, latestAiSeq, recalled, hidden, transfers, changed }}
+      openMedia={openMedia} close={() => setHistoryOpen(false)} />}
     {media && <MediaViewer message={media} conversation={chat.id} {...{ revision, recalled, hidden, transfers }}
       open={openMedia} close={() => setMedia(undefined)} onChanged={changed} />}
   </section>;
 }
 
-function ChatSearch({ conversation, initialTab, revision, latestAiSeq, recalled, hidden, openMedia, close, transfers, changed }: {
-  conversation: string; initialTab: "text" | "media" | "files"; revision: number; latestAiSeq: number; recalled: ReadonlySet<number>; hidden: ReadonlySet<number>; close: () => void;
+function ChatSearch({ conversation, revision, latestAiSeq, recalled, hidden, openMedia, close, transfers, changed }: {
+  conversation: string; revision: number; latestAiSeq: number; recalled: ReadonlySet<number>; hidden: ReadonlySet<number>; close: () => void;
   openMedia: (message: Message) => void; transfers: Transfer[]; changed: () => void;
 }) {
   const [query, setQuery] = useState("");
   const [search, setSearch] = useState("");
-  const [tab, setTab] = useState<"text" | "media" | "files">(initialTab);
-  return <Dialog title={t("Chat history", "聊天内容")} className="chat-history-dialog" mobilePage close={close}>
+  const [tab, setTab] = useState<"text" | "media" | "files">("text");
+  const input = useRef<HTMLInputElement>(null);
+  useLayoutEffect(() => { if (desktop) input.current?.focus(); }, []);
+  return <Dialog title={t("Search chat", "查找聊天内容")} className="chat-history-dialog" mobilePage close={close}>
     <SegmentedControl
       label={t("Search chat by", "按类型查找")}
       value={tab}
@@ -425,13 +460,34 @@ function ChatSearch({ conversation, initialTab, revision, latestAiSeq, recalled,
       : tab === "files" ? <FilesView conversation={conversation} transfers={transfers} revision={revision} recalled={recalled} hidden={hidden} onChanged={changed} />
       : <>
       <form className="chat-search" onSubmit={event => { event.preventDefault(); setSearch(query.trim()); }}>
-        <FloatingField fieldClass="search" label={t("Search message text", "搜索消息正文")} prefixIcon={<Search size={16} />} value={query}
-          onChange={event => setQuery(event.target.value)} autoFocus />
+        <FloatingField fieldClass="search" ref={input} type="search" label={t("Search messages", "搜索消息")} prefixIcon={<Search size={16} />} value={query}
+          onChange={event => { setQuery(event.target.value); setSearch(""); }} autoFocus />
         <button className="button primary" type="submit" disabled={!query.trim()}>{t("Search", "搜索")}</button>
       </form>
       {search && <SearchResults key={search} {...{ conversation, search, revision, latestAiSeq, recalled, hidden }} />}
     </>}
   </Dialog>;
+}
+
+function searchExcerpt(message: Message, search: string) {
+  if (!message.text) return null;
+  const summary = messageSummary(message.text, message);
+  const term = search.toLocaleLowerCase();
+  // The match may be beyond the normal preview or inside a code block.
+  for (const text of [summary, message.text]) {
+    const start = text.toLocaleLowerCase().indexOf(term);
+    if (start < 0) continue;
+    const match = text.slice(start, start + search.length);
+    if (match.toLocaleLowerCase() !== term) continue;
+    const end = start + match.length;
+    const leading = 48, trailing = 80;
+    // Read one extra code point on each side, allowing for UTF-16 pairs.
+    const before = Array.from(text.slice(Math.max(0, start - 2 * (leading + 1)), start));
+    const after = Array.from(text.slice(end, end + 2 * (trailing + 1)));
+    return <>{before.length > leading && "…"}{before.slice(-leading).join("")}<mark>{match}</mark>
+      {after.slice(0, trailing).join("")}{after.length > trailing && "…"}</>;
+  }
+  return summary;
 }
 
 function SearchResults({ conversation, search, revision, latestAiSeq, recalled, hidden }: {
@@ -443,29 +499,45 @@ function SearchResults({ conversation, search, revision, latestAiSeq, recalled, 
   return <div className="chat-search-results">
     {failure && <p className="inline-error" role="alert">{failure}</p>}
     {!page && !failure && <p className="muted" role="status">{t("Searching…", "正在搜索…")}</p>}
-    {page?.items.length === 0 && <p className="muted">{t("No matching messages.", "没有匹配的消息。")}</p>}
+    {page?.items.length === 0 && <p className="muted" role="status">{t("No messages found", "未找到消息")}</p>}
     {page?.items.map(message => <article key={message.seq}>
       <small>{message.ai_provider ? <ProviderLogo provider={message.ai_provider} /> : displayName(message.sender, remarks)}
-        {" · "}{dateTimeLabel(message.created_at)}</small>
-      <p>{message.text && messageSummary(message.text, message)}</p>
+        {" · "}{fullTimeLabel(message.created_at)}</small>
+      <p>{searchExcerpt(message, search)}</p>
     </article>)}
-    {page?.has_more && <button className="button subtle" disabled={loading} onClick={() => void older()}>{t("Load older matches", "加载更早的结果")}</button>}
+    {page?.has_more && <button className="button subtle" disabled={loading} onClick={() => void older()}>{t("Older results", "更早的结果")}</button>}
   </div>;
 }
 
-function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset, transfers, visible, changed, refresh, pickAttachments, pasteFiles, aiChat,
+function ChatMessages({ chat, own, revision, latestAiSeq, recalled, transfers, visible, changed, refresh, pickAttachments, pasteFiles, aiChat,
   hidden, hide, readReceipts, draft, setDraft, sending, beginSending, endSending, openMedia, historyCache, sourceFocus }: {
-  chat: Conversation; own: User; revision: number; latestAiSeq: number; recalled: ReadonlySet<number>; clockOffset: number; transfers: Transfer[]; changed: () => void;
+  chat: Conversation; own: User; revision: number; latestAiSeq: number; recalled: ReadonlySet<number>; transfers: Transfer[]; changed: () => void;
   refresh: () => Promise<void>; pickAttachments: (kind: "file" | "folder") => Promise<void>; pasteFiles: () => Promise<boolean>; aiChat: ChatAssistants;
   hidden: ReadonlySet<number>; hide: (seq: number) => Promise<void>; readReceipts: boolean; visible: boolean;
   historyCache: ChatHistoryCache;
   openMedia: (message: Message) => void;
   sourceFocus?: { seq: number };
 } & ChatDraft) {
-  const read = useCallback((before?: number) => api.messages(chat.id, before), [chat.id]);
-  const savePage = useCallback((page: Page) => historyCache.save(chat.id, page), [chat.id, historyCache]);
-  const { page, failure, loading, older, newestAtOpen, loadedRevision } =
-    usePage(read, revision, recalled, true, latestAiSeq, hidden, false, historyCache.get(chat.id), savePage);
+  const read = useCallback((before?: number) => api.messages(chat.id, before),
+    [chat.id, chat.joined_after]);
+  const clockOffset = useContext(ServerClockOffset);
+  const version = historyVersion(revision, chat);
+  const cached = historyCache.get(chat.id, version);
+  // Track the incoming head of the completed local read. Unrelated directory updates
+  // cannot starve this chat or cause a newly arrived message to be marked early.
+  const [loadedHead, setLoadedHead] = useState(0);
+  const savePage = useCallback((page: Page) => {
+    historyCache.save(chat.id, version, page);
+    setLoadedHead(chat.latest_seq);
+  }, [chat.id, chat.latest_seq, version, historyCache]);
+  const { page, failure, loading, older, expandOlder, newestAtOpen, loadedRevision } =
+    usePage(read, revision, recalled, true, latestAiSeq, hidden, false, cached, savePage);
+  // Wait only on entry. The first bottom anchor must include both local histories.
+  const [entered, setEntered] = useState(false);
+  const hasCurrentPage = page && (cached || loadedRevision !== undefined);
+  const ready = entered || (aiChat.ready && !!(failure || hasCurrentPage));
+  useEffect(() => { if (ready) setEntered(true); }, [ready]);
+  const [openedAt] = useState(Date.now);
   const { remarks, open } = useContext(People);
   const viewport = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
@@ -473,6 +545,9 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
   const [recallError, setRecallError] = useState("");
   const [recalling, setRecalling] = useState<number>();
   const [sharingReply, setSharingReply] = useState<AiReply>();
+  const [removeReply, setRemoveReply] = useState<string>();
+  const shareLabel = t("Share this reply…", "分享这条回复…");
+  const removeLabel = t("Delete this reply on this device", "仅从本机删除这条回复");
   const [localSource, setLocalSource] = useState<{ seq: number }>();
   const focus = localSource ?? sourceFocus;
   const [located, setLocated] = useState<{ focus: { seq: number }; message: Message }>();
@@ -502,19 +577,19 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
   }, [chat.id, focus, revision]);
 
   useLayoutEffect(() => {
-    if (!visible || !sourceMessage || appliedFocus.current === focus || !sourceRow.current) return;
+    if (!ready || !visible || !sourceMessage || appliedFocus.current === focus || !sourceRow.current) return;
     appliedFocus.current = focus;
     nearBottom.current = false;
     sourceRow.current.scrollIntoView({ block: "center" });
     sourceRow.current.focus({ preventScroll: true });
-  }, [focus, sourceMessage, visible]);
+  }, [focus, sourceMessage, visible, ready]);
 
   const deleteAi = (id: string, kind: "prompt" | "reply" | "job") =>
     void ai.deleteLocal(chat.id, id, kind).catch(error => setRecallError(errorMessage(error)));
   const [receipt, setReceipt] = useState<MessageReceipt | null>(null);
   const viewedBody = useRef<HTMLDivElement>(null);
   const openMenu = useMenu();
-  const { save, saving, failure: saveFailure } = useAttachmentSave(changed);
+  const { save, saving, failure: saveFailure } = useAttachmentActions(changed);
   const [shownUploads, setShownUploads] = useState<ReadonlySet<string>>(new Set());
   const press = useRef<{ anchor: HTMLElement; x: number; y: number; timer: number; opened: boolean; released?: number }>(undefined);
   const lastSeq = page?.items[0]?.seq;
@@ -548,7 +623,7 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
   const messages = sourceMessage && !ordinaryMessages.some(message => message.seq === sourceMessage.seq)
     ? [...ordinaryMessages, sourceMessage] : ordinaryMessages;
   const assistantByProvider = new Map(aiChat.assistants.map(item => [item.provider, item.name]));
-  const history = [
+  const history = !ready ? [] : [
     ...messages.map(message => ({
       message, reply: undefined, transfer: undefined, aiPrompt: undefined, aiJob: undefined,
       time: message.created_at, rank: 0, promptId: "",
@@ -588,10 +663,21 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
     && lastMessage.seq > 0 && lastMessage.seq === chat.preview_seq && !lastMessage.recalled
     && !lastMessage.expired && !lastMessage.ai_provider ? lastMessage : undefined;
   const sent = receiptMessage?.sender.id === own.id ? receiptMessage.seq : undefined;
-  const viewed = !away && receiptMessage?.sender.id !== own.id ? receiptMessage?.seq : undefined;
-  const receiptLabel = receipt && receipt.seq === sent ? (receipt.status === "read" ? "Read" : "Delivered") : undefined;
-  const readThrough = !away && loadedRevision === revision && chat.latest_seq > chat.read_through
-    ? chat.latest_seq : undefined;
+  const incomingReceipt = receiptMessage?.sender.id !== own.id ? receiptMessage?.seq : undefined;
+  const [onScreen, setOnScreen] = useState<number>();
+  const viewed = onScreen === incomingReceipt ? incomingReceipt : undefined;
+  useLayoutEffect(() => {
+    const content = viewedBody.current?.querySelector(".message-content");
+    if (!incomingReceipt || !content || !viewport.current) return;
+    const observer = new IntersectionObserver(([item]) => {
+      setOnScreen(item.intersectionRect.height > 0 && item.intersectionRect.width > 0 ? incomingReceipt : undefined);
+    }, { root: viewport.current });
+    observer.observe(content);
+    return () => { observer.disconnect(); setOnScreen(undefined); };
+  }, [incomingReceipt]);
+  const receiptState = receipt?.seq === sent ? receipt?.status : undefined;
+  const observed = Math.min(loadedHead, chat.latest_seq);
+  const readThrough = ready && visible && !away && observed > chat.read_through ? observed : undefined;
   let previousTime: number | undefined;
 
   useEffect(() => () => window.clearTimeout(press.current?.timer), []);
@@ -605,13 +691,13 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
     async function update() {
       try {
         const element = viewport.current;
-        const active = element?.getClientRects().length && document.visibilityState === "visible" && document.hasFocus()
+        const active = visible && element?.getClientRects().length && document.visibilityState === "visible" && document.hasFocus()
           && !document.querySelector("dialog[open]");
         const through = active ? marking : undefined;
         let shown: number | undefined;
         if (active && viewed && element) {
           const view = element.getBoundingClientRect();
-          const content = viewedBody.current?.querySelector(".bubble, .chat-media, .chat-file-card")?.getBoundingClientRect();
+          const content = viewedBody.current?.querySelector(".message-content :is(.bubble, .chat-media, .chat-file-card)")?.getBoundingClientRect();
           if (content && Math.min(content.bottom, view.bottom, window.innerHeight) > Math.max(content.top, view.top, 0)) {
             shown = viewed;
           }
@@ -631,12 +717,12 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
     }
     void update();
     return () => { disposed = true; window.clearTimeout(timer); };
-  }, [chat.id, readThrough, sent, viewed, refresh]);
+  }, [chat.id, readThrough, sent, viewed, refresh, visible]);
 
   useLayoutEffect(() => {
     const view = viewport.current;
     if (visible && nearBottom.current && view?.getClientRects().length) view.scrollTop = view.scrollHeight;
-  }, [visible, lastSeq, pending.length, aiChat.prompts.length, aiChat.jobs.length, aiChat.replies.length]);
+  }, [visible, ready, lastSeq, pending.length, aiChat.prompts.length, aiChat.jobs.length, aiChat.replies.length]);
 
   useEffect(() => {
     const view = viewport.current;
@@ -645,6 +731,8 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
       if (nearBottom.current && view.getClientRects().length) view.scrollTop = view.scrollHeight;
     });
     resize.observe(view);
+    const log = view.querySelector(".messages");
+    if (log) resize.observe(log);
     return () => resize.disconnect();
   }, []);
 
@@ -681,40 +769,42 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
       && (active.released === undefined || Date.now() - active.released < 500);
   }
 
-  return <><div className="timeline-wrap">
+  return <>
+    {aiChat.retryHistory && <AiHistoryNotice retry={aiChat.retryHistory} />}
+    <div className="timeline-wrap">
     <div className="timeline" ref={viewport} onScroll={checkScroll} onPointerDown={clearMessageSelectionOnBlank}>
       {failure && <p className="inline-error" role="alert">{failure}</p>}
       {recallError && <p className="inline-error" role="alert">{recallError}</p>}
       {saveFailure && <p className="inline-error" role="alert">{saveFailure}</p>}
-      {!page && !failure && <div className="history-placeholder" role="status" aria-label={t("Loading messages", "正在加载消息")}>
-        <LoaderCircle className="preview-spinner" size={16} aria-hidden="true" />
+      {!ready && !failure && <div className="history-placeholder">
+        <PreviewWait label={t("Loading messages", "正在加载消息")} />
       </div>}
-      {page?.has_more && <button className="button subtle more" disabled={loading} onClick={() => void older()}>{t("Load older messages", "加载更早的消息")}</button>}
-      {page && history.length === 0 && pending.length === 0 && <Blank icon={<MessageCircle size={27} />} title={t("Start the conversation", "开始聊天")}>
-        <p>{t("Say hello or share a file.", "打声招呼，或分享文件。")}</p>
-      </Blank>}
-      <div className="messages" role="log" aria-label={t("Messages", "消息")}>
+      {ready && page?.has_more && <button className="button subtle more" disabled={loading} onClick={() => void older()}>{t("Older messages", "更早的消息")}</button>}
+      {ready && !aiChat.retryHistory && page && history.length === 0 && pending.length === 0 && <Blank icon={<MessageCircle size={27} />} title={t("No messages yet", "暂无消息")} />}
+      <div className="messages" role="log" aria-busy={!ready} aria-label={t("Messages", "消息")}>
         {history.map(({ message, reply, transfer, aiPrompt, aiJob, key, time }) => {
           const newGroup = startsTimeGroup(time, previousTime);
           previousTime = time;
           if (aiPrompt) {
             return <Fragment key={key}>
-              {newGroup && <div className="day-divider"><time dateTime={new Date(time).toISOString()}>{messageTimeLabel(time)}</time></div>}
+              {newGroup && <div className="day-divider"><ChatTime value={time} /></div>}
               <AiPromptBubble prompt={aiPrompt} assistantName={assistantByProvider.get(aiPrompt.provider)} sender={own}
                 menu={fullClient ? privateMenu(aiPrompt.prompt_text, () => deleteAi(aiPrompt.id, "prompt")) : undefined} />
             </Fragment>;
           }
           if (aiJob) {
             return <Fragment key={key}>
-              {newGroup && <div className="day-divider"><time dateTime={new Date(time).toISOString()}>{messageTimeLabel(time)}</time></div>}
+              {newGroup && <div className="day-divider"><ChatTime value={time} /></div>}
               <AiJobBubble job={aiJob} onCancel={aiChat.cancelJob} onDismiss={aiChat.dismissJob}
                 menu={fullClient ? privateMenu(undefined, () => deleteAi(aiJob.id, "job")) : undefined} />
             </Fragment>;
           }
           const provider = message?.ai_provider ?? reply?.provider;
           const mine = message?.sender.id === own.id;
-          const animated = !!reply || (!!message && newestAtOpen !== undefined && message.seq > newestAtOpen
-            && !(fullClient && mine));
+          // Local outbox entries keep their React key when the server replaces their temporary sequence.
+          const arrived = !!message && newestAtOpen !== undefined && message.seq > newestAtOpen;
+          const animated = reply ? reply.created_at >= openedAt
+            : mine && fullClient ? time >= openedAt && (arrived || !!message?.pending || !!transfer) : arrived;
           const now = Date.now() + clockOffset;
           const canRecall = !!message && message.seq > 0 && mine && (fullClient || !provider) && !message.recalled && !message.expired && now - (message.published_at ?? time) <= 5 * 60_000;
           const avatar = provider ? <ProviderLogo provider={provider} /> : <button className="person-link message-avatar"
@@ -722,79 +812,101 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
             <PersonAvatar user={message!.sender} />
           </button>;
           const text = message?.text ?? reply?.text;
-          const sources = fullClient ? reply?.sources ?? message?.ai_sources : undefined;
+          const sources = fullClient && !message?.recalled && !message?.expired ? reply?.sources ?? message?.ai_sources : undefined;
           const file = message?.attachment;
           const download = file ? downloads.get(file.id) : undefined;
-          const expiredFile = !!message && (fileExpired(message, now) || download?.status === "expired");
+          const expiredFile = !!message && (fileExpired(message, now) || (!message.local_file && download?.status === "expired"));
+          const mobileShare = message?.local_file || download?.status === "complete";
+          const exportBusy = download?.saving_as && (download.status === "running" || download.status === "queued");
+          const offerFileAction = file && (mobile
+            ? (mobileShare || canPreview(file)) && (!download || download.status === "complete")
+            : !exportBusy);
           const deliveryEnded = message === lastMessage && mine && !message?.recalled && !message?.pending && !file
-            && message?.expires_at !== undefined && message.expires_at <= now && !receiptLabel;
-          const receiptStatus = message && message.seq === sent ? receiptLabel : undefined;
+            && message?.expires_at !== undefined && message.expires_at <= now && !receiptState;
+          const receiptStatus = message && message.seq === sent ? receiptState : undefined;
+          const inlineFailure = !fullClient && message?.pending && (message.pending.blocked || message.pending.error)
+            ? message.pending : undefined;
           async function changeTransfer(action: "resume" | "discard") {
             if (!transfer) return;
             try { await api.transferAction(action, transfer); changed(); }
             catch (error) { setRecallError(errorMessage(error)); }
           }
-          function actions(selection?: string) {
-            const copy = selection || text;
+          function actions(selection?: string, fileCard = false) {
+            // The card owns file operations. The surrounding message row
+            // keeps quote, recall and delete, and transfers keep recovery.
+            if (fileCard && desktop && file && !transfer && message && message.seq > 0 && !expiredFile) {
+              return [saveFileItem(() => void save(file.id), saving || !!exportBusy)];
+            }
+            const copy = message?.recalled || message?.expired ? undefined : selection || text;
             return [
               ...(transfer ? [
                 ...(transfer.status === "failed" || transfer.status === "paused" ? [{
-                  label: t("Upload", "上传"),
-                  icon: <Upload size={15} />,
+                  label: transfer.status === "failed" ? actionLabels.retry : t("Resume", "继续"),
+                  icon: transfer.status === "failed" ? <RotateCcw size={15} /> : <Upload size={15} />,
                   action: () => void changeTransfer("resume"),
                 }] : []),
                 ...(transfer.status !== "complete" ? [{
-                  label: t("Cancel send", "取消发送"),
+                  label: t("Cancel upload", "取消上传"),
                   icon: <X size={15} />,
+                  danger: true,
                   action: () => void changeTransfer("discard"),
                 }, {
-                  label: t("Delete for me", "仅为我删除"),
+                  label: t("Delete here and keep uploading", "仅删本机记录，继续上传"),
                   icon: <Trash2 size={15} />,
+                  divider: true,
+                  danger: true,
                   action: () => void api.hidePendingUpload(chat.id, transfer.attachment.id)
                     .then(() => { changed(); void refresh(); })
                     .catch(error => setRecallError(errorMessage(error))),
                 }] : []),
               ] : []),
-              ...(file && !transfer && !expiredFile && (!download || download.status === "complete") ? [{ label: mobile
-                ? download?.status === "complete" ? t("Share", "分享") : t("Download", "下载") : actionLabels.save, icon: <Download size={15} />,
-                disabled: saving, action: () => void save(file.id) }] : []),
-              ...(copy ? [{ label: t("Copy", "复制"), icon: <Copy size={15} />, action: () => {
+              ...(file && offerFileAction && !transfer && !expiredFile && (mobile || (mediaKind(file) && canPreview(file))) ? [mobile
+                ? { label: mobileShare ? t("Share", "分享") : t("Download", "下载"),
+                  icon: mobileShare ? <Share size={15} /> : <Download size={15} />,
+                  disabled: saving, action: () => void save(file.id) }
+                : saveFileItem(() => void save(file.id), saving)] : []),
+              ...(copy ? [{ label: selection ? t("Copy selection", "复制所选文字") : t("Copy", "复制"), icon: <Copy size={15} />, action: () => {
                 void copyText(copy).catch(error => setRecallError(errorMessage(error)));
               } }] : []),
-              ...(message && message.seq > 0 && !message.recalled && !message.expired && !expiredFile ? [{ label: t("Quote", "引用"), icon: <Reply size={15} />, action: () => {
+              ...(message && message.seq > 0 && !message.recalled && !message.expired && !expiredFile ? [{ label: selection ? t("Quote message", "引用整条消息") : t("Quote", "引用"), icon: <Reply size={15} />, action: () => {
                 setDraft(previous => ({ ...previous, quote: message, nonce: undefined }));
                 viewport.current?.closest(".chat-view")?.querySelector<HTMLTextAreaElement>(".composer textarea")?.focus();
               } }] : []),
               ...(canRecall ? [{ label: t("Recall message", "撤回消息"), icon: <Undo2 size={15} />, disabled: recalling !== undefined,
                 action: () => void recall(message.seq) }] : []),
-              ...(message && !transfer && message.seq !== 0 ? [{ label: t("Delete for me", "仅为我删除"), icon: <Trash2 size={15} />, action: () => void deleteForMe(message.seq) }] : []),
+              ...(message && !transfer && message.seq !== 0 ? [{ label: t("Delete on this device", "仅从本机删除"), danger: true, icon: <Trash2 size={15} />, action: () => void deleteForMe(message.seq) }] : []),
             ];
           }
           return <Fragment key={key}>
-            {newGroup && <div className="day-divider"><time dateTime={new Date(time).toISOString()}>{messageTimeLabel(time)}</time></div>}
+            {newGroup && <div className="day-divider"><ChatTime value={time} /></div>}
             <div className={"message-row" + (mine ? " mine" : "") + (animated ? " message-arrival" : "")}
               tabIndex={0} aria-haspopup="menu"
+              data-seq={message?.seq}
+              data-menu-state={[message?.seq, message?.recalled, message?.expired, canRecall, transfer?.status,
+                file && [expiredFile, offerFileAction, mobileShare, saving].join("/")].join(":")}
               ref={sourceMessage && sourceMessage.seq === message?.seq ? sourceRow : undefined}
               onContextMenu={event => {
                 window.clearTimeout(press.current?.timer);
                 const selection = selectedText(event.currentTarget);
                 event.preventDefault();
-                if (!openedByPress(event.currentTarget)) openMenu(event.currentTarget, actions(selection),
+                const card = event.target instanceof Element && !!event.target.closest(".chat-file-card");
+                if (!openedByPress(event.currentTarget)) openMenu(event.currentTarget, actions(selection, card),
                   event.clientX || event.clientY ? { x: event.clientX, y: event.clientY } : undefined);
               }}
               onPointerDown={event => {
                 window.clearTimeout(press.current?.timer);
                 press.current = undefined;
                 if (event.pointerType === "mouse" || !event.isPrimary
-                  || !(event.target instanceof Element && event.target.closest(
+                  || !(event.target instanceof Element && !event.target.closest(".rich-code-actions button") && event.target.closest(
                     ".bubble, .media-tile, .file-main"
                   ))) return;
                 const anchor = event.currentTarget;
+                const isCurrent = captureMenuTarget(anchor);
                 const point = { x: event.clientX, y: event.clientY };
                 const timer = window.setTimeout(() => {
-                  if (!press.current || !anchor.isConnected) return;
+                  if (!press.current || !isCurrent()) return;
                   press.current.opened = true;
-                  openMenu(anchor, actions(), point);
+                  openMenu(anchor, actions(undefined, !!anchor.querySelector(".chat-file-card")), point);
                 }, 550);
                 press.current = { ...point, anchor, timer, opened: false };
               }}
@@ -819,46 +931,45 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
                   event.stopPropagation();
                   press.current = undefined;
                 }
-              }} {...(fullClient && reply ? privateMenu(text ?? undefined, () => deleteAi(reply.id, "reply"), () => setSharingReply(reply)) : {})}>
+              }} {...(fullClient && reply ? privateMenu(text ?? undefined, () => deleteAi(reply.id, "reply")) : {})}>
               {!mine && avatar}
               <div className={"message-body" + (file ? " attachment-body" : "")}
-                ref={viewed !== undefined && message?.seq === viewed ? viewedBody : undefined}>
+                ref={incomingReceipt !== undefined && message?.seq === incomingReceipt ? viewedBody : undefined}>
                 {chat.title && !provider && !mine && <span className="message-author">{displayName(message!.sender, remarks)}</span>}
                 {message?.reply_to !== undefined && !message.recalled && <QuotedMessage conversation={chat.id} seq={message.reply_to}
                   known={bySequence.get(message.reply_to)} hidden={hidden.has(message.reply_to) || recalled.has(message.reply_to)} />}
                 <div className="message-content">
-                  {fullClient && mine && <MessageDelivery pending={message?.pending} upload={transfer}
-                    retry={message?.pending?.blocked && message.nonce ? () => void retry(message.nonce!)
+                  {mine && <MessageDelivery pending={inlineFailure ? undefined : message?.pending} upload={transfer}
+                    retry={!inlineFailure && message?.pending?.blocked && message.nonce ? () => void retry(message.nonce!)
                       : transfer && (transfer.status === "failed" || transfer.status === "paused")
                         ? () => void changeTransfer("resume") : undefined}
-                    receipt={receiptStatus} ended={deliveryEnded} />}
+                    receipt={receiptStatus} ended={fullClient && deliveryEnded} />}
                   {message?.recalled ? <div className="bubble recalled-message">{t("Message recalled", "消息已撤回")}</div>
                   : message && file ? <ChatAttachment key={file.id} message={message} transfer={download} upload={transfer}
                     expired={expiredFile} onChanged={changed} open={() => openMedia(message)} />
                     : message?.expired ? <div className="bubble recalled-message">
-                      {message.expired === "file" ? t("This file expired. Ask the sender to share it again.", "此文件已过期，请联系发送者重新分享。") : t("This message expired before delivery.", "此消息在送达前已过期。")}
+                      {message.expired === "file" ? t("File expired. Ask the sender to resend it.", "文件已过期，请联系发送者重发。") : t("Message expired before delivery.", "消息送达前已过期。")}
                     </div>
                     : <RichMessage text={text} cacheKey={message ?? reply} />}
                 </div>
-                {sources && <AiSources sources={sources} failed={error => setRecallError(errorMessage(error))} open={number => {
+                {sources && <AiSources hidden={hidden} recalled={recalled} sources={sources} failed={error => setRecallError(errorMessage(error))} open={number => {
                   void (reply ? ai.source(reply.id, number) : ai.sharedSource(chat.id, message!.seq, number))
                     .then(original => { if (original) setLocalSource({ seq: original.seq }); }).catch(reportSource);
                 }} />}
-                <div className="message-meta">
-                  {!fullClient && message?.pending && <>
-                    <small role="status">{message.pending.error ? errorMessage(message.pending.error) : <span className="status-icon" title={t("Queued", "排队中")} aria-label={t("Queued", "排队中")} role="img" tabIndex={0}><Clock size={14} aria-hidden /></span>}</small>
-                    {message.pending.blocked && message.nonce && <button className="text-button" type="button"
+                <div className={reply ? "message-meta ai-reply-meta" : "message-meta"}>
+                  {inlineFailure && <>
+                    <small role="alert">{inlineFailure.error ? errorMessage(inlineFailure.error) : t("Could not send", "发送失败")}</small>
+                    {inlineFailure.blocked && message?.nonce && <button className="text-button" type="button"
                       onClick={() => void retry(message.nonce!)}><RotateCcw size={13} />{t("Retry", "重试")}</button>}
                   </>}
                   {!fullClient && deliveryEnded
-                    && <small>{t("Online delivery window ended", "在线投递期限已结束")}</small>}
-                  {!fullClient && receiptStatus && <span className="read-mark" role="img" aria-label={receiptLabel} title={receiptLabel}>
-                    {receiptLabel === "Read" ? <CheckCheck size={15} aria-hidden /> : <Check size={15} aria-hidden />}
-                  </span>}
+                    && <small>{t("Delivery period ended without confirmation.", "发送期限已过，未确认送达。")}</small>}
                   {reply && <>
-                    <small><LockKeyhole size={12} /> {t("Only you", "仅自己可见")}</small>
-                    <button type="button" className="text-button" onClick={() => setSharingReply(reply)}><UsersRound size={13} /> {t("Visible to", "分享给")}</button>
-                    {!fullClient && <button className="icon-button" aria-label={t("Dismiss AI reply", "删除 AI 回复")} onClick={() => aiChat.dismiss(reply.id)}><X size={14} /></button>}
+                    <small className="ai-only-you-badge"><LockKeyhole size={12} aria-hidden="true" />{t("Only visible to you", "仅自己可见")}</small>
+                    <button type="button" className="icon-button" title={shareLabel} aria-label={shareLabel} aria-haspopup="dialog"
+                      onClick={() => setSharingReply(reply)}><Share size={17} aria-hidden="true" /></button>
+                    {!fullClient && <button type="button" className="icon-button ai-reply-remove" aria-label={removeLabel} title={removeLabel}
+                      aria-haspopup="dialog" onClick={() => setRemoveReply(reply.id)}><Trash2 size={16} aria-hidden="true" /></button>}
                   </>}
 
                 </div>
@@ -869,9 +980,21 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
         })}
       </div>
     </div>
-    {away && <button className="button subtle jump-bottom" onClick={() => {
-      if (viewport.current) viewport.current.scrollTop = viewport.current.scrollHeight;
-    }}><ArrowDown size={15} />{t("Latest messages", "最新消息")}</button>}
+    {visible && ready && page && !sourceFocus && <UnreadJump viewport={viewport} chat={chat} own={own.id} page={page} latestAiSeq={latestAiSeq}
+      hidden={hidden} recalled={recalled} loading={loading} expandOlder={expandOlder} onJump={row => {
+        const view = viewport.current;
+        if (!view) return;
+        view.scrollTop += row.getBoundingClientRect().top - view.getBoundingClientRect().top - Math.min(64, view.clientHeight * .15);
+        checkScroll();
+        row.focus({ preventScroll: true });
+        if (window.matchMedia("(prefers-reduced-motion: no-preference)").matches) {
+          row.querySelector(".message-content")?.animate([
+            { outline: "3px solid rgb(8 124 240 / .45)", outlineOffset: "2px" },
+            { outline: "3px solid transparent", outlineOffset: "7px" },
+          ], { duration: 900, easing: "ease-out" });
+        }
+      }} />}
+    {away && <LatestJump viewport={viewport} onReachEnd={checkScroll} />}
   </div>
     {!fullClient && pending.length > 0 && <section className="composer-transfers" aria-label={t("Pending uploads", "待上传文件")}>
       <TransferList transfers={pending} onChanged={changed} inChat />
@@ -880,6 +1003,16 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
       page={page} loading={loading} older={older} draft={draft} setDraft={setDraft}
       sending={sending} beginSending={beginSending} endSending={endSending}
       quoteUnavailable={!!draft.quote && (recalled.has(draft.quote.seq) || hidden.has(draft.quote.seq))} />
+    {removeReply && <Dialog title={t("Delete this AI reply?", "删除这条 AI 回复？")} close={() => setRemoveReply(undefined)}>
+      <p>{t("Only this device is affected. Shared copies stay in the chat.", "仅从本机删除，已分享的内容仍保留在聊天中。")}</p>
+      <div className="dialog-actions">
+        <button className="button subtle" onClick={() => setRemoveReply(undefined)}>{t("Cancel", "取消")}</button>
+        <button className="button danger" onClick={() => {
+          aiChat.dismiss(removeReply);
+          setRemoveReply(undefined);
+        }}>{t("Delete", "删除")}</button>
+      </div>
+    </Dialog>}
     {sharingReply && <ShareAiReply key={sharingReply.id} reply={sharingReply}
       members={chat.members.filter(user => user.id !== own.id)} close={() => setSharingReply(undefined)} published={async () => {
         await refresh();
@@ -888,31 +1021,43 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
   </>;
 }
 
+function receiptLabel(status: MessageReceipt["status"]) {
+  return status === "read" ? t("Read", "已读") : t("Delivered", "已送达");
+}
+
 function MessageDelivery({ pending, upload, receipt, ended, retry }: {
-  pending?: Message["pending"]; upload?: Transfer; receipt?: string; ended?: boolean; retry?: () => void;
+  pending?: Message["pending"]; upload?: Transfer; receipt?: MessageReceipt["status"]; ended?: boolean; retry?: () => void;
 }) {
   const error = pending?.error || upload?.error;
   const busy = !!pending && !pending.blocked && !error || upload?.status === "queued"
     || upload?.status === "running" || upload?.status === "complete";
   const failed = !!error || pending?.blocked || upload?.status === "failed" || upload?.status === "expired";
+  const showPending = useDelayedStatus(busy && !failed && !retry);
+  if (busy && !failed && !retry && !showPending) return <div className="message-delivery" aria-hidden />;
+  const percentage = upload?.status === "running" && upload.attachment.size > 0
+    ? Math.min(100, Math.max(0, transferPercent(upload))) : undefined;
   const status = failed ? (error ? errorMessage(error) : t("Could not send", "发送失败"))
     : upload?.status === "paused" ? t("Waiting to upload", "待上传")
       : upload?.status === "complete" ? t("Updating chat", "正在更新聊天")
-      : upload?.status === "running" ? t("Uploading", "上传中")
+      : upload?.status === "running" ? t("Uploading", "上传中") + (percentage == null ? "" : ` · ${percentage}%`)
         : upload?.status === "queued" ? t("Queued", "排队中")
-          : busy ? t("Queued", "排队中") : ended ? t("Online delivery window ended", "在线投递已到期") : receipt;
-  const retryLabel = upload ? t("Upload", "上传") : actionLabels.retry;
+          : busy ? t("Queued", "排队中") : ended ? t("Delivery period ended without confirmation.", "发送期限已过，未确认送达。") : receipt && receiptLabel(receipt);
+  const retryLabel = upload?.status === "paused" ? t("Resume", "继续") : actionLabels.retry;
   return <div className="message-delivery">
     <span className="sr-only" role="status">{status}</span>
     {retry ? <button type="button" className={"message-delivery-action" + (failed ? " danger" : "")}
-      title={status} aria-label={retryLabel + ": " + status} onClick={retry}>
+      title={retryLabel + " · " + status} aria-label={retryLabel + ": " + status} onClick={retry}>
       {failed ? <CircleAlert size={16} aria-hidden /> : <Upload size={16} aria-hidden />}
     </button> : status && <span className={failed ? "danger" : receipt ? "read-mark" : undefined}
       title={status} tabIndex={failed || ended ? 0 : undefined} aria-label={status} role="img">
       {failed || ended ? <CircleAlert size={16} aria-hidden />
         : upload?.status === "queued" ? <Clock size={15} aria-hidden />
+          : percentage != null ? <svg className="message-delivery-progress" aria-hidden width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="2">
+            <circle cx="9" cy="9" r="7" opacity=".22" />
+            <circle cx="9" cy="9" r="7" strokeLinecap="round" pathLength="100" strokeDasharray="100" strokeDashoffset={100 - percentage} />
+          </svg>
           : busy ? <span className="message-delivery-ring preview-spinner" aria-hidden />
-            : receipt === "Read" ? <CheckCheck size={16} aria-hidden /> : <Check size={16} aria-hidden />}
+            : receipt === "read" ? <CheckCheck size={16} aria-hidden /> : <Check size={16} aria-hidden />}
     </span>}
   </div>;
 }
@@ -930,12 +1075,6 @@ function QuotedMessage({ conversation, seq, known, hidden }: { conversation: str
   return <div className="message-quote"><Reply size={14} />{quote && !hidden && !quote.recalled && !quote.expired
     ? <span><strong>{displayName(quote.sender, remarks)}</strong> {quote.text === null ? quote.attachment?.name : messageSummary(quote.text, quote)}</span>
     : <span>{t("Message unavailable", "消息不可用")}</span>}</div>;
-}
-
-function syncComposerScrollEdges(editor: HTMLTextAreaElement) {
-  const { scrollTop, scrollHeight, clientHeight } = editor;
-  editor.toggleAttribute("data-clipped-top", scrollTop > 0);
-  editor.toggleAttribute("data-clipped-bottom", scrollHeight - clientHeight - scrollTop > 1);
 }
 
 function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed, aiChat, page, loading, older, draft: saved, setDraft, sending, beginSending, endSending, quoteUnavailable }: {
@@ -968,18 +1107,6 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
   const activeOption = suggestions[menuIndex];
 
   useLayoutEffect(() => {
-    if (fullClient && textarea.current) syncComposerScrollEdges(textarea.current);
-  }, [draft]);
-
-  useEffect(() => {
-    const editor = textarea.current;
-    if (!fullClient || !editor) return;
-    const resize = new ResizeObserver(() => syncComposerScrollEdges(editor));
-    resize.observe(editor);
-    return () => resize.disconnect();
-  }, []);
-
-  useLayoutEffect(() => {
     const id = crypto.randomUUID();
     let current = true;
     void ai.openView(id, conversation).then(() => { if (current) setView(id); })
@@ -1006,6 +1133,10 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
   const maxTextKiB = assistant ? 8 : 64;
   const oversized = new TextEncoder().encode(draft.trim()).length > maxTextKiB * 1024;
   const previewItem = previewId ? attachments.find(item => item.id === previewId) : undefined;
+  const chooseContext = !!assistant && !fullClient;
+  const sendLabel = chooseContext ? t("Choose what AI can read", "选择 AI 可查看的内容")
+    : sending ? t("Sending message", "正在发送消息") : t("Send message", "发送消息");
+  const attachLabel = mobile ? t("Attach a file", "添加附件") : t("Attach a file or folder", "添加文件或文件夹");
 
   function removeAttachment(id: string) {
     if (sending) return;
@@ -1038,9 +1169,10 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
     const text = draft.trim();
     const pendingAttachments = attachments;
     if (oversized || sending || checkingImage || request || ambiguous || quoteUnavailable || (!text && pendingAttachments.length === 0)) return;
+    if (desktop) textarea.current?.focus({ preventScroll: true });
     if (assistant) {
       if (pendingAttachments.length > 0) {
-        setFailure(t("Send or remove staged attachments before asking the assistant.", "请先发送或移除草稿附件，再向 AI 提问。"));
+        setFailure(t("Send or remove the attachments before asking AI.", "请先发送或移除附件，再向 AI 提问。"));
         return;
       }
       if (!prompt || !view) return;
@@ -1090,7 +1222,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
             }));
           } catch (error) {
             const reason = isSourceChanged(error)
-              ? t("File changed. Remove and add it again.", "文件已发生变化，请移除后重新添加")
+              ? t("File changed. Remove it and add it again.", "文件已更改，请移除后重新添加。")
               : errorMessage(error);
             setDraft(previous => ({
               ...previous,
@@ -1144,7 +1276,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
     try {
       const bytes = await api.readClipboardImage();
       if (!bytes.byteLength) {
-        setFailure(t("There’s nothing to paste from the clipboard.", "剪贴板里没有可粘贴的内容。"));
+        setFailure(t("Nothing to paste.", "没有可粘贴的内容。"));
         return;
       }
       const added = await api.addPastedImageDraft(conversation, bytes);
@@ -1158,19 +1290,19 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
       if (!event.currentTarget.contains(event.relatedTarget)) setMenu(false);
     }}>
       {(failure || oversized) && <div className="inline-error" role="alert">{oversized
-        ? t(`Text can be up to ${maxTextKiB} KiB.`, `文本最多 ${maxTextKiB} KiB。`) : failure}</div>}
-      {ambiguous && <p className="inline-error" role="alert">{t("Rename one of the matching assistants in Settings.", "请在设置中修改其中一位助理的名称。")}</p>}
+        ? t("Text too long. Shorten it and try again.", "内容太长，请缩短后再发。") : failure}</div>}
+      {ambiguous && <p className="inline-error" role="alert">{t("Two or more assistants share this name. Rename one in Settings.", "助理重名了，请在设置中修改名称。")}</p>}
       {menu && <AssistantMenu id={menuId} assistants={suggestions} active={menuIndex}
         choose={choose} settings={aiChat.settings} />}
       <div className="composer-box">
-        {attachments.length > 0 && <div className="composer-drafts" role="list" aria-label={t("Attachment drafts", "附件草稿")}>
+        {attachments.length > 0 && <div className="composer-drafts" role="list" aria-label={t("Unsent attachments", "待发附件")}>
           {attachments.map(item => <DraftAttachmentCard key={item.id} item={item} disabled={sending}
             onPreview={() => {
               if (desktop && item.media_kind === "image" && item.can_preview) {
                 setFailure("");
                 void api.openDraftImage(item.id).catch(error => {
                   const reason = isSourceChanged(error)
-                    ? t("File changed. Remove and add it again.", "文件已发生变化，请移除后重新添加")
+                    ? t("File changed. Remove it and add it again.", "文件已更改，请移除后重新添加。")
                     : errorMessage(error);
                   setFailure(reason);
                 });
@@ -1179,71 +1311,66 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
               }
             }} onRemove={() => removeAttachment(item.id)} />)}
         </div>}
-        <div className={"composer-input" + (assistant && !fullClient ? " ai-composer" : "")}>
-          {(!assistant || fullClient) && <button className="icon-button composer-plus" type="button" title={t("Message tools", "消息工具")}
-            aria-label={t("Message tools", "消息工具")} aria-haspopup="menu" aria-expanded={toolsAnchor?.classList.contains("composer-plus") ?? false}
-            onClick={event => openTools(event.currentTarget, [
-              { label: t("Attach a file", "附件"), icon: <Paperclip size={18} />, disabled: preparing || sending, action: () => void pick("file") },
-              ...(!mobile ? [{ label: t("Attach a folder", "文件夹"), icon: <FolderOpen size={18} />, disabled: preparing || sending, action: () => void pick("folder") }] : []),
-            ])}><Plus size={20} /></button>}
-          <FloatingField multiline ref={textarea} id={menuId + "-message"} label={assistant && !fullClient ? t("AI prompt", "AI 提示词") : t("Message", "消息")}
-            className="composer-text"
-            aria-autocomplete="list" aria-controls={menu ? menuId : undefined}
-            aria-activedescendant={menu && activeOption ? menuId + "-" + menuIndex : undefined}
-            rows={1}
-            onScroll={event => syncComposerScrollEdges(event.currentTarget)}
-            onContextMenu={windows ? event => openEditMenu(event, pasteClipboardAttachment) : undefined}
-            value={draft} onChange={event => {
-              const value = event.target.value;
-              setDraft(previous => ({ ...previous, text: value, nonce: undefined }));
-              const input = event.nativeEvent as InputEvent;
-              const typedAt = input.inputType === "insertText" && input.data === "@";
-              setMenu((menu || typedAt) && /^\s*@[\p{L}\p{N}_-]*$/u.test(value));
-              setMenuIndex(0);
-            }}
-            onPaste={event => {
-              const file = Array.from(event.clipboardData.items).find(item => item.kind === "file" && item.type.startsWith("image/"))?.getAsFile();
-              if (!file) return;
+        <ComposerInput inputRef={textarea} id={menuId + "-message"}
+          label={chooseContext ? t("Ask AI", "问 AI") : t("Message", "消息")}
+          sendLabel={sendLabel} sending={sending}
+          sendDisabled={(!draft.trim() && attachments.length === 0) || ambiguous || quoteUnavailable || oversized || checkingImage || (!!assistant && (!view || !prompt))}
+          {...(chooseContext ? { variant: "scope" } : { variant: "chat", attach: {
+            label: attachLabel, disabled: preparing || sending,
+            expanded: mobile ? undefined : toolsAnchor?.classList.contains("composer-plus") ?? false,
+            onClick: event => mobile ? void pick("file") : openTools(event.currentTarget, [
+              { label: t("Attach a file", "文件"), icon: <Paperclip size={18} />, action: () => void pick("file") },
+              { label: t("Attach a folder", "文件夹"), icon: <FolderOpen size={18} />, action: () => void pick("folder") },
+            ]),
+          } })}
+          aria-autocomplete="list" aria-controls={menu ? menuId : undefined}
+          aria-activedescendant={menu && activeOption ? menuId + "-" + menuIndex : undefined}
+          onContextMenu={windows ? event => openEditMenu(event, pasteClipboardAttachment) : undefined}
+          value={draft} onChange={event => {
+            const value = event.target.value;
+            setDraft(previous => ({ ...previous, text: value, nonce: undefined }));
+            const input = event.nativeEvent as InputEvent;
+            const typedAt = input.inputType === "insertText" && input.data === "@";
+            setMenu((menu || typedAt) && /^\s*@[\p{L}\p{N}_-]*$/u.test(value));
+            setMenuIndex(0);
+          }}
+          onPaste={event => {
+            const file = Array.from(event.clipboardData.items).find(item => item.kind === "file" && item.type.startsWith("image/"))?.getAsFile();
+            if (!file) return;
+            event.preventDefault();
+            if (sending || checkingImage) return;
+            const files = clipboardFileCheck.current;
+            void (async () => {
+              if (!windows || !(await (files ?? checkClipboardFiles()))) await preparePastedImage(file);
+            })();
+          }}
+          onKeyDown={event => {
+            if (windows && event.nativeEvent.isTrusted && event.ctrlKey && !event.altKey && !event.shiftKey
+                && event.key.toLowerCase() === "v" && !event.repeat && !sending && !checkingImage) {
+              // Explorer's native file list may not reach the WebView's paste event.
+              const files = checkClipboardFiles();
+              clipboardFileCheck.current = files;
+              void files.then(() => {
+                if (clipboardFileCheck.current === files) clipboardFileCheck.current = undefined;
+              });
+            }
+            if (menu && event.key === "Escape") {
               event.preventDefault();
-              if (sending || checkingImage) return;
-              const files = clipboardFileCheck.current;
-              void (async () => {
-                if (!windows || !(await (files ?? checkClipboardFiles()))) await preparePastedImage(file);
-              })();
-            }}
-            onKeyDown={event => {
-              if (event.nativeEvent.isComposing) return;
-              if (windows && event.nativeEvent.isTrusted && event.ctrlKey && !event.altKey && !event.shiftKey
-                  && event.key.toLowerCase() === "v" && !event.repeat && !sending && !checkingImage) {
-                // Explorer's native file list may not reach the WebView's paste event.
-                const files = checkClipboardFiles();
-                clipboardFileCheck.current = files;
-                void files.then(() => {
-                  if (clipboardFileCheck.current === files) clipboardFileCheck.current = undefined;
-                });
-              }
-              if (menu && event.key === "Escape") {
-                event.preventDefault();
-                setMenu(false);
-              }
-              if (menu && suggestions.length > 0 && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
-                event.preventDefault();
-                const step = event.key === "ArrowDown" ? 1 : -1;
-                setMenuIndex(index => (index + step + suggestions.length) % suggestions.length);
-              }
-              if (!mobile && event.key === "Enter" && !event.shiftKey) {
-                event.preventDefault();
-                if (menu && activeOption) choose(activeOption);
-                else event.currentTarget.form?.requestSubmit();
-              }
-            }} />
-          <button className="button primary send-button" type="submit"
-            disabled={(!draft.trim() && attachments.length === 0) || ambiguous || quoteUnavailable || oversized || sending || checkingImage || (!!assistant && (!view || !prompt))}
-            aria-label={assistant && !fullClient ? t("Choose AI context", "选择 AI 上下文") : sending ? t("Sending message", "正在发送消息") : t("Send message", "发送消息")}>
-            {assistant && !fullClient ? <>{t("Choose context", "选择范围")}{" "}<ArrowRight size={16} /></>
-              : <span>{sending ? t("Sending…", "发送中…") : t("Send", "发送")}</span>}
-          </button>
-        </div>
+              setMenu(false);
+            }
+            if (menu && suggestions.length > 0 && (event.key === "ArrowDown" || event.key === "ArrowUp")) {
+              event.preventDefault();
+              const step = event.key === "ArrowDown" ? 1 : -1;
+              setMenuIndex(index => (index + step + suggestions.length) % suggestions.length);
+            }
+            if (menu && !mobile && event.key === "Enter" && !event.shiftKey) {
+              // Never send an unfinished mention, even if no assistant matches.
+              event.preventDefault();
+              if (event.repeat) return;
+              if (activeOption) choose(activeOption);
+              else setMenu(false);
+            }
+          }} />
         {saved.quote && <div className="message-quote composer-quote"><Reply size={15} />
           {quote ? <span><strong>{displayName(quote.sender, remarks)}</strong> {quote.text === null ? quote.attachment?.name : messageSummary(quote.text, quote)}</span>
             : <span>{t("Message unavailable", "消息不可用")}</span>}
@@ -1313,7 +1440,7 @@ function DraftPreviewDialog({ item, items, onSelect, close }: {
   const isVideo = item.media_kind === "video" && item.can_preview;
   const iconFile = { id: item.id, name: item.name, kind: item.kind, size: item.size, sha256: "" };
   const ext = splitFileName(item.name)[1].slice(1).toUpperCase();
-  const typeLabel = item.kind === "folder" ? t("Folder (will be zipped on send)", "文件夹（发送时自动打包为 ZIP）")
+  const typeLabel = item.kind === "folder" ? t("Folder (sent as ZIP)", "文件夹（以 ZIP 发送）")
     : ext ? `${ext} ${t("file", "文件")}` : t("File", "普通文件");
 
   useEffect(() => {
@@ -1332,7 +1459,7 @@ function DraftPreviewDialog({ item, items, onSelect, close }: {
       <div className="media-viewer-stage" data-ready={!failed ? "" : undefined}
         tabIndex={zoom > 100 ? 0 : undefined} aria-label={zoom > 100 ? t("Pan zoomed image", "拖动放大的图片") : undefined}>
         {failed ? <div className="media-viewer-placeholder">
-          <p role="status">{t("Local preview is unavailable.", "无法加载本地预览。")}</p>
+          <p role="status">{t("Can’t preview this file.", "无法预览此文件。")}</p>
         </div> : isVideo ? <video key={item.id} src={api.draftMediaUrl(item.id)} controls controlsList="nodownload noremoteplayback"
           playsInline preload="metadata" disablePictureInPicture aria-label={item.name} onError={() => setFailed(true)} />
           : <div className="media-viewer-image" style={{ width: zoom + "%", height: zoom + "%" }}>
@@ -1350,14 +1477,14 @@ function DraftPreviewDialog({ item, items, onSelect, close }: {
         <p className="muted">{typeLabel} · {decimalSize(item.size)}</p>
       </div>
     </div>}
-    <div className="media-viewer-footer">
-      <strong title={item.name}>{item.name}</strong>
+    {(isImage || isVideo || items.length > 1) && <div className="media-viewer-footer">
+      {isImage || isVideo ? <strong title={item.name}>{item.name}</strong> : <span>{index + 1} / {items.length}</span>}
       {items.length > 1 && <div className="media-nav">
         <button className="icon-button" type="button" title={t("Previous", "上一个")} aria-label={t("Previous", "上一个")}
           disabled={!previous} onClick={() => { if (previous) onSelect(previous.id); }}><ChevronLeft size={20} /></button>
         <button className="icon-button" type="button" title={t("Next", "下一个")} aria-label={t("Next", "下一个")}
           disabled={!next} onClick={() => { if (next) onSelect(next.id); }}><ChevronRight size={20} /></button>
       </div>}
-    </div>
+    </div>}
   </Dialog>;
 }
