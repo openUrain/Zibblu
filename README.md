@@ -72,7 +72,7 @@
 - **Local-first history.** Ordinary messages received by a device are stored in its local SQLite profile, keeping saved conversations readable offline.
 - **Resumable, verified file sharing.** Send files and folders, resume interrupted downloads, and verify completed transfers with SHA-256 integrity checks.
 - **Private LAN chat.** Start a separate, consent-based, mutual-TLS encrypted text session directly between verified devices on an allowed local network—with no internet relay or silent fallback.
-- **Read-only AI.** In a regular Windows chat, ask `@name` about that conversation. Searching another conversation needs your approval. In Zibblu Assistant, attach chats or turn on the globe for one web question on supported models. Your AI provider may charge for this. Private LAN chats stay out of cloud AI.
+- **Read-only AI.** In a regular Windows chat, ask `@name` about that conversation. Searching another conversation needs your approval. In Zibblu Assistant, attach chats or turn on the magnifying glass for one web question on supported models. Your AI provider may charge for this. Private LAN chats stay out of cloud AI.
 
 ### In the Windows preview
 

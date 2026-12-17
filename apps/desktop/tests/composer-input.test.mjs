@@ -18,7 +18,7 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { ComposerInput } = await vite.ssrLoadModule("/src/composer-input.tsx");
-const { ThinkingEffort } = await vite.ssrLoadModule("/src/thinking-effort.tsx");
+const { ThinkingEffort, effortPosition } = await vite.ssrLoadModule("/src/thinking-effort.tsx");
 const { WebSearchButton, WebSources } = await vite.ssrLoadModule("/src/assistant-web.tsx");
 const { applyAppLanguage, forwardNotice } = await vite.ssrLoadModule("/src/locale.ts");
 const attach = { label: "Attach", disabled: false, expanded: true, onClick() {} };
@@ -65,19 +65,29 @@ test("a compact label leaves the full accessible name and a matching outline", (
   assert.equal(html.match(/class="composer-label-full">Ask with web search</g)?.length, 2);
 });
 
+test("effort slider clamps captured drags, snaps near stops and tracks model levels", () => {
+  assert.equal(effortPosition(-1, 2), 0);
+  assert.equal(effortPosition(3, 2), 2);
+  assert.equal(effortPosition(.5, 2), 1);
+  assert.equal(effortPosition(.99, 0), 0);
+  assert.equal(effortPosition(.4, 5), 2);
+  assert.ok(effortPosition(.49, 2) > .98);
+});
+
 test("thinking controls show real provider levels and no controls for unsupported models", () => {
   const display = (efforts, effort) => renderToStaticMarkup(h(ThinkingEffort, { efforts, effort, busy: false, save() {} }));
   assert.equal(display([], null), "");
   applyAppLanguage("en");
   const openai = display(["low", "medium", "high"], "medium");
   assert.match(openai, /Thinking effort · Medium/);
-  assert.equal(openai.match(/type="radio"/g)?.length, 3);
+  assert.match(openai, /role="slider".*aria-valuemax="3".*aria-valuenow="2".*aria-valuetext="Medium"/);
   assert.doesNotMatch(openai, /Instant|type="range"/);
   applyAppLanguage("zh-CN");
   const deepseek = display(["low", "high", "max"], "high");
   assert.match(deepseek, /思考强度 · 高/);
-  assert.match(deepseek, />低<.*>高<.*>最高</);
-  assert.equal(deepseek.match(/checked=""/g)?.length, 1);
+  assert.equal(deepseek.match(/<i /g)?.length, 3);
+  assert.match(deepseek, /aria-valuetext="高"/);
+  assert.match(display(["low", "high", "max"], "max"), /aria-valuetext="最高"/);
   assert.doesNotMatch(deepseek, /即时|>中</);
 });
 
