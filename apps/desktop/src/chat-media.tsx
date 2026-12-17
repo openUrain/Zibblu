@@ -138,7 +138,7 @@ export function ChatAttachment({ message, transfer, onChanged, open, expired, up
     return () => { current = false; if (url) URL.revokeObjectURL(url); };
   }, [stagingVideo, !!workspace, file.id]);
   if (expired || !mediaKind(file) || !canPreview(file)) {
-    const previewStatus = mediaKind(file) ? "Download to open" : undefined;
+    const previewStatus = mediaKind(file) ? t("Download to open", "下载后打开") : undefined;
     return <SharedFile {...{ message, transfer, onChanged, previewStatus, expired, upload }} />;
   }
   const size = uploadSize ?? message.preview_size;

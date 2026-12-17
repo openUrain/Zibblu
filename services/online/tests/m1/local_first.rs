@@ -51,6 +51,48 @@ async fn direct(alice: &Client, bob: &Client) -> Result<Uuid> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn group_roster_preserves_first_join_order() -> Result<()> {
+    let app = zibblu_online::router(test_db().await?).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let server = format!("http://{}", listener.local_addr()?);
+    let task = tokio::spawn(async move { axum::serve(listener, app).await });
+    let data = tempfile::tempdir()?;
+    let suffix = &Uuid::new_v4().simple().to_string()[..10];
+    let mut clients = Vec::new();
+    for name in ["owner", "zoe", "amy", "yan", "bob"] {
+        let root = data.path().join(name);
+        std::fs::create_dir(&root)?;
+        clients.push(sign_in(&root, &server, &format!("{name}_{suffix}"), "fixture-password", true).await?);
+    }
+    let owner = &clients[0];
+    let ids: Vec<_> = clients.iter().map(|client| client.user.id).collect();
+    for member in &clients[1..3] {
+        owner.add_contact(member.user.id).await?;
+        member.respond_contact(owner.user.id, true).await?;
+    }
+    let id = owner.create_conversation(ConversationRequest::Group {
+        title: "Roster".into(),
+        contact_ids: vec![ids[1], ids[2], ids[1]],
+    }).await?;
+    let roster = |dir: zibblu_core::Directory| {
+        let group = dir.conversations.iter().find(|chat| chat.id == id).unwrap();
+        group.members.iter().map(|member| member.id).collect::<Vec<_>>()
+    };
+    assert_eq!(roster(owner.sync().await?), ids[..3]);
+    let invite = owner.issue_group_invite(id).await?;
+    for member in &clients[3..] {
+        member.join_group_invite(invite.code).await?;
+    }
+    assert_eq!(roster(clients[4].sync().await?), ids);
+    clients[1].leave_group(id).await?;
+    assert_eq!(roster(owner.sync().await?), [ids[0], ids[2], ids[3], ids[4]]);
+    clients[1].join_group_invite(invite.code).await?;
+    assert_eq!(roster(owner.sync().await?), ids);
+    task.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn upload_with_wrong_sha256_is_not_published_and_can_be_retried() -> Result<()> {
     let app = zibblu_online::router(test_db().await?).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

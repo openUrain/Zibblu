@@ -8,7 +8,7 @@ import rust from "highlight.js/lib/languages/rust";
 import typescript from "highlight.js/lib/languages/typescript";
 import { Check, CircleAlert, Copy } from "lucide-react";
 import { createLowlight } from "lowlight";
-import { memo, useContext, useMemo, useState } from "react";
+import { memo, useContext, useEffect, useMemo, useState } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import type { Components } from "hast-util-to-jsx-runtime";
 import "katex/dist/katex.min.css";
@@ -35,6 +35,11 @@ function codeContent(node?: Element) {
 
 function CodeBlock({ language, text }: { language: string; text: string }) {
   const [status, setStatus] = useState<"copied" | "failed">();
+  useEffect(() => {
+    if (!status) return;
+    const timer = window.setTimeout(() => setStatus(undefined), 2000);
+    return () => window.clearTimeout(timer);
+  }, [status]);
   const label = t("Copy code", "复制代码");
   const feedback = status === "copied" ? t("Copied", "已复制") : status === "failed" ? t("Copy failed", "复制失败") : "";
   const Icon = status === "copied" ? Check : status === "failed" ? CircleAlert : Copy;
@@ -66,6 +71,7 @@ function containsImage(children: ElementContent[]): boolean {
 
 function components(privateRoom: boolean): Partial<Components> {
   return {
+    input: ({ checked }) => <input type="checkbox" disabled checked={checked} aria-label={t("Task", "任务")} />,
     a: ({ node, href, children }) => node && containsImage(node.children) ? <>{children}</>
       : <RichLink source={href ?? ""} privateRoom={privateRoom}>{children}</RichLink>,
     img: ({ src, alt }) => <RichLink source={src ?? ""} image privateRoom={privateRoom}>

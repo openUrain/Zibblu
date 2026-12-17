@@ -13,7 +13,7 @@ import { buildChatContextMenu, sortConversationsForDisplay } from "./chat-list-m
 import { api, errorMessage, fileExpired, isSourceChanged } from "./api";
 import type { Conversation, Draft, DraftAttachment, Message, MessageReceipt, Page, PrivateSummary, Transfer, User } from "./api";
 import { canPreview, mediaKind, MAX_IMAGE_BYTES } from "./attachment-media";
-import { Avatar, Blank, Dialog, People, PersonAvatar, SegmentedControl, chatName, dateTimeLabel, displayName, messageTimeLabel, startsTimeGroup, usePage } from "./common";
+import { Avatar, Blank, Dialog, GroupAvatar, People, PersonAvatar, SegmentedControl, chatName, dateTimeLabel, displayName, messageTimeLabel, startsTimeGroup, usePage } from "./common";
 import { clearMessageSelectionOnBlank, copyText, useEditMenu, useMenu, useMenuAnchor, useRowMenu } from "./context-menu";
 import { deriveDraftPreview } from "./draft-preview";
 import { decimalSize, splitFileName } from "./file-labels";
@@ -45,9 +45,10 @@ function chatPreview(chat: Conversation) {
 }
 
 export function ChatList({ chats, drafts, own, selected, open, newChat, addContact, rooms, activePrivate, openPrivate, createQr, scan, openNearby,
-  onPin, onToggleRead, onMute, onPopout, onHide, onDelete }: {
+  pickContact, onPin, onToggleRead, onMute, onPopout, onHide, onDelete }: {
   chats: Conversation[]; drafts: Record<string, Draft>; own: User; selected?: string; open: (id: string, page?: ChatPage) => void; newChat: () => void;
   addContact: () => void;
+  pickContact?: () => void;
   rooms: PrivateSummary[]; activePrivate?: string; openPrivate: (id: string) => void; createQr: () => void;
   scan: () => void; openNearby: () => void;
   onPin: (id: string, pinned: boolean) => void;
@@ -108,7 +109,8 @@ export function ChatList({ chats, drafts, own, selected, open, newChat, addConta
           })))}
           aria-current={chat.id === selected ? "true" : undefined} onClick={() => open(chat.id)}>
           {builtin ? <span className="avatar ai-builtin-avatar"><Bot size={20} /></span>
-            : chat.title || !peer ? <Avatar name={name} group={!!chat.title} /> : <PersonAvatar user={peer} />}
+            : chat.title ? <GroupAvatar chat={chat} />
+              : peer ? <PersonAvatar user={peer} /> : <Avatar name={name} />}
           <span className="chat-row-text"><strong title={name}>{name}</strong><small>{privateRoom
             ? privateRoom.phase === "connected" ? t("Private chat", "私密聊天") : privatePhaseLabel(privateRoom.phase)
             : paired === chat.id
@@ -134,7 +136,13 @@ export function ChatList({ chats, drafts, own, selected, open, newChat, addConta
             <PersonAvatar user={peer} /></button>}
         </div>;
       })}
-      {filtered.length === 0 && <p className="list-empty muted">{search ? t("No matching chats.", "没有匹配的会话。") : t("Start a chat with a contact.", "选择联系人开始聊天。")}</p>}
+      {filtered.length === 0 && (query
+        ? <p className="list-empty muted" role="status">{t("No matching chats.", "没有匹配的会话。")}</p>
+        : !standalone.length && <Blank icon={<MessageCircle size={24} />} title={t("No chats yet", "暂无会话")}>
+          <button className="button primary" type="button" onClick={pickContact ?? addContact}>
+            {pickContact ? t("Choose a contact", "选择联系人") : t("Add friend", "添加朋友")}
+          </button>
+        </Blank>)}
       {standalone.length > 0 && <div className="private-rows" aria-label={t("Private chats", "私密聊天")}>
         <h2>{t("Private chats", "私密聊天")}</h2>
         {standalone.map(room => <button key={room.id} className={"chat-row" + (room.id === activePrivate ? " selected" : "")}
@@ -304,8 +312,11 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
     <header className="chat-header">
       <button className="icon-button mobile-back" onClick={() => { closeDrawer(); back(); }} aria-label={t("Back to chats", "返回聊天列表")}><ArrowLeft size={20} /></button>
       <div className="chat-heading"><h2>{peer && open
-        ? <button className="person-link" type="button" title={name} onClick={() => open(peer)}>{name}</button>
-        : <><span className="chat-title" title={name}>{name}</span>{chat.title && <span className="chat-member-count">{memberCount}</span>}</>}</h2></div>
+        ? <button className="person-link" type="button" title={name} onClick={() => open(peer)}>
+            <PersonAvatar user={peer} /><span className="chat-title">{name}</span>
+          </button>
+        : <>{chat.title && <GroupAvatar chat={chat} />}<span className="chat-title" title={name}>{name}</span>
+            {chat.title && <span className="chat-member-count">{memberCount}</span>}</>}</h2></div>
       {!standalone && <button className="icon-button" aria-label={privateAction} title={privateAction} onClick={openPrivate}>
         <span className="rail-icon"><Ghost size={23} />
           {(privateRoom?.unread || privateRoom?.phase === "invited") && <span className="rail-dot" aria-hidden="true" />}
@@ -327,7 +338,7 @@ export function ChatView({ chat, own, server, revision, latestAiSeq, recalled, c
       </div>
       {(desktop || detailsVisible) && <Dialog mobilePage title={details} className="conversation-drawer"
         modal={!desktop} visible={detailsVisible} close={closeDrawer} onKeyDown={keepDrawerFocus}>
-        {chat.title ? <div className="drawer-identity"><Avatar name={name} group large /><strong>{name}</strong></div>
+        {chat.title ? <div className="drawer-identity"><GroupAvatar chat={chat} large /><strong>{name}</strong></div>
           : peer && open && <DrawerAction className="drawer-identity" icon={<PersonAvatar user={peer} large />}
             onClick={button => fromDrawer(button, () => open(peer))}>
             <strong>{name}</strong><small>{t("View profile", "查看资料")}</small>
@@ -466,6 +477,7 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
   const savePage = useCallback((page: Page) => historyCache.save(chat.id, page), [chat.id, historyCache]);
   const { page, failure, loading, older, newestAtOpen, loadedRevision } =
     usePage(read, revision, recalled, true, latestAiSeq, hidden, false, historyCache.get(chat.id), savePage);
+  const [openedAt] = useState(Date.now);
   const { remarks, open } = useContext(People);
   const viewport = useRef<HTMLDivElement>(null);
   const nearBottom = useRef(true);
@@ -589,7 +601,7 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
     && !lastMessage.expired && !lastMessage.ai_provider ? lastMessage : undefined;
   const sent = receiptMessage?.sender.id === own.id ? receiptMessage.seq : undefined;
   const viewed = !away && receiptMessage?.sender.id !== own.id ? receiptMessage?.seq : undefined;
-  const receiptLabel = receipt && receipt.seq === sent ? (receipt.status === "read" ? "Read" : "Delivered") : undefined;
+  const receiptState = receipt?.seq === sent ? receipt?.status : undefined;
   const readThrough = !away && loadedRevision === revision && chat.latest_seq > chat.read_through
     ? chat.latest_seq : undefined;
   let previousTime: number | undefined;
@@ -713,8 +725,10 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
           }
           const provider = message?.ai_provider ?? reply?.provider;
           const mine = message?.sender.id === own.id;
-          const animated = !!reply || (!!message && newestAtOpen !== undefined && message.seq > newestAtOpen
-            && !(fullClient && mine));
+          // Local outbox entries keep their React key when the server replaces their temporary sequence.
+          const arrived = !!message && newestAtOpen !== undefined && message.seq > newestAtOpen;
+          const animated = reply ? reply.created_at >= openedAt
+            : mine && fullClient ? time >= openedAt && (arrived || !!message?.pending || !!transfer) : arrived;
           const now = Date.now() + clockOffset;
           const canRecall = !!message && message.seq > 0 && mine && (fullClient || !provider) && !message.recalled && !message.expired && now - (message.published_at ?? time) <= 5 * 60_000;
           const avatar = provider ? <ProviderLogo provider={provider} /> : <button className="person-link message-avatar"
@@ -727,8 +741,8 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
           const download = file ? downloads.get(file.id) : undefined;
           const expiredFile = !!message && (fileExpired(message, now) || download?.status === "expired");
           const deliveryEnded = message === lastMessage && mine && !message?.recalled && !message?.pending && !file
-            && message?.expires_at !== undefined && message.expires_at <= now && !receiptLabel;
-          const receiptStatus = message && message.seq === sent ? receiptLabel : undefined;
+            && message?.expires_at !== undefined && message.expires_at <= now && !receiptState;
+          const receiptStatus = message && message.seq === sent ? receiptState : undefined;
           async function changeTransfer(action: "resume" | "discard") {
             if (!transfer) return;
             try { await api.transferAction(action, transfer); changed(); }
@@ -852,8 +866,8 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
                   </>}
                   {!fullClient && deliveryEnded
                     && <small>{t("Online delivery window ended", "在线投递期限已结束")}</small>}
-                  {!fullClient && receiptStatus && <span className="read-mark" role="img" aria-label={receiptLabel} title={receiptLabel}>
-                    {receiptLabel === "Read" ? <CheckCheck size={15} aria-hidden /> : <Check size={15} aria-hidden />}
+                  {!fullClient && receiptStatus && <span className="read-mark" role="img" aria-label={receiptLabel(receiptStatus)} title={receiptLabel(receiptStatus)}>
+                    {receiptStatus === "read" ? <CheckCheck size={15} aria-hidden /> : <Check size={15} aria-hidden />}
                   </span>}
                   {reply && <>
                     <small><LockKeyhole size={12} /> {t("Only you", "仅自己可见")}</small>
@@ -888,8 +902,12 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, clockOffset,
   </>;
 }
 
+function receiptLabel(status: MessageReceipt["status"]) {
+  return status === "read" ? t("Read", "已读") : t("Delivered", "已送达");
+}
+
 function MessageDelivery({ pending, upload, receipt, ended, retry }: {
-  pending?: Message["pending"]; upload?: Transfer; receipt?: string; ended?: boolean; retry?: () => void;
+  pending?: Message["pending"]; upload?: Transfer; receipt?: MessageReceipt["status"]; ended?: boolean; retry?: () => void;
 }) {
   const error = pending?.error || upload?.error;
   const busy = !!pending && !pending.blocked && !error || upload?.status === "queued"
@@ -900,7 +918,7 @@ function MessageDelivery({ pending, upload, receipt, ended, retry }: {
       : upload?.status === "complete" ? t("Updating chat", "正在更新聊天")
       : upload?.status === "running" ? t("Uploading", "上传中")
         : upload?.status === "queued" ? t("Queued", "排队中")
-          : busy ? t("Queued", "排队中") : ended ? t("Online delivery window ended", "在线投递已到期") : receipt;
+          : busy ? t("Queued", "排队中") : ended ? t("Online delivery window ended", "在线投递已到期") : receipt && receiptLabel(receipt);
   const retryLabel = upload ? t("Upload", "上传") : actionLabels.retry;
   return <div className="message-delivery">
     <span className="sr-only" role="status">{status}</span>
@@ -912,7 +930,7 @@ function MessageDelivery({ pending, upload, receipt, ended, retry }: {
       {failed || ended ? <CircleAlert size={16} aria-hidden />
         : upload?.status === "queued" ? <Clock size={15} aria-hidden />
           : busy ? <span className="message-delivery-ring preview-spinner" aria-hidden />
-            : receipt === "Read" ? <CheckCheck size={16} aria-hidden /> : <Check size={16} aria-hidden />}
+            : receipt === "read" ? <CheckCheck size={16} aria-hidden /> : <Check size={16} aria-hidden />}
     </span>}
   </div>;
 }

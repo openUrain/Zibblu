@@ -2,7 +2,7 @@ import { ChevronRight, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage } from "./api";
 import type { Conversation, Directory } from "./api";
-import { Avatar, chatName } from "./common";
+import { Avatar, GroupAvatar, chatName } from "./common";
 import { decimalSize } from "./file-labels";
 import { actions, t } from "./locale";
 import "./storage-settings.css";
@@ -194,7 +194,7 @@ export function StorageSettings({
   return (
     <div className="storage-settings">
       <section className="settings-group" aria-labelledby="storage-overview-title">
-        <h2 id="storage-overview-title">{t("Storage", "存储空间")}</h2>
+        <h2 id="storage-overview-title">{t("Storage overview", "空间概览")}</h2>
         {stats?.volumes?.map(volume => <DiskUsage key={volume.name} volume={volume} />)}
         <div className={"settings-row storage-summary-row" + (stats?.volumes ? " storage-volume-actions" : "")}>
           {!stats?.volumes && <div className="storage-summary-main">
@@ -280,11 +280,10 @@ export function StorageSettings({
                       }))
                     }
                   >
-                    <Avatar
+                    {chat && isGroup ? <GroupAvatar chat={chat} /> : <Avatar
                       name={name}
-                      group={isGroup}
                       cached={peer && avatarVersion ? { id: peer.id, version: avatarVersion } : undefined}
-                    />
+                    />}
                     <span className="storage-conv-name" title={name}>{name}</span>
                     <span className="storage-conv-total">{decimalSize(item.total_bytes)}</span>
                     <ChevronRight className="storage-conv-chevron" size={16} aria-hidden="true" />

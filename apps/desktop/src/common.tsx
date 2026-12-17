@@ -1,4 +1,4 @@
-import { Check, ChevronLeft, Circle, CircleCheck, UsersRound, X } from "lucide-react";
+import { Check, ChevronLeft, Circle, CircleCheck, Square, SquareCheck, X } from "lucide-react";
 import { createContext, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { ComponentPropsWithoutRef, KeyboardEventHandler, ReactNode } from "react";
 import { api, errorMessage } from "./api";
@@ -25,13 +25,26 @@ export function PersonAvatar({ user, large, version }: { user: User; large?: boo
     cached={cached} src={!cached && image ? api.profileImageUrl(user.id, image) : undefined} />;
 }
 
-export function Brand() {
-  return <img className="brand" src={new URL("../src-tauri/icons/icon.png", import.meta.url).href}
-    width={42} height={42} alt="Zibblu" />;
+export function GroupAvatar({ chat, large }: { chat: Conversation; large?: boolean }) {
+  const members = chat.members.slice(0, 4);
+  if (!members.length) return <Avatar name={chat.title ?? ""} large={large} />;
+  if (members.length === 1) return <PersonAvatar user={members[0]} large={large} />;
+  return <span aria-hidden="true" className={"avatar group-avatar" + (large ? " avatar-large" : "")}>
+    {members.map(user => <PersonAvatar key={user.id} user={user} />)}
+  </span>;
 }
 
-export function Avatar({ name, group = false, large = false, src, online, cached }: {
-  name: string; group?: boolean; large?: boolean; src?: string; online?: boolean; cached?: { id: string; version: string };
+export function Brand() {
+  return <svg className="brand" viewBox="0 0 64 64" width={42} height={42} role="img" aria-label="Zibblu">
+    <rect width="64" height="64" rx="14" fill="currentColor" />
+    <path fill="#bdd7ff" d="M47 26c5 2 9 7 9 13 0 4-1.6 7.1-4.4 9.5l1 4c.2 1-.7 1.6-1.6 1.1l-3.8-2C37 56 28 51 25.5 46 38 46 47 38 47 26Z" />
+    <path fill="white" d="M26.5 12C16 12 8 19 8 28c0 4.3 1.8 8 5 10.7l-2.1 5.8c-.4 1.1.7 2 1.7 1.5l6.8-3.3C32 47 45 39 45 28c0-9-8-16-18.5-16Z" />
+    <g fill="currentColor"><circle cx="18.5" cy="28" r="2.4" /><circle cx="26.5" cy="28" r="2.4" /><circle cx="34.5" cy="28" r="2.4" /></g>
+  </svg>;
+}
+
+export function Avatar({ name, large = false, src, online, cached }: {
+  name: string; large?: boolean; src?: string; online?: boolean; cached?: { id: string; version: string };
 }) {
   const node = useRef<HTMLSpanElement>(null);
   const resources = useContext(WorkspaceImages);
@@ -45,19 +58,17 @@ export function Avatar({ name, group = false, large = false, src, online, cached
   }, [key]);
   const { url } = useWorkspaceImage(key, cached?.id ?? "", cached?.version, resources?.avatarExpires, Number(online), visible);
   src = url ?? src;
-  const tones = ["violet", "mint", "peach", "blue", "rose"];
-  const tone = Array.from(name).reduce((sum, character) => sum + (character.codePointAt(0) ?? 0), 0) % tones.length;
-  const initial = Array.from(name)[0]?.toUpperCase() ?? "?";
+  const initial = Array.from(name.trim())[0]?.toUpperCase() ?? "?";
   const [failed, setFailed] = useState<{ src: string; online?: boolean }>();
-  return <span ref={node} aria-hidden="true" className={"avatar " + tones[tone] + (large ? " avatar-large" : "")}>
-    {group ? <UsersRound size={large ? 23 : 18} /> : src && (failed?.src !== src || failed.online !== online)
+  return <span ref={node} aria-hidden="true" className={large ? "avatar avatar-large" : "avatar"}>
+    {src && (failed?.src !== src || failed.online !== online)
       ? <img src={src} alt="" loading="lazy" onError={() => setFailed({ src, online })} /> : initial}
   </span>;
 }
 
 export function chatName(chat: Conversation, ownId: string, remarks: Directory["remarks"]): string {
   const peer = chat.members.find(member => member.id !== ownId);
-  return chat.title ?? (peer ? displayName(peer, remarks) : "Direct chat");
+  return chat.title ?? (peer ? displayName(peer, remarks) : t("Direct chat", "单聊"));
 }
 
 export { startsTimeGroup } from "./message-time";
@@ -110,7 +121,8 @@ export function SegmentedControl<T extends string>({ label, value, options, onCh
 export function Choice({ children, className = "", type = "checkbox", ...input }: {
   children: ReactNode; className?: string; type?: "checkbox" | "radio";
 } & Pick<ComponentPropsWithoutRef<"input">, "checked" | "disabled" | "name" | "onChange">) {
-  const Indicator = input.checked ? CircleCheck : Circle;
+  const Indicator = type === "radio" ? (input.checked ? CircleCheck : Circle)
+    : input.checked ? SquareCheck : Square;
   return <label className={`choice ${className}`}>
     <input type={type} {...input} />
     {children}

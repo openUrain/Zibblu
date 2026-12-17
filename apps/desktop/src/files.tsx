@@ -1,13 +1,12 @@
 import { FloatingField } from "./floating-field";
-import { Archive, Check, CircleAlert, Clock, Download, ExternalLink, File, FileSpreadsheet, FileText, FileType2, FolderOpen, Image, LoaderCircle, Pause, Play, Presentation, RotateCcw, Search, Share, Trash2, Upload, Video } from "lucide-react";
+import { Archive, ArrowDown, ArrowUp, Check, CircleAlert, Clock, Download, ExternalLink, File, FileSpreadsheet, FileText, FileType2, FolderOpen, Image, LoaderCircle, Pause, Play, Presentation, RotateCcw, Search, Share, Trash2, Upload, Video } from "lucide-react";
 import { useCallback, useContext, useId, useState } from "react";
 import type { ChangeEvent } from "react";
 import { api, errorMessage, fileExpired } from "./api";
 import type { Attachment, FileFilter, Message, Transfer } from "./api";
 import { mediaKind, readAttachmentPage } from "./attachment-media";
 import { Blank, People, PersonAvatar, bytes, dateTimeLabel, displayName, usePage } from "./common";
-import { desktop } from "./platform";
-import { android, mobile } from "./platform";
+import { android, desktop, mobile } from "./platform";
 import { actions, t } from "./locale";
 import { WorkspaceSearchField } from "./workspace-search";
 import { Selector } from "./selector";
@@ -28,7 +27,7 @@ export function UploadOverlay({ upload }: { upload?: Transfer }) {
   return null;
 }
 
-export function FileIcon({ file, library = false, upload }: { file: Attachment; library?: boolean; upload?: Transfer }) {
+export function FileIcon({ file, library = false }: { file: Attachment; library?: boolean }) {
   const media = mediaKind(file);
   const type = file.name.split(".").at(-1)?.toLowerCase() ?? "";
   const archive = /^(zip|7z|rar|tar|gz|bz2|xz)$/.test(type);
@@ -42,7 +41,6 @@ export function FileIcon({ file, library = false, upload }: { file: Attachment; 
   const tone = file.kind === "folder" || archive ? "archive" : media ? "media" : !library && document ? "document" : undefined;
   return <span className="file-icon" data-tone={format ?? tone} aria-hidden="true">
     <Icon size={20} />
-    <UploadOverlay upload={upload} />
   </span>;
 }
 
@@ -59,7 +57,7 @@ export function SharedFile({ message, transfer, onChanged, previewStatus, upload
   const file = message.attachment!;
   return <article className="shared-file chat-file-card">
     <div className="file-main">
-      <FileIcon file={file} upload={upload} />
+      <FileIcon file={file} />
       <div className="file-info">
         <FileName name={file.name} />
         <small>{file.kind === "folder" ? t("Folder", "文件夹") : (splitFileName(file.name)[1].slice(1).toUpperCase() || t("File", "文件"))} · {bytes(file.size)}</small>
@@ -69,9 +67,7 @@ export function SharedFile({ message, transfer, onChanged, previewStatus, upload
       ? <small className="file-preview-status" role="status">{t("This file expired. Ask the sender to share it again.", "此文件已过期，请联系发送者重新分享。")}</small>
       : <>
         {previewStatus && <small className="file-preview-status" role="status">{previewStatus}</small>}
-        {upload ? <div className="attachment-download" aria-hidden="true" style={{ visibility: "hidden" }}>
-          <div className="file-download-actions"><button className="button subtle small" disabled><Download size={16} /> {actions.save}</button></div>
-        </div> : <AttachmentDownload file={file} transfer={transfer} onChanged={onChanged} />}
+        {upload ? <UploadProgress transfer={upload} /> : <AttachmentDownload file={file} transfer={transfer} onChanged={onChanged} />}
       </>}
   </article>;
 }
@@ -118,7 +114,7 @@ export function AttachmentDownload({ file, transfer, onChanged, hideSave = false
     {(!transfer || transfer.status === "complete") && (!hideSave || transfer) && <div className="file-download-actions">
       {transfer && <span className="verified" role="status"><Check size={14} /> {actions.saved}</span>}
       {!hideSave && <button className="button subtle small" onClick={() => void save(file.id)} disabled={saving || exporting} aria-label={`${label} ${file.name}`}>
-        {share ? <Share size={16} /> : <Download size={16} />} {label}
+        {share ? <Share size={16} /> : <Download size={16} />} <span>{label}</span>
       </button>}
       {android && share && !hideSave && <button className="button subtle small" disabled={saving || exporting} onClick={() => void exportFile()}>
         {exporting ? actions.saving : t("Save as…", "另存为…")}
@@ -132,9 +128,32 @@ export function AttachmentDownload({ file, transfer, onChanged, hideSave = false
 }
 
 function LibraryError({ error, id }: { error?: string | null; id: string }) {
-  return <span className="library-error" title={error || undefined}>
-    {error && <><CircleAlert size={16} aria-hidden /><span className="sr-only" id={id} role="alert">{error}</span></>}
+  if (!error) return null;
+  return <span className="library-error" id={id} role="alert">
+    <CircleAlert size={16} aria-hidden />{error}
   </span>;
+}
+
+function transferPercent({ attachment, received, status }: Transfer) {
+  return attachment.size > 0 ? Math.floor(received * 100 / attachment.size) : status === "complete" ? 100 : 0;
+}
+
+function UploadProgress({ transfer, compact = false }: { transfer: Transfer; compact?: boolean }) {
+  const status = transfer.status === "complete" ? t("Shared", "已发送")
+    : transfer.status === "expired" ? t("Expired", "已过期")
+      : transfer.status === "failed" ? t("Upload failed", "上传失败")
+        : transfer.status === "running" ? t("Uploading", "上传中")
+          : transfer.status === "queued" ? t("Queued", "排队中")
+            : t("Waiting to upload", "待上传");
+  const showProgress = transfer.status !== "complete" && transfer.attachment.size > 0
+    && (transfer.status === "running" || transfer.received > 0);
+  const percentage = transferPercent(transfer);
+  return <div className={compact ? "library-progress" : "transfer-progress"}>
+    <span role="status" className={transfer.status === "failed" || transfer.status === "expired" ? "danger" : ""}>
+      {status}{showProgress && ` · ${percentage}%`}
+    </span>
+    {showProgress && <progress max={100} value={percentage} aria-label={status + " " + transfer.attachment.name} />}
+  </div>;
 }
 
 function TransferProgress({ transfer, onChanged, chooseNew, choosing, compact = false, pickerError }: {
@@ -149,11 +168,7 @@ function TransferProgress({ transfer, onChanged, chooseNew, choosing, compact = 
   const expired = transfer.status === "expired";
   const complete = transfer.status === "complete";
   const total = transfer.attachment.size;
-  const percentage = total > 0 ? Math.floor(transfer.received * 100 / total) : complete ? 100 : 0;
-  const status = complete ? (transfer.direction === "upload" ? t("Shared", "已发送") : actions.saved)
-    : expired ? "Expired" : failed ? "Failed" : running
-      ? percentage === 100 ? "Verifying…" : transfer.direction === "upload" ? "Uploading" : "Downloading"
-      : queued ? "Queued" : "Paused";
+  const percentage = transferPercent(transfer);
 
   async function action(name: "pause" | "resume" | "discard") {
     setBusy(true);
@@ -167,18 +182,10 @@ function TransferProgress({ transfer, onChanged, chooseNew, choosing, compact = 
   const recovery = failed ? t("Retry", "重试") : t("Resume", "继续");
   const error = pickerError || failure || (transfer.error ? errorMessage(transfer.error) : "");
   if (transfer.direction === "upload") {
-    const uploadStatus = complete ? t("Shared", "已发送")
-      : expired ? t("Expired", "已过期")
-        : failed ? t("Upload failed", "上传失败")
-          : running ? t("Uploading", "上传中")
-            : queued ? t("Queued", "排队中")
-              : t("Waiting to upload", "待上传");
     const canRetryUpload = failed || transfer.status === "paused";
     if (compact) {
       return <div className="library-transfer">
-        <div className="library-progress" title={uploadStatus}>
-          <span role="status" className={error ? "danger" : ""}>{uploadStatus}</span>
-        </div>
+        <UploadProgress transfer={transfer} compact />
         {!complete && <button className="icon-button danger library-discard" type="button" disabled={busy}
           title={t("Delete", "删除")} aria-label={t("Delete", "删除") + " " + transfer.attachment.name}
           onClick={() => void action("discard")}><Trash2 size={16} /></button>}
@@ -191,10 +198,8 @@ function TransferProgress({ transfer, onChanged, chooseNew, choosing, compact = 
         </button>}
       </div>;
     }
-    return <div className="transfer-progress">
-      <div className="transfer-status"><span role="status" className={complete ? "verified" : failed || expired ? "danger" : ""}>
-        {complete && <Check size={14} />}{uploadStatus}
-      </span></div>
+    return <div className="transfer-upload">
+      <UploadProgress transfer={transfer} />
       {!complete && <>
         {error && <p className="inline-error" role="alert">{error}</p>}
         <div className="transfer-buttons">
@@ -207,24 +212,24 @@ function TransferProgress({ transfer, onChanged, chooseNew, choosing, compact = 
       </>}
     </div>;
   }
+  const status = complete ? actions.saved : expired ? t("Expired", "已过期") : failed ? t("Failed", "失败")
+    : queued ? t("Queued", "排队中") : running
+      ? percentage === 100 ? t("Verifying", "校验中") : t("Downloading", "下载中")
+      : t("Paused", "已暂停");
+  const discard = t("Discard transfer", "丢弃传输");
   if (compact) {
-    const compactStatus = expired ? t("Expired", "已过期") : failed ? t("Failed", "失败")
-      : queued ? t("Queued", "排队中") : running
-        ? percentage === 100 ? t("Verifying", "校验中")
-          : t("Downloading", "下载中")
-        : t("Paused", "已暂停");
     const actionLabel = pause ? t("Pause", "暂停") : recovery;
     return <div className="library-transfer">
-      <div className="library-progress" title={compactStatus + " " + percentage + "%"}>
-        <span role="status" className={error ? "danger" : ""}>
-          {compactStatus} {percentage}%
+      <div className="library-progress">
+        <span role="status" className={failed || expired ? "danger" : ""}>
+          {status} {percentage}%
         </span>
-        <progress max={100} value={percentage} aria-label={compactStatus + " " + transfer.attachment.name} />
+        <progress max={100} value={percentage} aria-label={status + " " + transfer.attachment.name} />
       </div>
-      {!pause && <button className="icon-button danger library-discard" type="button" disabled={busy} title={t("Discard transfer", "丢弃传输")}
-        aria-label={t("Discard transfer", "丢弃传输")} onClick={() => void action("discard")}><Trash2 size={16} /></button>}
+      {!pause && <button className="icon-button danger library-discard" type="button" disabled={busy} title={discard}
+        aria-label={discard + " " + transfer.attachment.name} onClick={() => void action("discard")}><Trash2 size={16} /></button>}
       {!pause && !expired && chooseNew && <button className="icon-button library-choose" type="button" disabled={busy || choosing}
-        title={t("Choose save location", "选择保存位置")} aria-label={t("Choose save location", "选择保存位置")}
+        title={t("Choose save location", "选择保存位置")} aria-label={t("Choose save location", "选择保存位置") + " " + transfer.attachment.name}
         onClick={chooseNew}><Download size={16} /></button>}
       <LibraryError error={error} id={errorId} />
       {!expired && <button className={(desktop ? "button subtle small" : "icon-button") + " library-transfer-action"} type="button" disabled={busy}
@@ -238,8 +243,8 @@ function TransferProgress({ transfer, onChanged, chooseNew, choosing, compact = 
 
   return <div className="transfer-progress">
     <div className="transfer-status"><span role="status" className={complete ? "verified" : failed || expired ? "danger" : ""}>
-      {complete && <Check size={14} />}{queued ? <span className="status-icon" role="img" aria-label={status} title={status} tabIndex={0}><Clock size={14} aria-hidden /></span> : status}
-    </span>{!complete && <span>{bytes(transfer.received)}{t("of", "/")}{" "}{bytes(total)} · {percentage}%</span>}</div>
+      {complete && <Check size={14} />}{queued && <Clock size={14} aria-hidden />}{status}
+    </span>{!complete && <span>{bytes(transfer.received)} {t("of", "/")} {bytes(total)} · {percentage}%</span>}</div>
     {!complete && <>
       <progress max={100} value={percentage} aria-label={status + " " + transfer.attachment.name} />
       {(failure || transfer.error) && <p className="inline-error" role="alert">{failure || error}</p>}
@@ -253,7 +258,7 @@ function TransferProgress({ transfer, onChanged, chooseNew, choosing, compact = 
             {chooseNew && !expired && <button className="button subtle small" disabled={busy || choosing} onClick={chooseNew}>
               {choosing ? actions.saving : t("Save as…", "另存为…")}
             </button>}
-            <button className="icon-button danger" aria-label={"Discard transfer for " + transfer.attachment.name}
+            <button className="icon-button danger" aria-label={discard + " " + transfer.attachment.name}
               title={t("Discard partial transfer", "丢弃未完成的传输")} onClick={() => void action("discard")} disabled={busy}><Trash2 size={15} /></button>
           </>}
       </div>
@@ -267,7 +272,7 @@ export function TransferList({ transfers, onChanged, inChat = false }: {
   const { remarks } = useContext(People);
   return <div className="transfer-list">{transfers.map(transfer =>
     <div className="shared-file" key={transfer.direction + transfer.attachment.id}>
-      <div className="file-main"><FileIcon file={transfer.attachment} upload={transfer.direction === "upload" ? transfer : undefined} />
+      <div className="file-main"><FileIcon file={transfer.attachment} />
         <div className="file-info"><FileName name={transfer.attachment.name} />
           <small>{transfer.direction === "upload" && transfer.status !== "complete" ? t("Not yet shared", "尚未分享")
             : transfer.direction === "upload" ? t("Upload", "上传") : t("Download", "下载")} · {bytes(transfer.attachment.size)}</small>
@@ -291,19 +296,17 @@ export function FilesView({ conversation, transfers, revision, recalled, hidden,
   const search = { value: name, onChange: (event: ChangeEvent<HTMLInputElement>) => setName(event.target.value) };
   return <div className={"files-view" + (conversation ? " chat-files" : "")}>
     {!conversation && <header className={desktopLibrary ? "sr-only" : "workspace-heading"}><h1>{t("Shared files", "共享文件")}</h1></header>}
-    {desktopLibrary && <div className="chat-list-head">
-      <WorkspaceSearchField {...search} label={t("Search files", "搜索文件")} />
-    </div>}
-    <div className="file-filters">
-      {!desktopLibrary && <FloatingField {...search} label={t("Search file names", "按文件名搜索")}
+    <div className={desktopLibrary ? "chat-list-head file-filters" : "file-filters"}>
+      {desktopLibrary ? <WorkspaceSearchField {...search} label={t("Search files", "搜索文件")} />
+        : <FloatingField {...search} label={t("Search file names", "按文件名搜索")}
         fieldClass="search file-search" prefixIcon={<Search size={16} />} type="search" />}
       <Selector aria-label={t("File type", "文件类型")} value={kind} onChange={event => setKind(event.target.value as typeof kind)}>
         <option value="">{t("All types", "所有类型")}</option><option value="file">{t("Files", "文件")}</option><option value="folder">{t("Folders", "文件夹")}</option>
       </Selector>
       <button className="file-sort" type="button" onClick={() => setOldestFirst(value => !value)}
-        aria-label={t("Sort by time", "时间排序")} aria-pressed={oldestFirst}
-        title={oldestFirst ? t("Oldest first", "最早优先") : t("Newest first", "最新优先")}>
-        {t("Sort by time", "时间排序")}<span className="file-sort-arrows" aria-hidden><i /><i /></span>
+        title={oldestFirst ? t("Show newest first", "切换为最新优先") : t("Show oldest first", "切换为最早优先")}>
+        {oldestFirst ? t("Oldest first", "最早优先") : t("Newest first", "最新优先")}
+        {oldestFirst ? <ArrowUp size={16} aria-hidden /> : <ArrowDown size={16} aria-hidden />}
       </button>
     </div>
     <SharedHistory key={JSON.stringify([conversation, kind, oldestFirst, name])} {...{
@@ -369,7 +372,7 @@ function LibraryFile({ message, transfer, onChanged }: { message: Message; trans
   };
   return <article className="library-file" data-attachment={file.id}>
     <div className="file-main">
-      <FileIcon file={file} library upload={transfer?.direction === "upload" ? transfer : undefined} />
+      <FileIcon file={file} library />
       <div className="file-info">
         <FileName name={file.name} />
         <div className="library-meta">

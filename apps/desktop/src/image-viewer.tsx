@@ -495,13 +495,13 @@ function ImageCanvas({
   return <div className="image-canvas" onKeyDown={keys}>
     <ViewerToolbar fullscreen={fullscreen}>
       <div>
-        {tool("Previous media", <ChevronLeft size={18} />, () => step(false), busy || sendingMedia || !previous)}
-        {tool("Next media", <ChevronRight size={18} />, () => step(true), busy || sendingMedia || !next)}
+        {tool(t("Previous media", "上一项"), <ChevronLeft size={18} />, () => step(false), busy || sendingMedia || !previous)}
+        {tool(t("Next media", "下一项"), <ChevronRight size={18} />, () => step(true), busy || sendingMedia || !next)}
       </div>
       <div>
-        {tool("Fit to window", <Shrink size={18} />, () => setScale(), !loaded, view.scale === undefined)}
-        {tool("Original size", <span aria-hidden>1:1</span>, () => setScale(1), !loaded, view.scale === 1)}
-        {tool("Rotate clockwise", <RotateCw size={18} />, () => {
+        {tool(t("Fit to window", "适应窗口"), <Shrink size={18} />, () => setScale(), !loaded, view.scale === undefined)}
+        {tool(t("Original size", "原始大小"), <span aria-hidden>1:1</span>, () => setScale(1), !loaded, view.scale === 1)}
+        {tool(t("Rotate clockwise", "顺时针旋转"), <RotateCw size={18} />, () => {
           setView(current => ({ ...current, x: 0, y: 0, turn: (current.turn + 1) % 4 }));
         }, !loaded)}
       </div>
@@ -510,9 +510,9 @@ function ImageCanvas({
           if (annotating) exitAnnotator();
           else enterAnnotator();
         }, !loaded || failed || busy || sendingMedia, annotating || hasUnsentEdits)}
-        {windows && tool("Copy image", <Copy size={18} />, () => void copy(), !loaded || busy)}
-        {!draft && tool("Save image", <Download size={18} />, () => void save(), busy || saving)}
-        {tool(fullscreen ? "Exit full screen" : "Full screen", fullscreen ? <Minimize size={18} /> : <Maximize size={18} />, () => void full())}
+        {windows && tool(t("Copy image", "复制图片"), <Copy size={18} />, () => void copy(), !loaded || busy)}
+        {!draft && tool(t("Save image", "保存图片"), <Download size={18} />, () => void save(), busy || saving)}
+        {tool(fullscreen ? t("Exit full screen", "退出全屏") : t("Full screen", "全屏"), fullscreen ? <Minimize size={18} /> : <Maximize size={18} />, () => void full())}
       </div>
       {!draft && (
         <div>
@@ -992,13 +992,13 @@ function VideoCanvas({
   }}>
     <ViewerToolbar fullscreen={fullscreen}>
       <div>
-        {tool("Previous media", <ChevronLeft size={18} />, () => step(false), busy || sendingMedia || !previous || exportRunning)}
-        {tool("Next media", <ChevronRight size={18} />, () => step(true), busy || sendingMedia || !next || exportRunning)}
+        {tool(t("Previous media", "上一项"), <ChevronLeft size={18} />, () => step(false), busy || sendingMedia || !previous || exportRunning)}
+        {tool(t("Next media", "下一项"), <ChevronRight size={18} />, () => step(true), busy || sendingMedia || !next || exportRunning)}
       </div>
       <div>
         {!draft && tool(t("Trim video", "剪辑视频"), <Pen size={18} />, clickEditTrim, busy || failed || exportRunning || sendingMedia, trimming || hasUnsentEdits)}
-        {!draft && tool("Save video", <Download size={18} />, () => void save(), busy || saving)}
-        {tool(fullscreen ? "Exit full screen" : "Full screen", fullscreen ? <Minimize size={18} /> : <Maximize size={18} />,
+        {!draft && tool(t("Save video", "保存视频"), <Download size={18} />, () => void save(), busy || saving)}
+        {tool(fullscreen ? t("Exit full screen", "退出全屏") : t("Full screen", "全屏"), fullscreen ? <Minimize size={18} /> : <Maximize size={18} />,
           () => void operate(() => changeFullscreen(!fullscreen)))}
       </div>
       {!draft && (

@@ -341,11 +341,8 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
               [t("Nickname", "昵称"), profile?.display_name],
               [t("Username", "账号"), user.handle],
               [t("Remark", "备注"), contact && relationVersion === "contact" ? profile?.notes?.remark : ""],
-              [t("Phone", "电话"), ""],
               [t("Signature", "个性签名"), profile?.bio],
-              [t("Added via", "添加方式"), ""],
-              [t("Date added", "添加日期"), ""],
-            ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+            ].map(([label, value]) => value && <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
           </dl>
           {profile?.relation === "outgoing" && <p role="status">{t("Contact request sent.", "好友请求已发送。")}</p>}
         </> : own ? <div className="profile-rows">
