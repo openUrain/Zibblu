@@ -13,7 +13,7 @@ use tokio::sync::Mutex;
 pub(crate) fn sign_in_config(workspace: &WindowConfig) -> WindowConfig {
     WindowConfig {
         width: 400.0,
-        height: 508.0,
+        height: if cfg!(windows) { 552.0 } else { 508.0 },
         min_width: Some(364.0),
         min_height: Some(440.0),
         resizable: false,
@@ -548,7 +548,8 @@ mod tests {
     fn login_size_does_not_lock_the_chat_workspace() {
         let workspace = WindowConfig::default();
         let login = sign_in_config(&workspace);
-        assert_eq!((login.width, login.height), (400.0, 508.0));
+        assert_eq!(login.width, 400.0);
+        assert_eq!(login.height, if cfg!(windows) { 552.0 } else { 508.0 });
         assert!(!login.resizable && !login.maximizable && !login.maximized);
         assert!(workspace.resizable && workspace.maximizable);
     }

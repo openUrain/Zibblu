@@ -221,3 +221,11 @@
 }
 
 .signin-account-provider { display: grid; justify-items: center; gap: 8px; margin-top: 12px; text-align: center; }
+
+.windows .signin-form > form > .signin-account-provider {
+  margin-top: 0;
+}
+.windows .signin-form > form > .signin-account-provider > .button {
+  width: 100%; min-height: 40px; border-radius: 10px;
+}
+.windows .signin-account-mark { width: 18px; height: 18px; object-fit: contain; flex: none; }

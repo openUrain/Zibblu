@@ -35,6 +35,7 @@ import "./ios.css";
 import "./sign-in.css";
 import "./preferences.css";
 
+const openUrainMark = new URL("./art/openurain-mark.webp", import.meta.url).href;
 const QrSignIn = lazy(() => import("./qr-sign-in").then(module => ({ default: module.QrSignIn })));
 const Workspace = lazy(() => import("./workspace").then(module => ({ default: module.Workspace })));
 const SettingsWindow = lazy(() => import("./settings-window").then(module => ({ default: module.SettingsWindow })));
@@ -243,6 +244,14 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
     resetPassword();
   };
 
+  const accountProvider = !register && accountAvailable && origin(server) === origin(officialServer) && <div className="signin-account-provider">
+    <button className="button subtle" type="button" disabled={busy} onClick={() => void signInWithOpenUrain()}>
+      {windows && <img className="signin-account-mark" src={openUrainMark} alt="" />}
+      <span>{t("Sign in with openUrain", "使用 openUrain 账号登录")}</span>
+    </button>
+    {browserSignIn && <p className="muted" role="status">{t("Continue in your browser, then return to Zibblu.", "请在浏览器完成登录，然后返回 Zibblu。")}</p>}
+  </div>;
+
   return <main className="signin" onKeyDown={event => {
     if (event.key !== "Escape" || busy || event.nativeEvent.isComposing || event.defaultPrevented
       || (event.target as Element).closest("dialog")) return;
@@ -313,6 +322,7 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
           <button className="button primary signin-submit" disabled={busy} type="submit">
             {busy ? t("Connecting…", "正在连接…") : register ? t("Create account", "创建账号") : t("Sign in", "登录")}
           </button>
+          {windows && accountProvider}
         </form>
         <div className="signin-footer-links">
           <button className="text-button" type="button" onClick={() => { setRegister(!register); resetPassword(); }} disabled={busy}>
@@ -323,12 +333,7 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
           </button>}
         </div>
       </>}
-      {!register && accountAvailable && origin(server) === origin(officialServer) && <div className="signin-account-provider">
-        <button className="button subtle" type="button" disabled={busy} onClick={() => void signInWithOpenUrain()}>
-          {t("Sign in with openUrain", "使用 openUrain 账号登录")}
-        </button>
-        {browserSignIn && <p className="muted" role="status">{t("Continue in your browser, then return to Zibblu.", "请在浏览器完成登录，然后返回 Zibblu。")}</p>}
-      </div>}
+      {(!windows || picking) && accountProvider}
       {resetOpen && <PasswordResetDialog server={server} initialIdentifier={handle}
         close={identifier => {
           setResetOpen(false);
