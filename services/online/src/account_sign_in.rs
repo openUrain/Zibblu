@@ -1,5 +1,5 @@
 use crate::{App, Error, Result, accounts, chats::lock_message_feed, devices};
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{Json, extract::{Query, State}, http::StatusCode};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use serde::{Deserialize, Serialize};
@@ -27,7 +27,9 @@ pub(crate) struct AccountSignIn {
     desktop_client: Option<String>,
     desktop_project: Option<String>,
     ios_client: Option<String>,
+    ios_project: Option<String>,
     android_client: Option<String>,
+    android_project: Option<String>,
     allow_approved_registration: bool,
     http: reqwest::Client,
     pending: Arc<Mutex<HashMap<String, Pending>>>,
@@ -103,16 +105,22 @@ impl AccountSignIn {
         let desktop_client = id_env("ZIBBLU_ACCOUNT_OIDC_CLIENT_ID")?;
         let desktop_project = id_env("ZIBBLU_ACCOUNT_OIDC_DESKTOP_PROJECT_ID")?;
         let ios_client = id_env("ZIBBLU_ACCOUNT_OIDC_IOS_CLIENT_ID")?;
+        let ios_project = id_env("ZIBBLU_ACCOUNT_OIDC_IOS_PROJECT_ID")?;
         let android_client = id_env("ZIBBLU_ACCOUNT_OIDC_ANDROID_CLIENT_ID")?;
+        let android_project = id_env("ZIBBLU_ACCOUNT_OIDC_ANDROID_PROJECT_ID")?;
         anyhow::ensure!(
-            desktop_project.is_none() || desktop_client.is_some(),
-            "Desktop Account project requires a desktop client ID"
+            (desktop_project.is_none() || desktop_client.is_some())
+                && (ios_project.is_none() || ios_client.is_some())
+                && (android_project.is_none() || android_client.is_some()),
+            "Each Account project requires its corresponding client ID"
         );
         let configured: Vec<_> = [
             &desktop_client,
             &ios_client,
             &android_client,
             &desktop_project,
+            &ios_project,
+            &android_project,
         ]
         .into_iter()
         .flatten()
@@ -136,7 +144,9 @@ impl AccountSignIn {
             desktop_client,
             desktop_project,
             ios_client,
+            ios_project,
             android_client,
+            android_project,
             allow_approved_registration: env::var("ZIBBLU_ACCOUNT_APPROVED_REGISTRATION")
                 .as_deref()
                 == Ok("1"),
@@ -160,7 +170,8 @@ impl AccountSignIn {
     fn project(&self, platform: ClientPlatform) -> Option<&str> {
         match platform {
             ClientPlatform::Windows | ClientPlatform::Linux => self.desktop_project.as_deref(),
-            ClientPlatform::Ios | ClientPlatform::Android => None,
+            ClientPlatform::Ios => self.ios_project.as_deref(),
+            ClientPlatform::Android => self.android_project.as_deref(),
         }
     }
 }
@@ -176,12 +187,31 @@ fn random_value() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
-pub(crate) async fn availability(State(app): State<App>) -> Result<StatusCode> {
+#[derive(Deserialize)]
+pub(crate) struct Availability {
+    platform: ClientPlatform,
+}
+
+fn available(app: &App, platform: ClientPlatform) -> Result<StatusCode> {
     app.account_sign_in
         .as_ref()
         .ok_or_else(Error::missing)?
-        .client(ClientPlatform::Windows)?;
+        .client(platform)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn availability(State(app): State<App>) -> Result<StatusCode> {
+    available(&app, ClientPlatform::Windows)
+}
+
+pub(crate) async fn mobile_availability(
+    State(app): State<App>,
+    Query(input): Query<Availability>,
+) -> Result<StatusCode> {
+    if !input.platform.is_mobile() {
+        return Err(Error::missing());
+    }
+    available(&app, input.platform)
 }
 
 pub(crate) async fn start(
@@ -606,7 +636,9 @@ mod tests {
             desktop_client: Some("retired-device-fixture".into()),
             desktop_project: None,
             ios_client: None,
+            ios_project: None,
             android_client: None,
+            android_project: None,
             allow_approved_registration: false,
             http: reqwest::Client::new(),
             pending: Arc::default(),
@@ -724,6 +756,33 @@ mod tests {
             validate_identity(&signed(&zitadel), keys(), "zibblu-test", None, "expected").is_err()
         );
         assert!(verify_project(&good).is_err());
+        let mobile = AccountSignIn {
+            desktop_client: None,
+            desktop_project: None,
+            ios_client: Some("ios-application".into()),
+            ios_project: Some("ios-project".into()),
+            android_client: Some("android-application".into()),
+            android_project: Some("android-project".into()),
+            allow_approved_registration: false,
+            http: reqwest::Client::new(),
+            pending: Arc::default(),
+            upstream: Arc::new(tokio::sync::Semaphore::new(1)),
+            grants: Arc::default(),
+        };
+        for (platform, wrong_platform) in [
+            (ClientPlatform::Ios, ClientPlatform::Android),
+            (ClientPlatform::Android, ClientPlatform::Ios),
+        ] {
+            let client = mobile.client(platform).ok().unwrap();
+            let project = mobile.project(platform).unwrap();
+            let mut claims = good.clone();
+            claims["aud"] = json!([project, client]);
+            claims["azp"] = json!(client);
+            assert!(validate_identity(&signed(&claims), keys(), client, Some(project), "expected").is_ok());
+            assert!(validate_identity(&signed(&claims), keys(), client, mobile.project(wrong_platform), "expected").is_err());
+            claims["aud"] = json!([project, client, mobile.client(wrong_platform).ok().unwrap()]);
+            assert!(validate_identity(&signed(&claims), keys(), client, Some(project), "expected").is_err());
+        }
         for invalid_audience in [
             json!(["dedicated-project"]),
             json!(["zibblu-test"]),

@@ -71,6 +71,11 @@ impl AccountBrowserSignIn {
         &self.started.authorization_url
     }
 
+    /// Discard unrelated native links without taking ownership of the PKCE transaction.
+    pub fn matches_app_link(&self, callback: &str) -> bool {
+        read_app_link(callback, self.platform, &self.started.state).is_some()
+    }
+
     /// The native platform must supply this URL through a verified HTTPS App Link.
     /// Do not expose it via a JavaScript or arbitrary network callback interface.
     pub async fn finish_app_link(self, data: &Path, callback: &str) -> Result<Arc<Client>> {
@@ -106,13 +111,17 @@ impl AccountBrowserSignIn {
 }
 
 impl Client {
-    pub async fn account_sign_in_available(address: &str) -> bool {
+    pub async fn account_sign_in_available(address: &str, platform: ClientPlatform) -> bool {
         let Ok(api) = Api::new(address) else {
             return false;
         };
-        api.send(api.request(Method::GET, "/v2/openurain"))
-            .await
-            .is_ok()
+        let request = if platform.is_mobile() {
+            api.request(Method::GET, "/v2/openurain/availability")
+                .query(&[("platform", platform.as_str())])
+        } else {
+            api.request(Method::GET, "/v2/openurain")
+        };
+        api.send(request).await.is_ok()
     }
 
     pub async fn login_with_account(
@@ -143,7 +152,10 @@ impl Client {
 }
 
 fn read_app_link(raw: &str, platform: ClientPlatform, state: &str) -> Option<Result<String>> {
-    if !platform.is_mobile() || raw.len() > MAX_HTTP {
+    if !platform.is_mobile()
+        || raw.len() > MAX_HTTP
+        || !raw.strip_prefix(platform.account_callback()).is_some_and(|tail| tail.starts_with('?'))
+    {
         return None;
     }
     let url = Url::parse(raw).ok()?;
@@ -304,8 +316,34 @@ mod tests {
             "https://zibblu-api.openurain.com/openurain/callback/ios?state=no&code=ok",
             "https://zibblu-api.openurain.com/openurain/callback/ios?state=xyz&state=no&code=ok",
             "https://zibblu-api.openurain.com/openurain/callback/ios?state=xyz&code=ok#ignored",
+            "https://zibblu-api.openurain.com/other/../openurain/callback/ios?state=xyz&code=ok",
+            "https://zibblu-api.openurain.com:443/openurain/callback/ios?state=xyz&code=ok",
         ] {
             assert!(read(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn mobile_pending_only_matches_its_native_state_and_platform() {
+        use super::{AccountBrowserSignIn, Api, ClientPlatform, Started, Zeroizing};
+
+        for (platform, other) in [
+            (ClientPlatform::Android, ClientPlatform::Ios),
+            (ClientPlatform::Ios, ClientPlatform::Android),
+        ] {
+            let pending = AccountBrowserSignIn {
+                api: Api::new("https://zibblu-api.openurain.com").unwrap(),
+                started: Started { authorization_url: String::new(), state: "expected".into() },
+                platform,
+                verifier: Zeroizing::new(String::new()),
+                key: Zeroizing::new(String::new()),
+                created_at: std::time::Instant::now(),
+            };
+            let url = platform.account_callback();
+            assert!(!pending.matches_app_link(&format!("{url}?state=other&code=test")));
+            assert!(!pending.matches_app_link(&format!("{}?state=expected&code=test", other.account_callback())));
+            assert!(pending.matches_app_link(&format!("{url}?state=expected&code=test")));
+            assert!(pending.matches_app_link(&format!("{url}?state=expected&error=access_denied")));
         }
     }
 

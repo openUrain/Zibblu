@@ -66,6 +66,7 @@ async fn build_router(
         .route("/v2/register", post(accounts::register))
         .route("/v2/login", post(accounts::login))
         .route("/v2/openurain", get(account_sign_in::availability))
+        .route("/v2/openurain/availability", get(account_sign_in::mobile_availability))
         .route("/v2/openurain/start", post(account_sign_in::start))
         .route("/v2/openurain/finish", post(account_sign_in::finish))
         .route("/v2/openurain/redeem", post(account_sign_in::redeem))

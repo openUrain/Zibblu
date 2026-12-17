@@ -13,14 +13,19 @@ use tauri::{
 use tauri_plugin_dialog::FilePath;
 use tauri_plugin_fs::{FsExt, OpenOptions};
 
-struct Native(PluginHandle<Wry>);
+struct Native(PluginHandle<Wry>, std::sync::Mutex<bool>);
 
 pub(crate) fn init() -> TauriPlugin<Wry> {
     Builder::new("zibblu-android")
         .setup(|app, api| {
             app.manage(Native(
                 api.register_android_plugin("com.zibblu.android", "ZibbluPlugin")?,
+                std::sync::Mutex::new(false),
             ));
+            Ok(())
+            });
+            handle.run_mobile_plugin::<()>("setAccountLinkReceiver", serde_json::json!({ "handler": callback }))?;
+            app.manage(Native(handle));
             Ok(())
         })
         .build()
@@ -35,6 +40,28 @@ fn call<T: serde::de::DeserializeOwned>(
         .state::<Native>()
         .0
         .run_mobile_plugin(command, payload)?)
+}
+
+pub(crate) fn install_account_link_receiver(app: &AppHandle) -> Result<()> {
+    let native = app.state::<Native>();
+    let mut installed = native.1.lock().map_err(|_| anyhow::anyhow!("Account sign-in unavailable"))?;
+    if !*installed {
+        let app = app.clone();
+        let callback = tauri::ipc::Channel::<String>::new(move |value| {
+            if let tauri::ipc::InvokeResponseBody::Json(raw) = value
+                && let Ok(url) = serde_json::from_str::<String>(&raw)
+            {
+                app.state::<crate::account_link::AccountLinks>().deliver(&url);
+            }
+            Ok(())
+        });
+        native.0.run_mobile_plugin::<()>(
+            "setAccountLinkReceiver",
+            serde_json::json!({ "handler": callback }),
+        )?;
+        *installed = true;
+    }
+    Ok(())
 }
 
 pub(crate) fn layout(app: &AppHandle, back_enabled: Option<bool>) -> Result<()> {

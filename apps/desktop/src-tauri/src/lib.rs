@@ -1,3 +1,5 @@
+#[cfg(mobile)]
+mod account_link;
 mod ai;
 mod ai_terms;
 #[cfg(target_os = "android")]
@@ -98,6 +100,8 @@ fn restrict_viewer(
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default().manage(server_book::ServerBook::default());
+    #[cfg(mobile)]
+    let builder = builder.manage(account_link::AccountLinks::default());
     #[cfg(desktop)]
     let builder = builder.manage(utility_window::UtilityWindows::default());
     #[cfg(target_os = "android")]
@@ -250,6 +254,8 @@ pub fn run() {
             commands::login,
             commands::account_sign_in_available,
             commands::login_with_openurain,
+            #[cfg(mobile)]
+            commands::cancel_openurain_sign_in,
             commands::recovery_email,
             commands::send_binding_code,
             commands::verify_recovery_email,
@@ -426,6 +432,15 @@ pub fn run() {
             commands::clear_cache,
             commands::storage_stats,
         ]))
-        .run(tauri::generate_context!())
-        .expect("Could not start Zibblu");
+        .build(tauri::generate_context!())
+        .expect("Could not start Zibblu")
+        .run(|_app, _event| {
+            #[cfg(target_os = "ios")]
+            if let tauri::RunEvent::Opened { urls, .. } = _event {
+                let links = _app.state::<account_link::AccountLinks>();
+                for url in urls {
+                    links.deliver(url.as_str());
+                }
+            }
+        });
 }

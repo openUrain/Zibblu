@@ -223,6 +223,7 @@ export const api = {
   scanIosQr: () => invoke<string | null>("ios_scan_qr"),
   accountSignInAvailable: (server: string) => invoke<boolean>("account_sign_in_available", { server }),
   loginWithOpenUrain: () => invoke<Session>("login_with_openurain"),
+  cancelOpenUrainSignIn: () => invoke<void>("cancel_openurain_sign_in"),
   startQrSignIn: (server: string) => invoke<{ id: string; value: string; server: string; expires_in: number }>("qr_sign_in_start", { server }),
   qrSignInStatus: (id: string) => invoke<User | null>("qr_sign_in_status", { id }),
   finishQrSignIn: (id: string, account: string) => invoke<Session>("qr_sign_in_finish", { id, account }),

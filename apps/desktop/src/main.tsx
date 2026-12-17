@@ -120,7 +120,7 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
   useEffect(() => {
     let active = true;
     setAccountAvailable(false);
-    if (desktop && origin(server) === origin(officialServer)) void api.accountSignInAvailable(server)
+    if (origin(server) === origin(officialServer)) void api.accountSignInAvailable(server)
       .then(available => { if (active) setAccountAvailable(available); })
       .catch(() => {});
     return () => { active = false; };
@@ -327,7 +327,12 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
         <button className="button subtle" type="button" disabled={busy} onClick={() => void signInWithOpenUrain()}>
           {t("Sign in with openUrain", "使用 openUrain 账号登录")}
         </button>
-        {browserSignIn && <p className="muted" role="status">{t("Continue in your browser, then return to Zibblu.", "请在浏览器完成登录，然后返回 Zibblu。")}</p>}
+        {browserSignIn && <>
+          <p className="muted" role="status">{t("Continue in your browser, then return to Zibblu.", "请在浏览器完成登录，然后返回 Zibblu。")}</p>
+          {!desktop && <button className="text-button" type="button" onClick={() => void api.cancelOpenUrainSignIn().catch(() => {})}>
+            {t("Cancel", "取消")}
+          </button>}
+        </>}
       </div>}
       {resetOpen && <PasswordResetDialog server={server} initialIdentifier={handle}
         close={identifier => {
