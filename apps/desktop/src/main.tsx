@@ -115,6 +115,26 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
   const [failure, setFailure] = useState(notice);
   const [busy, setBusy] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
+  const [accountAvailable, setAccountAvailable] = useState(false);
+  const [browserSignIn, setBrowserSignIn] = useState(false);
+  useEffect(() => {
+    let active = true;
+    setAccountAvailable(false);
+    if (desktop && origin(server) === origin(officialServer)) void api.accountSignInAvailable(server)
+      .then(available => { if (active) setAccountAvailable(available); })
+      .catch(() => {});
+    return () => { active = false; };
+  }, [server, officialServer]);
+
+  async function signInWithOpenUrain() {
+    if (busy) return;
+    setBusy(true);
+    setBrowserSignIn(true);
+    setFailure("");
+    try { signedIn(await api.loginWithOpenUrain()); }
+    catch (error) { setFailure(errorMessage(error)); }
+    finally { setBrowserSignIn(false); setBusy(false); }
+  }
   const [resetOpen, setResetOpen] = useState(false);
   const autoRestored = useRef(false);
   const { serverAccounts, picking, addingAccount, localAccounts } = signInChoices(accounts, server, useSaved, register);
@@ -303,6 +323,12 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
           </button>}
         </div>
       </>}
+      {!register && accountAvailable && origin(server) === origin(officialServer) && <div className="signin-account-provider">
+        <button className="button subtle" type="button" disabled={busy} onClick={() => void signInWithOpenUrain()}>
+          {t("Sign in with openUrain", "使用 openUrain 账号登录")}
+        </button>
+        {browserSignIn && <p className="muted" role="status">{t("Continue in your browser, then return to Zibblu.", "请在浏览器完成登录，然后返回 Zibblu。")}</p>}
+      </div>}
       {resetOpen && <PasswordResetDialog server={server} initialIdentifier={handle}
         close={identifier => {
           setResetOpen(false);

@@ -1,3 +1,5 @@
+mod account_sign_in;
+pub use account_sign_in::AccountBrowserSignIn;
 mod ai_context;
 mod ai_prompts;
 mod chat_prefs;

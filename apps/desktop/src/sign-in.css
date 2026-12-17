@@ -219,3 +219,5 @@
   .server-cover[aria-checked=true] { outline: 3px solid Highlight; }
   .account-tile .forget-account { opacity: 1; pointer-events: auto; }
 }
+
+.signin-account-provider { display: grid; justify-items: center; gap: 8px; margin-top: 12px; text-align: center; }

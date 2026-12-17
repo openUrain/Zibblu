@@ -55,6 +55,14 @@ impl ClientPlatform {
         }
     }
 
+    pub const fn account_callback(self) -> &'static str {
+        match self {
+            Self::Windows | Self::Linux => "http://127.0.0.1:18712/callback",
+            Self::Ios => "https://zibblu-api.openurain.com/openurain/callback/ios",
+            Self::Android => "https://zibblu-api.openurain.com/openurain/callback/android",
+        }
+    }
+
     pub const fn is_mobile(self) -> bool {
         matches!(self, Self::Android | Self::Ios)
     }

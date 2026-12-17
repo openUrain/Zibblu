@@ -81,7 +81,7 @@ impl Drop for TestServer {
 impl TestServer {
     async fn open(db: &PgPool, recovery: Option<Recovery>, ip: String) -> Result<Self> {
         let router =
-            crate::build_router(db.clone(), crate::retention::Retention::default(), recovery)
+            crate::build_router(db.clone(), crate::retention::Retention::default(), recovery, None)
                 .await?;
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
         let url = format!("http://{}", listener.local_addr()?);
