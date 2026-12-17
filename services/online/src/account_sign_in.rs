@@ -29,6 +29,7 @@ pub(crate) struct AccountSignIn {
     ios_client: Option<String>,
     android_client: Option<String>,
     allow_approved_registration: bool,
+    allow_public_registration: bool,
     http: reqwest::Client,
     pending: Arc<Mutex<HashMap<String, Pending>>>,
     upstream: Arc<tokio::sync::Semaphore>,
@@ -139,6 +140,8 @@ impl AccountSignIn {
             android_client,
             allow_approved_registration: env::var("ZIBBLU_ACCOUNT_APPROVED_REGISTRATION")
                 .as_deref()
+                == Ok("1"),
+            allow_public_registration: env::var("ZIBBLU_ACCOUNT_PUBLIC_REGISTRATION").as_deref()
                 == Ok("1"),
             http,
             pending: Arc::default(),
@@ -435,6 +438,21 @@ pub(crate) async fn finish(
         config.project(pending.platform),
         &pending.nonce,
     )?;
+    // Argon2 is intentionally outside the global message-feed transaction for public sign-ups.
+    // This lookup is only a work hint; the identity and admission are checked again under lock.
+    let public_password_hash = if config.allow_public_registration
+        && claims.email_verified == Some(true)
+        && claims.email.is_some()
+        && !sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM openurain_account_identities WHERE issuer=$1 AND subject=$2)")
+            .bind(&claims.iss)
+            .bind(&claims.sub)
+            .fetch_one(&app.db)
+            .await?
+    {
+        Some(accounts::hash_password(&app, random_value()).await?)
+    } else {
+        None
+    };
     let mut tx = app.db.begin().await?;
     lock_message_feed(&mut tx).await?;
     let id: Option<Uuid> = sqlx::query_scalar("SELECT link_openurain_legacy_account($1,$2,$3,$4)")
@@ -457,36 +475,48 @@ pub(crate) async fn finish(
         })?;
     let id = match id {
         Some(id) => id,
-        None if config.allow_approved_registration && claims.email_verified == Some(true) => {
+        None if (config.allow_approved_registration || config.allow_public_registration)
+            && claims.email_verified == Some(true) =>
+        {
             let email = claims.email.as_deref().ok_or_else(Error::unauthorized)?;
-            let approved: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM openurain_registration_approvals WHERE subject=$1 AND email=lower(btrim($2) COLLATE \"C\") AND used_by IS NULL AND expires_at > clock_timestamp())")
-                .bind(&claims.sub).bind(email).fetch_one(&mut *tx).await?;
-            if !approved {
+            let approved = if config.allow_approved_registration {
+                sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM openurain_registration_approvals WHERE subject=$1 AND email=lower(btrim($2) COLLATE \"C\") AND used_by IS NULL AND expires_at > clock_timestamp())")
+                    .bind(&claims.sub).bind(email).fetch_one(&mut *tx).await?
+            } else {
+                false
+            };
+            let provision = if approved {
+                "SELECT provision_approved_openurain_account($1,$2,$3,true,$4,$5)"
+            } else if config.allow_public_registration {
+                "SELECT provision_public_openurain_account($1,$2,$3,true,$4,$5)"
+            } else {
                 return Err(Error::unauthorized());
-            }
-            let password_hash = accounts::hash_password(&app, random_value()).await?;
-            sqlx::query_scalar::<_, Option<Uuid>>(
-                "SELECT provision_approved_openurain_account($1,$2,$3,true,$4,$5)",
-            )
-            .bind(&claims.iss)
-            .bind(&claims.sub)
-            .bind(email)
-            .bind(Uuid::new_v4())
-            .bind(password_hash)
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|error| {
-                if error
-                    .as_database_error()
-                    .and_then(|e| e.code())
-                    .is_some_and(|code| code == "23505")
-                {
-                    Error::unauthorized()
-                } else {
-                    error.into()
-                }
-            })?
-            .ok_or_else(Error::unauthorized)?
+            };
+            let password_hash = match public_password_hash {
+                Some(hash) => hash,
+                None if config.allow_public_registration => return Err(Error::unauthorized()),
+                None => accounts::hash_password(&app, random_value()).await?,
+            };
+            sqlx::query_scalar::<_, Option<Uuid>>(provision)
+                .bind(&claims.iss)
+                .bind(&claims.sub)
+                .bind(email)
+                .bind(Uuid::new_v4())
+                .bind(password_hash)
+                .fetch_one(&mut *tx)
+                .await
+                .map_err(|error| {
+                    if error
+                        .as_database_error()
+                        .and_then(|e| e.code())
+                        .is_some_and(|code| code == "23505" || code == "23514")
+                    {
+                        Error::unauthorized()
+                    } else {
+                        error.into()
+                    }
+                })?
+                .ok_or_else(Error::unauthorized)?
         }
         None => return Err(Error::unauthorized()),
     };
@@ -608,6 +638,7 @@ mod tests {
             ios_client: None,
             android_client: None,
             allow_approved_registration: false,
+            allow_public_registration: false,
             http: reqwest::Client::new(),
             pending: Arc::default(),
             upstream: Arc::new(tokio::sync::Semaphore::new(1)),
