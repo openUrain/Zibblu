@@ -6,17 +6,12 @@ import { RichLink } from "./rich-links";
 import { safeWebUrl } from "./rich-markdown";
 import { usePopupDismiss } from "./use-popup-dismiss";
 
-/** The tilted meridian and point travel together. No favicons or other
- * network assets are loaded just because a source is on screen. */
-function Globe({ size = 19 }: { size?: number }) {
+function SearchLens({ size = 21 }: { size?: number }) {
   return <svg viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor"
-    strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-    <circle cx="12" cy="12" r="9.35" />
-    <g className="search-meridian">
-      <ellipse cx="12" cy="12" rx="4.15" ry="9.25" />
-      <path d="M3 11.2c4.1 2 13.9 2 18 0" />
-      <circle cx="16.1" cy="12.55" r="1.65" stroke="none" fill="currentColor" />
-    </g>
+    strokeWidth="2" strokeLinecap="round" aria-hidden="true">
+    <circle cx="10.35" cy="10.35" r="7.65" />
+    <path d="m16 16 5.25 5.25" strokeWidth="2.5" />
+    <path className="lens-glint" d="M6.4 10.1a4 4 0 0 1 3.7-3.7" strokeWidth="1.6" />
   </svg>;
 }
 
@@ -54,7 +49,7 @@ export function WebSearchButton({ enabled, supported, attached, busy, onToggle }
         if (supported && !attached) onToggle();
         setHint(enabled ? false : "tap");
       }}>
-      <Globe />
+      <SearchLens />
     </button>
     <span className="web-tool-hint" aria-hidden="true"><b>{label}</b>{reason}</span>
   </div>;
@@ -69,7 +64,7 @@ export function WebSources({ sources }: { sources?: WebSource[] }) {
   }
   if (!unique.size) return null;
   return <details className="assistant-sources">
-    <summary><Globe size={15} />{t("Sources", "来源")} · {unique.size}<ChevronDown size={13} aria-hidden /></summary>
+    <summary><SearchLens size={15} />{t("Sources", "来源")} · {unique.size}<ChevronDown size={13} aria-hidden /></summary>
     <ol>{Array.from(unique, ([href, title], index) => {
       const domain = new URL(href).host;
       return <li key={href}>

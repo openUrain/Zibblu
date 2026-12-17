@@ -6,7 +6,7 @@ When you mention an assistant in an ordinary chat, a provider that supports retr
 
 In Zibblu Assistant, sending a question authorizes that single request. Retrieval is limited to ordinary chats you explicitly attach to that question and to relevant messages or attachments you have permission to access.
 
-For models that support web search, turn on the globe before sending. Only your current question is supplied as search content. Zibblu excludes chat history, earlier questions and replies, and files. The provider may pass search terms to search services and charge extra. Web search is off again for the next question.
+For models that support web search, enable web search before sending. Only your current question is supplied as search content. Zibblu excludes chat history, earlier questions and replies, and files. The provider may pass search terms to search services and charge extra. Web search is off again for the next question.
 
 The provider processes your question and authorized content under its own terms and may charge for usage. When you request a model list, Zibblu sends your API key to the selected provider.
 
