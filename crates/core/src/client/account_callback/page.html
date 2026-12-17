@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>{{TITLE}} | openUrain Account</title>
+<style>
+:root {
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+  color-scheme: light dark;
+  --background: #edf4fc;
+  --surface: #fff;
+  --text: #142239;
+  --secondary: #475973;
+  --line: #d9e4f2;
+  --accent: #075eb5;
+  --accent-bg: #eaf4ff;
+  --warning: #7b4a15;
+  --warning-bg: #fff2dc;
+  --shadow: #102e5814;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #111b2a;
+    --surface: #192638;
+    --text: #eef5ff;
+    --secondary: #b3c3da;
+    --line: #354760;
+    --accent: #9dceff;
+    --accent-bg: #203a57;
+    --warning: #ffd394;
+    --warning-bg: #3e3226;
+    --shadow: #050b13a0;
+  }
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  min-height: 100svh;
+  display: grid;
+  place-items: center;
+  padding: 1.25rem;
+  background: radial-gradient(ellipse at 50% 0%, var(--surface) 0%, var(--background) 70%);
+  color: var(--text);
+}
+main {
+  width: min(100%, 32rem);
+  padding: clamp(1.25rem, 5vw, 2.25rem);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 1.5rem;
+  box-shadow: 0 1rem 3rem var(--shadow);
+}
+.brand, .issuer, .status { display: flex; align-items: center; }
+.brand { gap: .65rem; flex-wrap: wrap; }
+.issuer { gap: .6rem; font-weight: 700; }
+.issuer img { width: 2rem; height: 2rem; object-fit: contain; }
+.destination { color: var(--secondary); font-size: .9rem; }
+.destination strong { color: var(--text); }
+.status {
+  width: fit-content;
+  gap: .55rem;
+  margin: 1.75rem 0 .85rem;
+  padding: .4rem .7rem;
+  border-radius: .55rem;
+  background: var(--accent-bg);
+  color: var(--accent);
+  font-size: .85rem;
+  font-weight: 650;
+}
+.status::before { content: ""; width: .45rem; height: .45rem; background: currentColor; border-radius: 50%; }
+main[data-state="retry"] .status { background: var(--warning-bg); color: var(--warning); }
+h1 { margin: 0; font-size: clamp(1.55rem, 5vw, 2.1rem); line-height: 1.15; letter-spacing: -.03em; }
+.lead { margin: .8rem 0 0; line-height: 1.55; }
+.guide { margin: 1.35rem 0 0; padding-top: 1.05rem; border-top: 1px solid var(--line); color: var(--secondary); line-height: 1.55; }
+</style>
+</head>
+<body>
+<main data-state="{{STATE}}">
+  <header class="brand">
+    <span class="issuer"><img width="32" height="32" src="data:image/webp;base64,{{LOGO}}" alt="">openUrain Account</span>
+    <span class="destination">for <strong>Zibblu</strong></span>
+  </header>
+  <p class="status">{{STATUS}}</p>
+  <h1>{{TITLE}}</h1>
+  <p class="lead">{{LEAD}}</p>
+  <p class="guide">{{GUIDE}}</p>
+</main>
+</body>
+</html>

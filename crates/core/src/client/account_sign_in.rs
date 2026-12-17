@@ -1,6 +1,9 @@
 use super::{Api, Client, ClientPlatform, User};
 use anyhow::{Context, Result, anyhow, ensure};
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
+use base64::{
+    Engine,
+    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
+};
 use reqwest::{Method, Url};
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -246,6 +249,44 @@ fn read_state_and_code(url: &Url, state: &str) -> Option<Result<String>> {
     }
 }
 
+fn callback_page(parsed: &Option<Result<String>>) -> (&'static str, String) {
+    let (http, state, status, title, lead, hint) = match parsed {
+        Some(Ok(_)) => (
+            "200 OK",
+            "pending",
+            "Browser step complete",
+            "Return to Zibblu",
+            "Zibblu is finishing your sign-in.",
+            "If Zibblu does not come to the front, switch back to the app. You can close this tab once you are back.",
+        ),
+        Some(Err(_)) => (
+            "400 Bad Request",
+            "retry",
+            "Sign-in canceled",
+            "Try signing in again",
+            "This sign-in did not complete.",
+            "Return to Zibblu and choose Sign in with openUrain to start again.",
+        ),
+        None => (
+            "400 Bad Request",
+            "retry",
+            "Invalid sign-in link",
+            "Start again in Zibblu",
+            "This browser link cannot complete sign-in.",
+            "Open Zibblu and start a new sign-in instead of refreshing this page.",
+        ),
+    };
+    let logo = STANDARD.encode(include_bytes!("account_callback/openurain-mark.webp"));
+    let body = include_str!("account_callback/page.html")
+        .replace("{{LOGO}}", &logo)
+        .replace("{{STATE}}", state)
+        .replace("{{STATUS}}", status)
+        .replace("{{TITLE}}", title)
+        .replace("{{LEAD}}", lead)
+        .replace("{{GUIDE}}", hint);
+    (http, body)
+}
+
 async fn callback_request(socket: &mut TcpStream, state: &str) -> Result<Option<String>> {
     let mut raw = Vec::new();
     let mut chunk = [0u8; 512];
@@ -265,19 +306,9 @@ async fn callback_request(socket: &mut TcpStream, state: &str) -> Result<Option<
     } else {
         None
     };
-    let (status, body) = match &parsed {
-        Some(Ok(_)) => (
-            "200 OK",
-            "Account callback received. Return to Zibblu to finish signing in.",
-        ),
-        Some(Err(_)) => (
-            "400 Bad Request",
-            "Account sign-in canceled. Return to Zibblu.",
-        ),
-        None => ("400 Bad Request", "Invalid sign-in callback."),
-    };
+    let (status, body) = callback_page(&parsed);
     let response = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n\r\n{body}",
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nX-Content-Type-Options: nosniff\r\nContent-Security-Policy: default-src 'none'; img-src data:; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'\r\n\r\n{body}",
         body.len()
     );
     let _ = socket.write_all(response.as_bytes()).await;
@@ -306,6 +337,74 @@ mod tests {
             "https://zibblu-api.openurain.com/openurain/callback/ios?state=xyz&code=ok#ignored",
         ] {
             assert!(read(bad).is_none(), "{bad}");
+        }
+    }
+
+    #[tokio::test]
+    async fn loopback_callback_serves_branded_pages_without_reflecting_oauth_values() {
+        use super::{TcpListener, TcpStream, callback_request};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let state = "fixture-private-state";
+        let code = "fixture-private-code";
+        for (query, expected_status, heading) in [
+            (
+                format!("state={state}&code={code}"),
+                "200 OK",
+                "Return to Zibblu",
+            ),
+            (
+                format!("state={state}&error=fixture-private-error"),
+                "400 Bad Request",
+                "Try signing in again",
+            ),
+            (
+                format!("state=wrong-fixture-state&code={code}"),
+                "400 Bad Request",
+                "Start again in Zibblu",
+            ),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let serve = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                callback_request(&mut socket, state).await
+            };
+            let request = async {
+                let mut socket = TcpStream::connect(address).await.unwrap();
+                socket
+                    .write_all(format!("GET /callback?{query} HTTP/1.1\r\nHost: localhost\r\n\r\n").as_bytes())
+                    .await
+                    .unwrap();
+                let mut response = String::new();
+                socket.read_to_string(&mut response).await.unwrap();
+                response
+            };
+            let (result, response) = tokio::join!(serve, request);
+            let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+            assert!(headers.starts_with(&format!("HTTP/1.1 {expected_status}\r\n")));
+            for expected in [
+                "Content-Type: text/html; charset=utf-8",
+                "Cache-Control: no-store",
+                "Referrer-Policy: no-referrer",
+                "default-src 'none'",
+            ] {
+                assert!(headers.contains(expected));
+            }
+            assert!(headers.contains(&format!("Content-Length: {}", body.len())));
+            assert!(body.contains(heading));
+            assert!(body.contains("openUrain Account"));
+            assert!(body.contains("data:image/webp;base64,"));
+            for sensitive in [state, code, "wrong-fixture-state", "fixture-private-error", "<script"] {
+                assert!(!body.contains(sensitive));
+            }
+            if expected_status == "200 OK" {
+                assert_eq!(result.unwrap().as_deref(), Some(code));
+            } else if heading == "Try signing in again" {
+                assert!(result.is_err());
+            } else {
+                assert_eq!(result.unwrap(), None);
+            }
         }
     }
 
