@@ -1,26 +1,125 @@
-.zibblu-selector { min-height: 36px; border-radius: 8px; padding: 4px 8px; }
+.zibblu-selector {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-height: 36px;
+  padding: 5px 10px;
+  border-radius: var(--control-radius);
+  font-weight: 600;
+  text-overflow: ellipsis;
+}
 
-@supports (appearance: base-select) and selector(select::picker(select)) {
-  .zibblu-selector, .zibblu-selector::picker(select) { appearance: base-select; }
-  .zibblu-selector { align-items: center; gap: 8px; cursor: pointer; }
-  .zibblu-selector:disabled { cursor: default; }
-  .zibblu-selector::picker-icon { color: var(--muted); }
-  .zibblu-selector::picker(select) {
-    margin-block: 4px; min-width: anchor-size(width); padding: 4px;
-    border: 1px solid var(--line); border-radius: 8px;
-    background: var(--panel); color: var(--ink); box-shadow: var(--shadow);
+.zibblu-selector:enabled:not([aria-disabled="true"]):hover {
+  background-color: var(--bg);
+  border-color: var(--control-line);
+}
+.zibblu-selector:enabled:not([aria-disabled="true"]):is(:active, :open) {
+  background-color: var(--panel);
+  border-color: var(--muted);
+}
+.zibblu-selector:is(:disabled, [aria-disabled="true"]) {
+  color: var(--muted);
+  background-color: var(--soft);
+  cursor: default;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .zibblu-selector { transition: background-color var(--feedback), border-color var(--feedback); }
+}
+
+/* Keep the platform picker on engines without the complete CSS API and on listboxes. */
+@supports (appearance: base-select) and selector(select::picker(select)) and selector(option::checkmark) {
+  .zibblu-selector:where(:not([multiple], [size]:not([size="0"], [size="1"]))) {
+    &, &::picker(select) { appearance: base-select; }
+
+    align-items: center;
+    gap: 10px;
+    white-space: nowrap;
+    overflow: hidden;
+
+    &::picker-icon {
+      content: "";
+      flex: none;
+      inline-size: 7px;
+      block-size: 7px;
+      margin-block-start: -3px;
+      margin-inline: auto 3px;
+      color: var(--muted);
+      border-right: 1.5px solid;
+      border-bottom: 1.5px solid;
+      rotate: 45deg;
+    }
+
+    &:open::picker-icon { color: var(--ink); rotate: 225deg; translate: 0 3px; }
+
+    &::picker(select) {
+      box-sizing: border-box;
+      margin-block: 4px;
+      padding: 4px;
+      min-inline-size: min(anchor-size(width), calc(100dvi - 16px));
+      max-inline-size: min(32rem, calc(100dvi - 16px));
+      max-block-size: min(20rem, 100%, calc(100dvb - 16px));
+      overflow: auto;
+      overscroll-behavior: contain;
+      scroll-padding-block: 4px;
+      border: 1px solid var(--line);
+      border-radius: var(--surface-radius);
+      background-color: var(--soft);
+      color: var(--ink);
+      box-shadow: var(--popover-shadow);
+    }
+
+    & option {
+      align-items: center;
+      min-block-size: 36px;
+      padding: 7px 12px;
+      border-radius: var(--control-radius);
+      background-color: transparent;
+      color: var(--muted);
+      font-weight: 400;
+      line-height: 1.4;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      text-align: start;
+    }
+
+    & option::checkmark { content: none; display: none; }
+
+    & option:enabled:not(:checked):hover { background-color: var(--hover); color: var(--body); }
+    & option:enabled:not(:checked):active { background-color: var(--line); color: var(--ink); }
+    & option:checked {
+      background-color: var(--panel);
+      color: var(--ink);
+      font-weight: 600;
+      box-shadow: var(--shadow);
+    }
+    & option:checked:enabled:active { background-color: var(--bg); box-shadow: none; }
+    & option:disabled { color: var(--muted); cursor: default; opacity: .64; }
+    & option:disabled:checked { box-shadow: none; }
+    & option:enabled:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+
+    @media (pointer: coarse) {
+      &, & option { min-block-size: 44px; }
+    }
+
+    @media (prefers-reduced-motion: no-preference) {
+      &::picker-icon { transition: rotate 160ms var(--ease-out), translate var(--feedback); }
+      & option { transition: background-color 100ms ease-out, color 100ms ease-out; }
+      &:open::picker(select) { animation: select-in 140ms var(--ease-out); }
+    }
+
+    @media (forced-colors: active) {
+      &::picker(select) { border-color: CanvasText; box-shadow: none; }
+      & option:checked:enabled, & option:checked:enabled:active {
+        forced-color-adjust: none;
+        background-color: Highlight;
+        color: HighlightText;
+        box-shadow: none;
+      }
+      & option:enabled:focus-visible { outline-color: Highlight; }
+      & option:checked:enabled:focus-visible { outline-color: HighlightText; }
+      & option:disabled { color: GrayText; opacity: 1; }
+    }
   }
-  .zibblu-selector option {
-    align-items: center; min-height: 36px; padding: 4px 8px; border-radius: 4px;
-    background: var(--panel); color: var(--ink);
-  }
-  .zibblu-selector option:checked, .zibblu-selector option:enabled:hover,
-  :where(html[data-tab-focus]) .zibblu-selector option:enabled:focus-visible {
-    background: var(--tint); color: var(--accent);
-  }
-  :where(html[data-tab-focus]) .zibblu-selector option:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
-  .zibblu-selector option:disabled { color: var(--muted); }
-  @media (forced-colors: active) {
-    :where(html[data-tab-focus]) .zibblu-selector option:focus-visible { outline-color: Highlight; }
-  }
+
+  @keyframes select-in { from { opacity: .35; scale: .985; } }
 }

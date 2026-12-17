@@ -8,14 +8,17 @@
   --rich-muted: var(--muted);
   --rich-line: var(--line);
   --rich-danger: var(--danger);
+  --rich-panel: var(--soft);
+  --rich-own-panel: var(--received);
+  --rich-quote-line: var(--control-line);
 }
 .rich-message {
-  --rich-surface: #f1f3f6;
+  --rich-surface: var(--rich-panel);
   --rich-rule: var(--rich-line);
   --link-color: var(--rich-link);
 }
 .mine .rich-message {
-  --rich-surface: #f6f9ff;
+  --rich-surface: var(--rich-own-panel);
   --rich-rule: rgb(255 255 255 / .48);
   --link-color: var(--on-own);
 }
@@ -40,7 +43,10 @@
   --rich-rule: var(--rich-line);
   --link-color: var(--rich-link);
 }
-.rich-markdown blockquote { margin-inline: 0; padding: 6px 10px; color: var(--rich-muted); }
+.rich-markdown blockquote {
+  margin-inline: 0; padding: 6px 10px; color: var(--rich-muted);
+  border-inline-start: 3px solid var(--rich-quote-line);
+}
 .rich-markdown hr { border: 0; border-block-start: 1px solid var(--rich-rule); }
 .rich-markdown .task-list-item { list-style: none; }
 .rich-markdown input[type=checkbox] {
@@ -48,7 +54,10 @@
   margin-inline: -16px 4px; vertical-align: middle; border: 1px solid currentColor; border-radius: 2px;
   color: inherit; font: inherit; font-size: 11px; line-height: 1;
 }
-.rich-markdown input[type=checkbox]:checked::after { content: "✓"; }
+.rich-markdown input[type=checkbox]:checked::after {
+  content: ""; width: 4px; height: 7px; margin-block-end: 1px;
+  border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(45deg);
+}
 .rich-link { color: var(--link-color); text-decoration: underline; text-underline-offset: .16em; -webkit-touch-callout: none; }
 .rich-link-error { color: var(--rich-danger); background: var(--received); margin-inline-start: 4px; border-radius: 4px; }
 :where(html[data-tab-focus]) :where(.rich-link, .rich-scroll, .rich-formula-block):focus-visible {
@@ -58,7 +67,7 @@
 @media (forced-colors: active) {
   :where(html[data-tab-focus]) :where(.rich-link, .rich-scroll, .rich-formula-block):focus-visible { outline-color: Highlight; }
   .rich-markdown input[type=checkbox] { appearance: auto; }
-  .rich-markdown input[type=checkbox]::after { content: none; }
+  .rich-markdown input[type=checkbox]:checked::after { content: none; }
 }
 .rich-markdown code { font-family: ui-monospace, Consolas, Menlo, monospace; font-size: .93em; }
 .rich-markdown :not(pre) > code { border-radius: 4px; padding: 1px 4px; }
@@ -66,16 +75,23 @@
 .rich-code-actions {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 2px 4px 2px 10px; border-bottom: 1px solid var(--rich-line); color: var(--rich-muted); font-size: 12px;
+  -webkit-user-select: none; user-select: none;
 }
 .rich-code-actions > button.icon-button { width: 28px; min-width: 28px; height: 28px; color: inherit; }
 .rich-code-actions > button.icon-button:hover:enabled { background: var(--rich-line); color: var(--rich-link); }
-.rich-code-actions span { min-width: 0; overflow-wrap: anywhere; }
+.rich-code-actions > button[data-status="copied"] svg { color: var(--rich-code-string); }
+.rich-code-actions > button[data-status="failed"] svg { color: var(--rich-danger); }
+@media (prefers-reduced-motion: no-preference) {
+  .rich-code-actions > button[data-status] svg { animation: rich-copy 160ms var(--ease-out); }
+  @keyframes rich-copy { from { opacity: 0; transform: scale(.75); } }
+}
+.rich-code-actions span { min-width: 0; overflow-wrap: anywhere; font-weight: 500; }
 .rich-scroll, .rich-formula-block { max-inline-size: 100%; overflow: auto hidden; }
 .rich-code pre { margin: 0; padding: 8px 10px; white-space: pre; overflow-wrap: normal; line-height: 1.5; }
 .rich-markdown table { border-collapse: collapse; width: max-content; min-width: 100%; white-space: nowrap; }
 .rich-markdown :where(th, td) { padding: 4px 8px; }
 .rich-markdown td { border-top: 1px solid var(--rich-line); }
-.rich-markdown th { font-weight: 600; }
+.rich-markdown th { font-weight: 600; background: color-mix(in srgb, var(--rich-line) 40%, transparent); }
 .rich-markdown th:not([align]) { text-align: start; }
 .rich-markdown .hljs-comment { color: var(--rich-muted); font-style: italic; }
 .rich-markdown :is(.hljs-keyword, .hljs-selector-tag, .hljs-meta, .hljs-built_in) {

@@ -109,6 +109,7 @@ pub(crate) async fn open_chat_window(
         .title(title)
         .on_navigation(crate::local_navigation)
         .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+        .general_autofill_enabled(false)
         .data_directory(webview_dir);
         #[cfg(windows)]
         let builder = builder.window_classname(window_class)

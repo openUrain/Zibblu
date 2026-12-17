@@ -1,5 +1,5 @@
-import { ChevronRight } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ChevronRight, Mail, RefreshCw } from "./icons";
+import { useEffect, useId, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { api, errorMessage } from "./api";
 import { Dialog } from "./common";
@@ -7,8 +7,15 @@ import { FloatingField } from "./floating-field";
 import { actions, t } from "./locale";
 import { mobile } from "./platform";
 
+// Match the service's Unicode and UTF-8 limits without asking users to count bytes.
+export function newPasswordIssue(password: string) {
+  if (Array.from(password).length < 12) return t("Use at least 12 characters.", "密码至少 12 个字符。");
+  if (new TextEncoder().encode(password).length > 256) return t("This password is too long.", "密码太长，请缩短后再试。");
+  return "";
+}
+
 function VerificationCode({ busy }: { busy: boolean }) {
-  return <FloatingField label={t("Verification code", "验证码")} name="code" inputMode="numeric"
+  return <FloatingField label={t("6-digit code", "6 位验证码")} name="code" inputMode="numeric"
     autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} readOnly={busy} required autoFocus />;
 }
 
@@ -26,22 +33,21 @@ export function RecoveryEmailSettings() {
   }, [attempt]);
 
   return <>
-    <button className="drawer-action settings-row recovery-email-row" type="button" aria-haspopup="dialog"
-      disabled={email === undefined} onClick={() => setOpen(true)}>
-      <span>{t("Recovery email", "恢复邮箱")}
-        <small className="muted" role="status">{email ? t("Verified · " + email, "已验证 · " + email)
-          : email === null ? t("Not linked", "未绑定")
-          : failure ? t("Could not load", "读取失败") : t("Loading…", "正在读取…")}</small>
-      </span>
-      <ChevronRight size={16} aria-hidden />
-    </button>
-    {failure && <div className="settings-feedback">
-      <p className="inline-error" role="alert">{failure}</p>
-      <button className="button subtle small" type="button" onClick={() => {
+    <button className="drawer-action settings-row recovery-email-row" type="button" aria-haspopup={failure ? undefined : "dialog"}
+      disabled={email === undefined && !failure} onClick={() => {
+        if (!failure) { setOpen(true); return; }
         setFailure("");
         setAttempt(value => value + 1);
-      }}>{actions.retry}</button>
-    </div>}
+      }}>
+      <span className="device-symbol"><Mail size={19} /></span>
+      <span className="recovery-label">{t("Recovery email", "恢复邮箱")}
+        <small className="muted" role="status">{email ? t("Verified · " + email, "已验证 · " + email)
+          : email === null ? t("Not linked", "未绑定")
+          : failure || t("Loading…", "正在读取…")}</small>
+      </span>
+      {failure ? <span title={actions.retry}><RefreshCw size={16} /><span className="sr-only">{actions.retry}</span></span>
+        : <ChevronRight size={16} aria-hidden />}
+    </button>
     {open && email !== undefined && <RecoveryEmailDialog current={email} close={() => setOpen(false)}
       saved={value => { setEmail(value); setOpen(false); }} />}
   </>;
@@ -92,7 +98,7 @@ function RecoveryEmailDialog({ current, close, saved }: {
       {stage === "email" && <FloatingField type="email" name="email" label={t("Email address", "邮箱地址")}
         value={address} onChange={event => setAddress(event.target.value)} autoComplete="email" maxLength={254} readOnly={busy} required autoFocus />}
       {stage === "code" && <>
-        <p className="muted" role="status">{t("Check this address for the code · " + address, "请查收验证码 · " + address)}</p>
+        <p className="muted" role="status">{t("Code sent to ", "验证码已发至 ")}<bdi>{address}</bdi></p>
         <VerificationCode busy={busy} />
       </>}
       {stage === "remove" && <p className="muted">
@@ -105,7 +111,7 @@ function RecoveryEmailDialog({ current, close, saved }: {
         {stage === "email" && current && <button className="button subtle" type="button" disabled={busy}
           onClick={() => goTo("remove")}>{t("Remove email", "解绑邮箱")}</button>}
         {stage === "code" && <button className="button subtle" type="button" disabled={busy}
-          onClick={() => goTo("email")}>{t("Change or resend", "修改或重发")}</button>}
+          onClick={() => goTo("email")}>{t("Edit email", "返回修改")}</button>}
         {stage === "remove" && !mobile && <button className="button subtle" type="button" disabled={busy}
           onClick={() => goTo("email")}>{actions.cancel}</button>}
         <button className={stage === "remove" ? "button danger" : "button primary"} disabled={busy} type="submit">
@@ -124,10 +130,26 @@ export function PasswordResetDialog({ server, initialIdentifier, close }: {
   const [grant, setGrant] = useState("");
   const [busy, setBusy] = useState(false);
   const [failure, setFailure] = useState("");
+  const [resendAt, setResendAt] = useState(0);
+  const [remaining, setRemaining] = useState(0);
+  const [mismatch, setMismatch] = useState(false);
+  const confirmation = useRef<HTMLInputElement>(null);
+  const passwordError = useId();
+
+  useEffect(() => {
+    if (stage !== "code") return;
+    const timer = window.setInterval(() => {
+      const seconds = Math.max(0, Math.ceil((resendAt - Date.now()) / 1000));
+      setRemaining(seconds);
+      if (!seconds) window.clearInterval(timer);
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [stage, resendAt]);
 
   function restart() {
     setStage("identifier");
     setGrant("");
+    setMismatch(false);
     setFailure("");
   }
 
@@ -137,6 +159,8 @@ export function PasswordResetDialog({ server, initialIdentifier, close }: {
     setFailure("");
     try {
       await api.sendResetCode(server, identifier);
+      setResendAt(Date.now() + 60_000);
+      setRemaining(60);
       setStage("code");
     } catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(false); }
@@ -148,10 +172,17 @@ export function PasswordResetDialog({ server, initialIdentifier, close }: {
     if (busy) return;
     const fields = new FormData(event.currentTarget);
     const password = String(fields.get("password") ?? "");
+    if (stage === "password") {
+      const issue = newPasswordIssue(password);
+      if (issue) { setFailure(issue); return; }
+    }
     if (stage === "password" && password !== fields.get("confirm")) {
-      setFailure(t("Passwords don’t match.", "两次输入的密码不一致。"));
+      setFailure("");
+      setMismatch(true);
+      confirmation.current?.focus();
       return;
     }
+    setMismatch(false);
     setBusy(true);
     setFailure("");
     try {
@@ -170,13 +201,12 @@ export function PasswordResetDialog({ server, initialIdentifier, close }: {
   const title = stage === "password" ? t("Set a new password", "设置新密码")
     : stage === "done" ? t("Password reset", "密码已重置") : t("Reset password", "找回密码");
   const submitLabel = stage === "identifier" ? t("Send code", "发送验证码")
-    : stage === "code" ? t("Verify code", "验证验证码") : t("Reset password", "重置密码");
+    : stage === "code" ? t("Verify code", "验证") : t("Reset password", "重置密码");
   const finish = () => close(identifier.trim());
 
   return <Dialog title={title} className="recovery-dialog" mobilePage closeDisabled={busy}
     close={stage === "done" ? finish : mobile && stage !== "identifier" ? restart : () => close()}>
     {stage === "done" ? <>
-      <p role="status">{t("Sign in again using your new password.", "请用新密码重新登录。")}</p>
       <div className="dialog-actions"><button className="button primary" type="button" autoFocus onClick={finish}>
         {t("Back to sign in", "返回登录")}
       </button></div>
@@ -188,22 +218,25 @@ export function PasswordResetDialog({ server, initialIdentifier, close }: {
           autoComplete="username" maxLength={254} readOnly={busy} required autoFocus />
       </>}
       {stage === "code" && <>
-        <p className="muted" role="status">{t("If your account has a verified email, check it for the code. If it doesn’t arrive, try again in a minute.",
-          "如果账号已验证邮箱，请查收验证码。未收到时可在一分钟后重发。")}</p>
-        <VerificationCode busy={busy} />
+        <p className="muted" role="status">{t("If your email is verified, a code will arrive there. It expires in 10 minutes.",
+          "验证码将发送至已验证的邮箱，10 分钟内有效。")}</p>
+        <VerificationCode key={resendAt} busy={busy} />
       </>}
       {stage === "password" && <>
+        <small>{t("At least 12 characters", "密码至少 12 个字符")}</small>
         <FloatingField type="password" name="password" label={t("New password", "新密码")}
-          autoComplete="new-password" minLength={12} maxLength={256} readOnly={busy} required autoFocus />
-        <FloatingField type="password" name="confirm" label={t("Confirm new password", "确认新密码")}
+          onChange={() => setMismatch(false)} autoComplete="new-password" maxLength={256} readOnly={busy} required autoFocus />
+        <FloatingField ref={confirmation} type="password" name="confirm" label={t("Confirm new password", "确认新密码")}
+          onChange={() => setMismatch(false)} aria-invalid={mismatch || undefined} aria-describedby={mismatch ? passwordError : undefined}
           autoComplete="new-password" maxLength={256} readOnly={busy} required />
+        {mismatch && <p id={passwordError} className="inline-error" role="alert">{t("Passwords don’t match.", "两次输入的密码不一致。")}</p>}
       </>}
       {failure && <p className="inline-error" role="alert">{failure}</p>}
       <div className="dialog-actions">
         {stage !== "identifier" && !mobile && <button className="button subtle"
           type="button" disabled={busy} onClick={restart}>{t("Start over", "重新开始")}</button>}
-        {stage === "code" && <button className="button subtle" type="button" disabled={busy}
-          onClick={() => void sendCode()}>{t("Resend", "重发")}</button>}
+        {stage === "code" && <button className="button subtle" type="button" disabled={busy || remaining > 0}
+          onClick={() => void sendCode()}>{remaining ? t(`Resend in ${remaining}s`, `${remaining} 秒后重发`) : t("Resend", "重发")}</button>}
         <button className="button primary" type="submit" disabled={busy}>
           {busy ? t("Working…", "处理中…") : submitLabel}
         </button>

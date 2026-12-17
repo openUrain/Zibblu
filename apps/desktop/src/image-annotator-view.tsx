@@ -1,3 +1,4 @@
+import { Selector } from "./selector";
 import {
   AlignCenter,
   AlignLeft,
@@ -17,7 +18,7 @@ import {
   Underline,
   Undo2,
   X,
-} from "lucide-react";
+} from "./icons";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { KeyboardEvent, PointerEvent, ReactNode } from "react";
 import {
@@ -68,7 +69,6 @@ import type {
   TextAnnotation,
   ViewTransform,
 } from "./media-viewer-types";
-import "./image-annotator.css";
 
 type OverlayProps = {
   naturalWidth: number;
@@ -174,6 +174,7 @@ function normalizeTurn(turn: number): number {
 function isEditableFocus(target: EventTarget | null): boolean {
   return (
     target instanceof HTMLInputElement ||
+    target instanceof HTMLSelectElement ||
     target instanceof HTMLTextAreaElement ||
     (target instanceof HTMLElement && target.isContentEditable)
   );
@@ -363,6 +364,7 @@ export function ImageAnnotator({
     if (!editing) return;
 
     function onKeyDown(event: globalThis.KeyboardEvent) {
+      if (event.isComposing || document.querySelector("dialog[open]")) return;
       if (event.code === "Space" && !isEditableFocus(event.target)
           && !(event.target instanceof Element && event.target.closest("button"))) {
         event.preventDefault();
@@ -395,11 +397,10 @@ export function ImageAnnotator({
       }
       if (event.key === "Escape") {
         if (event.target instanceof Element && event.target.closest(".media-split-button [aria-expanded=true], .media-split-options")) return;
-        if (selectedId) {
-          event.preventDefault();
-          event.stopPropagation();
-          setSelectedId(null);
-        }
+        event.preventDefault();
+        event.stopPropagation();
+        if (selectedId) setSelectedId(null);
+        else onRequestExit();
       }
     }
 
@@ -1180,13 +1181,13 @@ export function ImageAnnotator({
         </div>
 
         {textStyle && <div className="annotator-group" role="group" aria-label={t("Text style", "文字样式")}>
-          <select aria-label={t("Font family", "字体")} value={textStyle.family ?? "system-ui"}
+          <Selector aria-label={t("Font family", "字体")} value={textStyle.family ?? "system-ui"}
             onChange={event => applyTextStyle({ family: event.target.value })}>
             <option value="system-ui">{t("System", "系统")}</option>
             <option value="serif">{t("Serif", "衬线")}</option>
             <option value="monospace">{t("Monospace", "等宽")}</option>
             {availableFonts.map(font => <option value={font} key={font}>{font}</option>)}
-          </select>
+          </Selector>
           {([
             ["bold", t("Bold", "粗体"), Bold], ["italic", t("Italic", "斜体"), Italic],
             ["underline", t("Underline", "下划线"), Underline],
@@ -1235,7 +1236,7 @@ export function ImageAnnotator({
             onClick={onRequestExit}
           >
             <X size={14} />
-            {t("Cancel", "退出")}
+            {t("Cancel", "取消")}
           </button>
           <button
             type="button"

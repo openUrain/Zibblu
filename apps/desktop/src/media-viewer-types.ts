@@ -1,8 +1,7 @@
 import type { RefObject } from "react";
 
 // ============================================================================
-// Frozen Stage 2 Shared Interfaces (#124 Image Annotator & #125 Video Trimmer)
-// Subagents A and B treat this file as read-only.
+// Shared media editing contracts
 // ============================================================================
 
 export type AnnotationColor =
@@ -118,18 +117,41 @@ export interface VideoExportProgress {
   error?: string;
 }
 
+/** Time in seconds. Segments on a track are ordered by timeline position. */
+export type VideoEditSegment = {
+  source: number;
+  length: number;
+  at: number;
+  /** A1 only, local to each cut. An omitted value keeps the original gain. */
+  fade_in?: number;
+  fade_out?: number;
+};
+export type VideoEditPlan = {
+  video: VideoEditSegment[];
+  audio: VideoEditSegment[];
+  muted: boolean;
+  linked: boolean;
+};
+
+export type AudioExportFormat = "m4a" | "wav" | "mp3";
+
 export interface VideoTrimmerProps {
   attachmentId: string;
   videoRef: RefObject<HTMLVideoElement | null>;
-  initialRange: VideoTrimRange | null;
+  initialPlan: VideoEditPlan | null;
+  onPlanChange?: (plan: VideoEditPlan) => void;
+  peaks?: number[];
+  hasAudio: boolean;
   probe: VideoProbeInfo;
   thumbnails: string[]; // data URLs
-  onComplete: (range: VideoTrimRange) => void;
+  onComplete: (plan: VideoEditPlan | null) => void;
+  onExportAudio: (plan: VideoEditPlan, format: AudioExportFormat) => Promise<void>;
   onRequestCancel: (dirty: boolean) => void;
   onPendingEditChange: (dirty: boolean) => void;
 }
 
 export interface VideoExportBarProps {
+  format?: AudioExportFormat | "mp4";
   progress: VideoExportProgress;
   confirmingCancel: boolean;
   onRequestCancel: () => void;

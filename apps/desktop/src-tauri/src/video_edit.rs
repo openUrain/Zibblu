@@ -12,7 +12,7 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    io::{AsyncBufReadExt, AsyncReadExt, BufReader},
+    io::AsyncReadExt,
     process::Command,
     sync::Notify,
     task::JoinHandle,
@@ -23,17 +23,20 @@ use uuid::Uuid;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-const MIN_TRIM_DURATION_SEC: f64 = 0.2;
-const DURATION_TOLERANCE_SEC: f64 = 0.05;
+mod sequence;
+pub(crate) use sequence::{EditPlan, ExportFormat, audio_peaks};
 const PROBE_TIMEOUT_SECS: u64 = 15;
 const THUMBNAIL_TIMEOUT_SECS: u64 = 20;
 const MAX_THUMBNAIL_BYTES: usize = 512 * 1024;
 const TRIM_TEMP_PREFIX: &str = "trim-";
-const TRIM_TEMP_SUFFIX: &str = ".mp4";
+const TRIM_SUFFIXES: [&str; 6] = [".mp4", ".m4a", ".wav", ".mp3", ".flac", ".ffconcat"];
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct VideoProbeInfo {
     pub duration_sec: f64,
+    // Track and container lengths can differ (e.g. a lingering audio tail).
+    #[serde(skip)]
+    pub picture_duration: Option<f64>,
     pub width: u32,
     pub height: u32,
     pub fps: f64,
@@ -63,7 +66,13 @@ struct FfprobeFormat {
 }
 
 #[derive(Deserialize)]
+struct StreamDisposition {
+    attached_pic: Option<u8>,
+}
+
+#[derive(Deserialize)]
 struct FfprobeStream {
+    disposition: Option<StreamDisposition>,
     codec_type: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
@@ -155,7 +164,8 @@ pub fn parse_ffprobe_json(raw: &str) -> Result<VideoProbeInfo> {
     let streams = parsed.streams.unwrap_or_default();
     let video = streams
         .iter()
-        .find(|s| s.codec_type.as_deref() == Some("video"))
+        .find(|s| s.codec_type.as_deref() == Some("video")
+            && !s.disposition.as_ref().is_some_and(|d| d.attached_pic == Some(1)))
         .context("No video stream found")?;
 
     let width = video.width.filter(|&w| w > 0).context("Invalid video width")?;
@@ -175,6 +185,7 @@ pub fn parse_ffprobe_json(raw: &str) -> Result<VideoProbeInfo> {
 
     Ok(VideoProbeInfo {
         duration_sec,
+        picture_duration: parse_positive_f64(video.duration.as_deref()),
         width,
         height,
         fps,
@@ -182,13 +193,22 @@ pub fn parse_ffprobe_json(raw: &str) -> Result<VideoProbeInfo> {
     })
 }
 
+// Apply the same single-file boundary to metadata, stills, waveforms and
+// rendering. Only the native muxer may read generated concat manifests.
+const MEDIA_INPUT: &[&str] = &[
+    "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,avi",
+    "-max_streams", "32", "-probesize", "8388608", "-analyzeduration", "5000000",
+];
+
 pub async fn probe_video(path: &Path, bundled_dir: Option<&Path>) -> Result<VideoProbeInfo> {
     ensure!(path.is_file(), "Video file does not exist");
     let mut cmd = new_media_command("ffprobe", bundled_dir);
-    cmd.args(["-v", "error", "-print_format", "json", "-show_format", "-show_streams"])
+    cmd.args(MEDIA_INPUT)
+        .args(["-v", "error", "-print_format", "json", "-show_entries",
+            "format=duration:stream=codec_type,width,height,r_frame_rate,avg_frame_rate,duration:stream_disposition=attached_pic"])
         .arg(path)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .kill_on_drop(true);
 
     let child = cmd.spawn().map_err(|err| map_spawn_error("ffprobe", err))?;
@@ -197,14 +217,7 @@ pub async fn probe_video(path: &Path, bundled_dir: Option<&Path>) -> Result<Vide
         .map_err(|_| anyhow!("Timed out probing video metadata with ffprobe"))?
         .context("Failed to read ffprobe output")?;
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        if stderr.is_empty() {
-            bail!("ffprobe exited with status {}", output.status);
-        }
-        bail!("ffprobe failed: {stderr}");
-    }
-
+    ensure!(output.status.success(), "Could not read this video");
     let stdout = String::from_utf8(output.stdout).context("ffprobe output was not valid UTF-8")?;
     parse_ffprobe_json(&stdout)
 }
@@ -215,9 +228,11 @@ async fn extract_single_thumbnail(
     bundled_dir: Option<&Path>,
 ) -> Result<Vec<u8>> {
     let mut cmd = new_media_command("ffmpeg", bundled_dir);
-    cmd.args(["-v", "error", "-ss", &format!("{timestamp_sec:.3}"), "-i"])
+    cmd.args(MEDIA_INPUT)
+        .args(["-nostdin", "-v", "error", "-ss", &format!("{timestamp_sec:.6}"), "-i"])
         .arg(path)
         .args([
+            "-map", "0:V:0", "-sn", "-dn", "-an",
             "-frames:v",
             "1",
             "-vf",
@@ -231,12 +246,11 @@ async fn extract_single_thumbnail(
             "pipe:1",
         ])
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::null())
         .kill_on_drop(true);
 
     let mut child = cmd.spawn().map_err(|err| map_spawn_error("ffmpeg", err))?;
     let stdout = child.stdout.take().context("Missing ffmpeg stdout")?;
-    let stderr = child.stderr.take();
 
     let mut bytes = Vec::with_capacity(8192);
     let mut limited = stdout.take((MAX_THUMBNAIL_BYTES + 1) as u64);
@@ -251,17 +265,7 @@ async fn extract_single_thumbnail(
     }
 
     let status = child.wait().await.context("Failed waiting for ffmpeg thumbnail")?;
-    if !status.success() {
-        let mut err_buf = Vec::new();
-        if let Some(stderr) = stderr {
-            let _ = stderr.take(4096).read_to_end(&mut err_buf).await;
-        }
-        let msg = String::from_utf8_lossy(&err_buf).trim().to_string();
-        if msg.is_empty() {
-            bail!("ffmpeg thumbnail extraction exited with {status}");
-        }
-        bail!("ffmpeg thumbnail extraction failed: {msg}");
-    }
+    ensure!(status.success(), "Could not load video thumbnails");
     Ok(bytes)
 }
 
@@ -280,10 +284,8 @@ pub async fn extract_video_cover(path: &Path, bundled_dir: Option<&Path>) -> Res
 #[cfg(desktop)]
 async fn render_video_cover(path: &Path, bundled_dir: Option<&Path>, filter: &str) -> Result<Vec<u8>> {
     let mut cmd = new_media_command("ffmpeg", bundled_dir);
-    cmd.args([
+    cmd.args(MEDIA_INPUT).args([
         "-nostdin", "-v", "error", "-max_alloc", "134217728",
-        "-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm,avi",
-        "-max_streams", "32", "-probesize", "8388608", "-analyzeduration", "5000000",
         "-threads", "2", "-max_pixels", "8294400", "-i",
     ])
     .arg(path)
@@ -318,52 +320,31 @@ pub async fn extract_thumbnails(
     let target_count = count.clamp(8, 12);
 
     timeout(Duration::from_secs(THUMBNAIL_TIMEOUT_SECS), async {
-        let mut frames = Vec::with_capacity(target_count);
+        let mut frames: Vec<Vec<u8>> = Vec::with_capacity(target_count);
+        let last_frame = (info.picture_duration.unwrap_or(info.duration_sec) - 1.0 / info.fps).max(0.);
+        let mut last_time = None;
         for index in 0..target_count {
-            let timestamp = info.duration_sec * (index as f64 + 0.5) / (target_count as f64);
-            let frame = extract_single_thumbnail(path, timestamp, bundled_dir).await?;
-            if !frame.is_empty() {
-                frames.push(frame);
+            let timestamp = (info.duration_sec * (index as f64 + 0.5) / (target_count as f64)).min(last_frame);
+            let mut frame = if last_time == Some(timestamp) {
+                Vec::new()
+            } else {
+                extract_single_thumbnail(path, timestamp, bundled_dir).await?
+            };
+            // Keep each slot aligned to the ruler, even on an audio tail.
+            if frame.is_empty() {
+                frame = match frames.last() {
+                    Some(previous) => previous.clone(),
+                    None => extract_single_thumbnail(path, 0.0, bundled_dir).await?,
+                };
             }
+            ensure!(!frame.is_empty(), "No video thumbnails could be extracted");
+            last_time = Some(timestamp);
+            frames.push(frame);
         }
-        if frames.is_empty() {
-            let fallback = extract_single_thumbnail(path, 0.0, bundled_dir).await?;
-            if !fallback.is_empty() {
-                frames.push(fallback);
-            }
-        }
-        ensure!(!frames.is_empty(), "No video thumbnails could be extracted");
         Ok(frames)
     })
     .await
     .map_err(|_| anyhow!("Timed out extracting video thumbnails"))?
-}
-
-pub fn validate_and_clamp_trim(
-    start_sec: f64,
-    end_sec: f64,
-    duration_sec: f64,
-) -> Result<(f64, f64)> {
-    ensure!(
-        duration_sec.is_finite() && duration_sec >= MIN_TRIM_DURATION_SEC - 1e-6,
-        "Video duration is too short to trim"
-    );
-    ensure!(
-        start_sec.is_finite() && end_sec.is_finite(),
-        "Trim start and end times must be finite numbers"
-    );
-    ensure!(start_sec >= 0.0, "Trim start time must not be negative");
-    ensure!(
-        end_sec <= duration_sec + DURATION_TOLERANCE_SEC,
-        "Trim end time exceeds video duration"
-    );
-    let clamped_end = end_sec.min(duration_sec);
-    ensure!(clamped_end > start_sec, "Trim end time must be after start time");
-    ensure!(
-        clamped_end - start_sec >= MIN_TRIM_DURATION_SEC - 1e-6,
-        "Trimmed clip must be at least 0.2 seconds long"
-    );
-    Ok((start_sec, clamped_end))
 }
 
 pub fn parse_progress_line(line: &str, trim_duration_sec: f64) -> Option<f64> {
@@ -397,7 +378,7 @@ pub fn cleanup_stale_trim_files(media_root: &Path) {
     for entry in entries.flatten() {
         let name = entry.file_name();
         let name_str = name.to_string_lossy();
-        if !name_str.starts_with(TRIM_TEMP_PREFIX) || !name_str.ends_with(TRIM_TEMP_SUFFIX) {
+        if !name_str.starts_with(TRIM_TEMP_PREFIX) || !TRIM_SUFFIXES.iter().any(|suffix| name_str.ends_with(suffix)) {
             continue;
         }
         let path = entry.path();
@@ -409,8 +390,18 @@ pub fn cleanup_stale_trim_files(media_root: &Path) {
     }
 }
 
+pub(crate) struct ExportSource<'a> {
+    pub attachment_id: Uuid,
+    pub generation: Uuid,
+    pub path: &'a Path,
+    pub media_root: &'a Path,
+    pub client: Option<&'a zibblu_core::Client>,
+}
+
 struct ExportEntry {
     attachment_id: Uuid,
+    generation: Uuid,
+    format: ExportFormat,
     progress: VideoExportProgress,
     output_path: Option<PathBuf>,
     _temp_guard: Option<zibblu_core::TempFileGuard>,
@@ -435,216 +426,66 @@ impl VideoExportRegistry {
         self.bundled_dir.lock().expect("bundled ffmpeg dir").clone()
     }
 
-    pub async fn start_trim_export(
+    pub(crate) async fn start_export(
         &self,
-        attachment_id: Uuid,
-        source_path: &Path,
-        media_root: &Path,
-        client: Option<&zibblu_core::Client>,
-        start_sec: f64,
-        end_sec: f64,
-        duration_sec: f64,
+        source: ExportSource<'_>,
+        plan: EditPlan,
+        format: ExportFormat,
     ) -> Result<VideoExportProgress> {
-        ensure!(source_path.is_file(), "Source video file does not exist");
-        let (start_sec, end_sec) = validate_and_clamp_trim(start_sec, end_sec, duration_sec)?;
-        let trim_len = (end_sec - start_sec).max(MIN_TRIM_DURATION_SEC);
-
-        let tmp_dir = media_root.join("tmp");
-        tokio::fs::create_dir_all(&tmp_dir)
-            .await
-            .context("Could not prepare temporary export directory")?;
-
+        ensure!(source.path.is_file(), "Source video file does not exist");
+        let tmp_dir = source.media_root.join("tmp");
+        tokio::fs::create_dir_all(&tmp_dir).await.context("Could not prepare temporary export directory")?;
         let export_id = Uuid::new_v4();
-        let temp_guard = client.map(|c| c.track_temp_prefix(format!("{TRIM_TEMP_PREFIX}{export_id}")));
-        let output_path = tmp_dir.join(format!("{TRIM_TEMP_PREFIX}{export_id}{TRIM_TEMP_SUFFIX}"));
-
-        let bundled = self.bundled_ffmpeg_dir();
-        let mut cmd = new_media_command("ffmpeg", bundled.as_deref());
-        cmd.args(["-y", "-ss", &format!("{start_sec:.6}"), "-i"])
-            .arg(source_path)
-            .args([
-                "-t",
-                &format!("{trim_len:.6}"),
-                "-map",
-                "0:v:0",
-                "-map",
-                "0:a:0?",
-                "-c:v",
-                "libx264",
-                "-preset",
-                "veryfast",
-                "-crf",
-                "20",
-                "-pix_fmt",
-                "yuv420p",
-                "-c:a",
-                "aac",
-                "-movflags",
-                "+faststart",
-                "-progress",
-                "pipe:1",
-                "-nostats",
-            ])
-            .arg(&output_path)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .kill_on_drop(true);
-
-        let mut child = cmd.spawn().map_err(|err| map_spawn_error("ffmpeg", err))?;
-
+        let prefix = format!("{TRIM_TEMP_PREFIX}{export_id}");
+        let guard = source.client.map(|c| c.track_temp_prefix(prefix.clone()));
+        let output = tmp_dir.join(format!("{prefix}.{}", format.suffix()));
+        let job = sequence::Job {
+            source: source.path.to_owned(), destination: output.clone(), plan, format,
+            bundled: self.bundled_ffmpeg_dir(),
+        };
         let initial = VideoExportProgress {
-            export_id,
-            status: "running".into(),
-            progress: 0.0,
-            output_size: None,
-            error: None,
+            export_id, status: "running".into(), progress: 0., output_size: None, error: None,
         };
         let cancelled = Arc::new(AtomicBool::new(false));
-        let cancel_notify = Arc::new(Notify::new());
-
-        {
-            let mut map = self.entries.lock().expect("video export registry");
-            map.insert(
-                export_id,
-                ExportEntry {
-                    attachment_id,
-                    progress: initial.clone(),
-                    output_path: Some(output_path.clone()),
-                    _temp_guard: temp_guard,
-                    cancelled: Arc::clone(&cancelled),
-                    cancel_notify: Arc::clone(&cancel_notify),
-                    task: None,
-                },
-            );
-        }
-
+        let notify = Arc::new(Notify::new());
         let entries = Arc::clone(&self.entries);
-        let cancelled_flag = Arc::clone(&cancelled);
-        let notify = Arc::clone(&cancel_notify);
-        let out_path = output_path.clone();
-
+        let mut registry = self.entries.lock().expect("video export registry");
+        ensure!(!registry.values().any(|e| e.generation == source.generation
+            && e.progress.status == "running"), "Another export is in progress");
+        let entry = ExportEntry {
+            attachment_id: source.attachment_id, generation: source.generation, format,
+            progress: initial.clone(), output_path: Some(output.clone()), _temp_guard: guard,
+            cancelled: Arc::clone(&cancelled), cancel_notify: Arc::clone(&notify), task: None,
+        };
         let task = tokio::spawn(async move {
-            let stdout = child.stdout.take();
-            let stderr = child.stderr.take();
-
-            let stderr_task = tokio::spawn(async move {
-                let mut buf = Vec::new();
-                if let Some(stderr) = stderr {
-                    let _ = stderr.take(16 * 1024).read_to_end(&mut buf).await;
+            let result = job.run(&notify, |fraction| {
+                if let Some(e) = entries.lock().expect("video export registry").get_mut(&export_id) {
+                    e.progress.progress = e.progress.progress.max(fraction.clamp(0.,0.999));
                 }
-                String::from_utf8_lossy(&buf).trim().to_string()
-            });
-
-            let progress_entries = Arc::clone(&entries);
-            let progress_task = tokio::spawn(async move {
-                if let Some(stdout) = stdout {
-                    let mut lines = BufReader::new(stdout).lines();
-                    while let Ok(Some(line)) = lines.next_line().await {
-                        if let Some(pct) = parse_progress_line(&line, trim_len) {
-                            let mut map = progress_entries.lock().expect("video export registry");
-                            if let Some(entry) = map.get_mut(&export_id)
-                                && entry.progress.status == "running"
-                            {
-                                entry.progress.progress = pct.min(0.99);
-                            }
-                        }
-                    }
-                }
-            });
-
-            let was_cancelled = tokio::select! {
-                biased;
-                _ = notify.notified() => {
-                    let _ = child.kill().await;
-                    let _ = child.wait().await;
-                    progress_task.abort();
-                    stderr_task.abort();
-                    true
-                }
-                wait_res = child.wait() => {
-                    if cancelled_flag.load(Ordering::Relaxed) {
-                        progress_task.abort();
-                        stderr_task.abort();
-                        true
-                    } else {
-                        let _ = progress_task.await;
-                        let stderr_msg = stderr_task.await.unwrap_or_default();
-                        match wait_res {
-                            Ok(status) if status.success() => {
-                                match tokio::fs::metadata(&out_path).await {
-                                    Ok(meta) if meta.len() > 0 => {
-                                        let mut map = entries.lock().expect("video export registry");
-                                        if let Some(entry) = map.get_mut(&export_id)
-                                            && !cancelled_flag.load(Ordering::Relaxed)
-                                        {
-                                            entry.progress.status = "complete".into();
-                                            entry.progress.progress = 1.0;
-                                            entry.progress.output_size = Some(meta.len());
-                                            entry.progress.error = None;
-                                        }
-                                    }
-                                    _ => {
-                                        let _ = tokio::fs::remove_file(&out_path).await;
-                                        let mut map = entries.lock().expect("video export registry");
-                                        if let Some(entry) = map.get_mut(&export_id) {
-                                            entry.progress.status = "failed".into();
-                                            entry.progress.error = Some("Export produced an empty file".into());
-                                            entry.output_path = None;
-                                            entry._temp_guard = None;
-                                        }
-                                    }
-                                }
-                            }
-                            Ok(status) => {
-                                let _ = tokio::fs::remove_file(&out_path).await;
-                                let msg = if stderr_msg.is_empty() {
-                                    format!("ffmpeg exited with status {status}")
-                                } else {
-                                    stderr_msg
-                                };
-                                let mut map = entries.lock().expect("video export registry");
-                                if let Some(entry) = map.get_mut(&export_id) {
-                                    entry.progress.status = "failed".into();
-                                    entry.progress.error = Some(msg);
-                                    entry.output_path = None;
-                                    entry._temp_guard = None;
-                                }
-                            }
-                            Err(err) => {
-                                let _ = tokio::fs::remove_file(&out_path).await;
-                                let mut map = entries.lock().expect("video export registry");
-                                if let Some(entry) = map.get_mut(&export_id) {
-                                    entry.progress.status = "failed".into();
-                                    entry.progress.error = Some(format!("ffmpeg wait error: {err}"));
-                                    entry.output_path = None;
-                                    entry._temp_guard = None;
-                                }
-                            }
-                        }
-                        false
-                    }
-                }
-            };
-
-            if was_cancelled {
-                let _ = tokio::fs::remove_file(&out_path).await;
+            }).await;
+            let size = tokio::fs::metadata(&output).await.ok().map(|meta| meta.len());
+            {
                 let mut map = entries.lock().expect("video export registry");
                 if let Some(entry) = map.get_mut(&export_id) {
-                    entry.progress.status = "cancelled".into();
-                    entry.progress.error = None;
+                    if cancelled.load(Ordering::Relaxed) {
+                        entry.progress.status = "cancelled".into();
+                    } else if result.is_ok() && size.is_some_and(|n|n>0) {
+                        entry.progress.status = "complete".into();
+                        entry.progress.progress = 1.;
+                        entry.progress.output_size = size;
+                        return;
+                    } else {
+                        entry.progress.status = "failed".into();
+                        // Keep paths, ffmpeg diagnostics and file metadata out of UI errors.
+                        entry.progress.error = Some("Could not export the edited media".into());
+                    }
                     entry.output_path = None;
                     entry._temp_guard = None;
                 }
             }
+            let _ = tokio::fs::remove_file(output).await;
         });
-
-        {
-            let mut map = self.entries.lock().expect("video export registry");
-            if let Some(entry) = map.get_mut(&export_id) {
-                entry.task = Some(task);
-            }
-        }
-
+        registry.insert(export_id, ExportEntry { task:Some(task), ..entry });
         Ok(initial)
     }
 
@@ -663,20 +504,25 @@ impl VideoExportRegistry {
             entry.cancelled.store(true, Ordering::Relaxed);
             (entry.task.take(), Arc::clone(&entry.cancel_notify))
         };
-        notify.notify_waiters();
+        notify.notify_one();
         if let Some(task) = task {
             let _ = task.await;
         }
         self.status(export_id)
     }
 
-    pub async fn cancel_for_attachment(&self, attachment_id: Uuid) {
+    pub fn viewer_status(&self, export_id: Uuid, id: Uuid, generation: Uuid) -> Option<VideoExportProgress> {
+        let map = self.entries.lock().expect("video export registry");
+        map.get(&export_id)
+            .filter(|entry| entry.attachment_id == id && entry.generation == generation)
+            .map(|entry| entry.progress.clone())
+    }
+
+    pub async fn cancel_for_generation(&self, generation: Uuid) {
         let ids: Vec<Uuid> = {
             let map = self.entries.lock().expect("video export registry");
             map.iter()
-                .filter(|(_, entry)| {
-                    entry.attachment_id == attachment_id
-                })
+                .filter(|(_, entry)| entry.generation == generation)
                 .map(|(id, _)| *id)
                 .collect()
         };
@@ -688,20 +534,25 @@ impl VideoExportRegistry {
     pub async fn cancel_all(&self) {
         let ids: Vec<Uuid> = {
             let map = self.entries.lock().expect("video export registry");
-            map.iter()
-                .filter(|(_, entry)| entry.progress.status == "running")
-                .map(|(id, _)| *id)
-                .collect()
+            // A completed export waiting for Send still belongs to the outgoing account.
+            map.keys().copied().collect()
         };
         for id in ids {
-            let _ = self.cancel(id).await;
+            self.cleanup_entry(id).await;
         }
     }
 
-    pub fn take_completed_path(&self, export_id: Uuid) -> Option<PathBuf> {
+    pub(crate) fn completed_format(&self, export_id: Uuid, id: Uuid, generation: Uuid) -> Option<ExportFormat> {
+        let map = self.entries.lock().expect("video export registry");
+        let entry = map.get(&export_id)?;
+        (entry.attachment_id == id && entry.generation == generation && entry.progress.status == "complete"
+            && entry.output_path.is_some()).then_some(entry.format)
+    }
+
+    pub(crate) fn take_completed_path(&self, export_id: Uuid, id: Uuid, generation: Uuid, format: ExportFormat) -> Option<PathBuf> {
         let mut map = self.entries.lock().expect("video export registry");
         let entry = map.get_mut(&export_id)?;
-        if entry.progress.status == "complete" {
+        if entry.attachment_id == id && entry.generation == generation && entry.format == format && entry.progress.status == "complete" {
             entry.output_path.take()
         } else {
             None
@@ -723,26 +574,9 @@ impl VideoExportRegistry {
 #[cfg(test)]
 mod tests {
     use super::{
-        cleanup_stale_trim_files, parse_ffprobe_json, parse_progress_line, validate_and_clamp_trim,
+        cleanup_stale_trim_files, parse_ffprobe_json, parse_progress_line,
     };
     use uuid::Uuid;
-
-    #[test]
-    fn validates_and_clamps_trim_parameters() {
-        assert!(validate_and_clamp_trim(-0.1, 2.0, 5.0).is_err());
-        assert!(validate_and_clamp_trim(2.0, 2.0, 5.0).is_err());
-        assert!(validate_and_clamp_trim(2.5, 2.0, 5.0).is_err());
-        assert!(validate_and_clamp_trim(1.0, 1.19, 5.0).is_err());
-        assert!(validate_and_clamp_trim(1.0, 5.1, 5.0).is_err());
-        assert!(validate_and_clamp_trim(f64::NAN, 2.0, 5.0).is_err());
-
-        let (s, e) = validate_and_clamp_trim(1.0, 5.04, 5.0).unwrap();
-        assert_eq!((s, e), (1.0, 5.0));
-
-        // Floating-point edge: 10.2 - 10.0 = 0.1999999999999993 in IEEE 754.
-        let (s2, e2) = validate_and_clamp_trim(10.0, 10.2, 10.2).unwrap();
-        assert_eq!((s2, e2), (10.0, 10.2));
-    }
 
     #[test]
     fn parses_ffmpeg_progress_lines() {
@@ -890,18 +724,18 @@ mod tests {
 
         let registry = VideoExportRegistry::default();
         registry.set_bundled_ffmpeg_dir(staged_dir.clone());
-        let initial = registry
-            .start_trim_export(
-                Uuid::new_v4(),
-                &fixture,
-                &root,
-                None,
-                0.5,
-                2.0,
-                info.duration_sec,
-            )
-            .await
-            .unwrap();
+        let id = Uuid::new_v4();
+        let generation = Uuid::new_v4();
+        let clip = super::sequence::Segment { source: 0.5, at: 0.5, length: 1.5, fade_in: 0., fade_out: 0. };
+        let initial = registry.start_export(
+            super::ExportSource { attachment_id: id, generation, path: &fixture, media_root: &root, client: None },
+            super::EditPlan { video: vec![clip], audio:vec![clip], muted:false, linked:true },
+            super::ExportFormat::Mp4
+        ).await.unwrap();
+        assert!(registry.viewer_status(initial.export_id, Uuid::new_v4(), generation).is_none());
+        assert!(registry.viewer_status(initial.export_id, id, Uuid::new_v4()).is_none());
+        registry.cancel_for_generation(Uuid::new_v4()).await;
+        assert!(registry.viewer_status(initial.export_id, id, generation).is_some());
         let mut final_progress = initial.clone();
         for _ in 0..80 {
             if let Some(p) = registry.status(initial.export_id) {
@@ -918,7 +752,11 @@ mod tests {
             "export failed: {:?}",
             final_progress.error
         );
-        let exported = registry.take_completed_path(initial.export_id).unwrap();
+        use super::ExportFormat;
+        assert!(registry.take_completed_path(initial.export_id, Uuid::new_v4(), generation, ExportFormat::Mp4).is_none());
+        assert!(registry.take_completed_path(initial.export_id, id, Uuid::new_v4(), ExportFormat::Mp4).is_none());
+        assert!(registry.take_completed_path(initial.export_id, id, generation, ExportFormat::Wav).is_none());
+        let exported = registry.take_completed_path(initial.export_id, id, generation, ExportFormat::Mp4).unwrap();
         let exported_info = probe_video(&exported, Some(&staged_dir)).await.unwrap();
         assert!(exported_info.has_audio);
         assert!((1.2..=1.8).contains(&exported_info.duration_sec));

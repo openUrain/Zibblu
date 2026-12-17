@@ -1,31 +1,12 @@
-import { ChevronRight, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { errorMessage } from "./api";
-import type { Conversation, Directory } from "./api";
-import { Avatar, GroupAvatar, chatName } from "./common";
+import type { CacheCleanupReport, Conversation, ConversationStorage, Directory, StorageStats as Usage } from "./api";
+import { Avatar, Dialog, GroupAvatar, SegmentedControl, chatName } from "./common";
 import { decimalSize } from "./file-labels";
+import { ChevronRight, HardDrive, LoaderCircle, MessageSquare, RefreshCw } from "./icons";
 import { actions, t } from "./locale";
-import "./storage-settings.css";
 
-export type ConversationStorage = {
-  conversation_id: string;
-  media_bytes: number;
-  chat_data_bytes: number;
-  chat_data_estimated: boolean;
-  files_bytes: number;
-  total_bytes: number;
-};
-
-export type StorageStats = {
-  app_bytes: number;
-  conversation_media_bytes: number;
-  database_bytes: number;
-  public_cache_and_temp_bytes: number;
-  outbox_bytes: number;
-  total_bytes: number;
-  conversations: ConversationStorage[];
-  volumes?: StorageVolume[];
-};
+export type { CacheCleanupReport, ConversationStorage };
 
 type StorageVolume = {
   name: string;
@@ -34,55 +15,194 @@ type StorageVolume = {
   free_bytes: number | null;
 };
 
+export type StorageStats = Usage & { volumes?: StorageVolume[] };
+
+function size(bytes: number) {
+  return bytes >= 1e12 ? (bytes / 1e12).toFixed(1) + " TB" : decimalSize(bytes);
+}
+
+function StorageOverview({ stats, confirm }: { stats: StorageStats; confirm: () => void }) {
+  const [highlight, setHighlight] = useState<string>();
+  const parts = [
+    { key: "media", label: t("Media & files", "媒体与文件"), bytes: stats.conversation_media_bytes },
+    { key: "app", label: t("Application", "应用程序"), bytes: stats.app_bytes },
+    { key: "chat", label: t("Chat history", "聊天记录"), bytes: stats.database_bytes },
+    { key: "pending", label: t("Pending sends", "待发送"), bytes: stats.outbox_bytes },
+    { key: "cache", label: t("Cache", "缓存"), bytes: stats.public_cache_and_temp_bytes },
+  ];
+  const total = stats.total_bytes;
+  const [amount, unit] = size(total).split(" ");
+  // A scan can straddle a file change. Never resize one category to balance a stale total.
+  const valid = total > 0 && parts.every(part => part.bytes >= 0)
+    && parts.reduce((sum, part) => sum + part.bytes, 0) === total;
+  let offset = 0;
+  const arcs = valid ? parts.filter(part => part.bytes > 0).map(part => {
+    const start = offset;
+    offset += part.bytes;
+    return { ...part, start: start / total * 100, length: part.bytes / total * 100 };
+  }) : [];
+  const cleanup = t("Clear cache", "清理缓存");
+  return <div className="storage-overview">
+    <div className="storage-ring">
+      <svg viewBox="0 0 120 120" aria-hidden="true" fill="none" strokeWidth="10">
+        <circle cx="60" cy="60" r="52" stroke="var(--soft)" />
+        <g transform="rotate(-90 60 60)">
+          {arcs.map(part => <circle key={part.key} className={"slice-" + part.key} cx="60" cy="60" r="52"
+            strokeWidth={highlight === part.key ? 12 : 10}
+            pathLength="100" strokeDasharray={part.length + " 100"} strokeDashoffset={-part.start} />)}
+          {arcs.map((part, index) => arcs.length > 1 && part.length > 1
+            && arcs[(index + arcs.length - 1) % arcs.length].length > 1 &&
+            <path key={part.key} d="M105 60h14" strokeWidth="1.6" stroke="var(--panel)"
+              transform={"rotate(" + part.start * 3.6 + " 60 60)"} />)}
+        </g>
+      </svg>
+      <div className="storage-summary-total">
+        <span>{t("On device", "本机占用")}</span>
+        <strong>{amount} <small>{unit}</small></strong>
+      </div>
+    </div>
+    <dl className="storage-breakdown" onPointerLeave={() => setHighlight(undefined)}>
+      {parts.map(part => <div key={part.key} className={"storage-breakdown-row slice-" + part.key}
+        onPointerEnter={event => { if (event.pointerType === "mouse") setHighlight(part.key); }}>
+        <dt>{part.label}
+          {part.key === "cache" && part.bytes > 0 && <button type="button" className="storage-clear-button"
+            title={cleanup} aria-label={cleanup} aria-haspopup="dialog" onClick={confirm}>
+            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.5"
+              strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+              <path d="m15 2-5 6M6 9l2.2-2.4 5 4.2L11 13.5M6 9c-.2 1.8-1.5 3.6-4 4.3C4.4 16 8 17 13 17l-2-3.5L6 9Zm2 5.5L7 16" />
+              <path d="M16.5 6v3m-1.5-1.5h3" />
+            </svg>
+            {t("Clear", "清理")}
+          </button>}
+        </dt>
+        <dd>{size(part.bytes)}</dd>
+      </div>)}
+    </dl>
+  </div>;
+}
+
 function DiskUsage({ volume }: { volume: StorageVolume }) {
   const { total_bytes: total, free_bytes: free, zibblu_bytes: zibblu } = volume;
-  const used = total !== null && free !== null ? total - free : null;
-  const parts = used !== null && free !== null && zibblu <= used
+  const used = total !== null && total > 0 && free !== null && free >= 0 && free <= total ? total - free : null;
+  const parts = used !== null && free !== null && zibblu >= 0 && zibblu <= used
     ? [
         { label: "Zibblu", bytes: zibblu },
-        { label: t("Other used space", "其他占用"), bytes: used - zibblu },
-        { label: t("Free space", "剩余空间"), bytes: free },
+        { label: t("Other", "其他"), bytes: used - zibblu },
+        { label: t("Free", "可用"), bytes: free },
       ]
     : [];
   return <div className="storage-volume">
     <div className="storage-volume-heading">
-      <strong>{volume.name || t("Unknown volume", "未知磁盘")}</strong>
+      <strong><HardDrive size={17} aria-hidden="true" />{volume.name || t("Unknown drive", "未知磁盘")}</strong>
       {used !== null && total !== null
-        ? <span>{decimalSize(used)} / {decimalSize(total)}</span>
+        ? <span>{t("Used", "已用")} {size(used)} / {size(total)}</span>
         : <span>{t("Capacity unavailable", "无法读取磁盘容量")}</span>}
     </div>
     {total !== null && parts.length > 0 && <>
       <div className="storage-volume-bar" aria-hidden="true">
-        {parts.map(part => <span key={part.label} style={{ width: `${part.bytes / total * 100}%` }} />)}
+        {parts.map(part => <span key={part.label} style={{ width: part.bytes / total * 100 + "%" }} />)}
       </div>
       <ul className="storage-volume-legend">{parts.map(part =>
-        <li key={part.label}>{part.label} {decimalSize(part.bytes)}</li>,
+        <li key={part.label}>{part.label} {size(part.bytes)}</li>,
       )}</ul>
     </>}
-    {parts.length === 0 && <span className="muted">Zibblu {decimalSize(zibblu)}{used !== null
-      ? ` · ${t("Usage breakdown unavailable", "无法计算占用分布")}` : ""}</span>}
+    {parts.length === 0 && <span className="muted">Zibblu {size(zibblu)}{used !== null
+      ? t(" · Breakdown unavailable", " · 暂无占用明细") : ""}</span>}
   </div>;
 }
 
-export type CacheCleanupReport = {
-  removed_public_files: number;
-  removed_temp_files: number;
-  reclaimed_bytes: number;
-};
-
-export function StorageSettings({
-  ownId,
-  conversations,
-  remarks,
-  avatars,
-  revision,
-  loadStats,
-  clearCache,
-}: {
+type ConversationProps = {
   ownId: string;
   conversations: Conversation[];
   remarks: Directory["remarks"];
   avatars: Directory["avatars"];
+};
+
+type Measure = "total_bytes" | "media_bytes" | "files_bytes";
+
+function ConversationUsage({ rows, conversations, ownId, remarks, avatars }: ConversationProps & {
+  rows: ConversationStorage[];
+}) {
+  const [measure, setMeasure] = useState<Measure>("total_bytes");
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const id = useId();
+  const byId = useMemo(() => new Map(conversations.map(chat => [chat.id, chat])), [conversations]);
+  const ordered = useMemo(() => rows.filter(item => measure === "total_bytes" || item[measure] > 0)
+    .sort((a, b) => b[measure] - a[measure] || a.conversation_id.localeCompare(b.conversation_id)), [measure, rows]);
+  const title = t("Storage by chat", "会话占用");
+  return <section className="storage-conversations" aria-label={title}>
+    <div className="storage-conv-heading">
+      <h2>{title}</h2>
+      {rows.length > 0 && <SegmentedControl<Measure> className="storage-filter" label={t("Show usage for", "统计类型")}
+        value={measure} onChange={setMeasure} options={[
+          { value: "total_bytes", label: t("All", "全部") },
+          { value: "media_bytes", label: t("Media", "图片与视频") },
+          { value: "files_bytes", label: t("Files", "文件") },
+        ]} />}
+    </div>
+    {!ordered.length ? <p className="storage-empty" role="status">
+      <MessageSquare size={20} aria-hidden="true" />
+      {measure === "media_bytes" ? t("No photos or videos", "暂无图片与视频")
+        : measure === "files_bytes" ? t("No files", "暂无文件") : t("No chat storage yet", "暂无会话占用")}
+    </p> : <div className="storage-conv-list">
+      {ordered.map(item => {
+        const chat = byId.get(item.conversation_id);
+        const name = chat ? chatName(chat, ownId, remarks) : t("Other local chat", "其他本地会话");
+        const peer = chat?.members.find(member => member.id !== ownId);
+        const version = peer && avatars[peer.id];
+        const open = !!expanded[item.conversation_id];
+        const detailId = id + "-" + item.conversation_id;
+        return <div className="storage-conv-item" key={item.conversation_id}>
+          <button className="storage-conv-toggle" type="button" aria-expanded={open}
+            aria-controls={open ? detailId : undefined}
+            onClick={() => setExpanded(current => ({ ...current, [item.conversation_id]: !open }))}>
+            {chat && chat.title !== null ? <GroupAvatar chat={chat} /> : peer ? <Avatar
+              seed={peer.id} gender={peer.gender} name={name} cached={version ? { id: peer.id, version } : undefined} />
+              : <span className="storage-unknown"><MessageSquare size={18} aria-hidden="true" /></span>}
+            <span dir="auto" className="storage-conv-name" title={name}>{name}</span>
+            <span className="storage-conv-total">{size(item[measure])}</span>
+            <ChevronRight className="storage-conv-chevron" size={15} aria-hidden="true" />
+          </button>
+          {open && <dl className="storage-conv-details" id={detailId}>
+            <div><dt>{t("Photos & videos", "图片与视频")}</dt><dd>{size(item.media_bytes)}</dd></div>
+            <div><dt>{item.chat_data_estimated ? t("Chat history (estimated)", "聊天记录（估算）")
+              : t("Chat history", "聊天记录")}</dt><dd>{size(item.chat_data_bytes)}</dd></div>
+            <div><dt>{t("Files & archives", "文件与压缩包")}</dt><dd>{size(item.files_bytes)}</dd></div>
+          </dl>}
+        </div>;
+      })}
+    </div>}
+  </section>;
+}
+
+function cleanupResult(report: CacheCleanupReport) {
+  const { removed_public_files: cached, removed_temp_files: temp, reclaimed_bytes: reclaimed } = report;
+  if (!reclaimed && !cached && !temp) return t("No cache to clear", "暂无可清理的缓存");
+  return t(
+    `Freed ${size(reclaimed)} · Cached items ${cached} · Temporary files ${temp}`,
+    `已释放 ${size(reclaimed)} · 缓存 ${cached} 项 · 临时文件 ${temp} 项`,
+  );
+}
+
+function CleanupIllustration() {
+  return <svg className="storage-sweep" viewBox="0 0 148 104" fill="none" aria-hidden="true">
+    <ellipse cx="75" cy="90" rx="55" ry="4" fill="var(--blue-bg)" />
+    <g className="storage-broom">
+      <path d="M76 52 113 12" stroke="var(--accent)" strokeWidth="10" strokeLinecap="round" />
+      <path d="m81 44 31-33" stroke="#679ff3" strokeWidth="5" strokeLinecap="round" />
+      <path d="M62 46c-4 14-12 24-31 29 7 10 25 15 47 12 1-7 5-17 12-22Z" fill="#95cdff" />
+      <path d="M78 57c-3 11-11 21-23 29 6 1 15 2 23 1 1-7 5-17 12-22Z" fill="#5daaf8" />
+      <path d="m60 48 5-7q4-5 9-1l20 17q4 4 0 8l-6 6Z" fill="var(--primary)" />
+      <path d="m81 46 13 11q4 4 0 8l-6 6-13-11Z" fill="var(--accent)" />
+      <path d="M52 84q6-4 9-9m2 12 6-6" stroke="white" strokeWidth="2.5" strokeLinecap="round" />
+    </g>
+    <path d="M43 24q1 10 11 11-10 1-11 11-1-10-11-11 10-1 11-11" fill="var(--usage-cache)" />
+    <path d="M112 52q1 7 8 8-7 1-8 8-1-7-8-8 7-1 8-8" fill="var(--usage-chat)" />
+    <circle cx="24" cy="57" r="3" fill="var(--usage-app)" />
+  </svg>;
+}
+
+export function StorageSettings({ revision, loadStats, clearCache, ...props }: ConversationProps & {
   revision: number;
   loadStats: () => Promise<StorageStats>;
   clearCache: () => Promise<CacheCleanupReport>;
@@ -90,48 +210,42 @@ export function StorageSettings({
   const [stats, setStats] = useState<StorageStats>();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
+  const [confirming, setConfirming] = useState(false);
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState("");
   const [cleanupReport, setCleanupReport] = useState<CacheCleanupReport>();
-  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const hasStats = useRef(false);
-
+  const cleanupStatus = useRef<HTMLParagraphElement>(null);
+  useEffect(() => {
+    // The clear button leaves the tab order when the last byte is gone.
+    if (cleanupReport && stats?.public_cache_and_temp_bytes === 0 && document.activeElement === document.body) {
+      cleanupStatus.current?.focus({ preventScroll: true });
+    }
+  }, [cleanupReport, stats?.public_cache_and_temp_bytes]);
   const loadSeq = useRef(0);
   const loadStatsRef = useRef(loadStats);
   loadStatsRef.current = loadStats;
-  const clearCacheRef = useRef(clearCache);
-  clearCacheRef.current = clearCache;
   const mounted = useRef(true);
 
   useEffect(() => {
     mounted.current = true;
-    return () => {
-      mounted.current = false;
-    };
+    return () => { mounted.current = false; };
   }, []);
 
-  const refreshStats = useCallback(async (background = false) => {
+  const refreshStats = useCallback(async () => {
     const seq = ++loadSeq.current;
-    if (!background) setLoading(true);
     setLoadError("");
+    setLoading(true);
     try {
       const next = await loadStatsRef.current();
-      if (!mounted.current || seq !== loadSeq.current) return;
-      hasStats.current = true;
-      setStats(next);
+      if (mounted.current && seq === loadSeq.current) setStats(next);
     } catch (error) {
-      if (!mounted.current || seq !== loadSeq.current) return;
-      setLoadError(errorMessage(error));
+      if (mounted.current && seq === loadSeq.current) setLoadError(errorMessage(error));
     } finally {
-      if (mounted.current && seq === loadSeq.current) {
-        setLoading(false);
-      }
+      if (mounted.current && seq === loadSeq.current) setLoading(false);
     }
   }, []);
 
-  useEffect(() => {
-    void refreshStats(hasStats.current);
-  }, [revision, refreshStats]);
+  useEffect(() => { void refreshStats(); }, [revision, refreshStats]);
 
   async function runClearCache() {
     if (clearing) return;
@@ -139,181 +253,57 @@ export function StorageSettings({
     setClearError("");
     setCleanupReport(undefined);
     try {
-      const report = await clearCacheRef.current();
+      const report = await clearCache();
       if (!mounted.current) return;
+      setConfirming(false);
       setCleanupReport(report);
-      await refreshStats();
+      void refreshStats();
     } catch (error) {
-      if (!mounted.current) return;
-      setClearError(errorMessage(error));
+      if (mounted.current) setClearError(errorMessage(error));
     } finally {
-      if (mounted.current) {
-        setClearing(false);
-      }
+      if (mounted.current) setClearing(false);
     }
   }
 
-  const chatById = useMemo(
-    () => new Map(conversations.map(chat => [chat.id, chat])),
-    [conversations],
-  );
-
-  const orderedConversations = useMemo(() => {
-    if (!stats) return [];
-    return [...stats.conversations].sort((a, b) =>
-      b.total_bytes - a.total_bytes || a.conversation_id.localeCompare(b.conversation_id),
-    );
-  }, [stats]);
-
-  const globalCategories = stats?.volumes ? [
-    { key: "app", label: t("Application", "应用程序"), value: stats.app_bytes },
-    { key: "media", label: t("Media & files", "媒体与文件"), value: stats.conversation_media_bytes + stats.outbox_bytes },
-    { key: "db", label: t("Chat content", "聊天内容"), value: stats.database_bytes },
-    { key: "cache", label: t("Cache & temporary content", "缓存与临时内容"), value: stats.public_cache_and_temp_bytes },
-  ] : stats ? [
-    { key: "app", label: t("Application", "应用程序"), value: stats.app_bytes },
-    { key: "media", label: t("Conversation media & files", "普通会话媒体与附件"), value: stats.conversation_media_bytes },
-    { key: "db", label: t("Chat database", "聊天数据库"), value: stats.database_bytes },
-    { key: "cache", label: t("Public cache & temp files", "公共缓存与临时文件"), value: stats.public_cache_and_temp_bytes },
-    { key: "outbox", label: t("Pending sends", "待发送队列"), value: stats.outbox_bytes },
-  ] : [];
-
-  const statusText = clearing
-    ? t("Clearing cache…", "正在清理缓存…")
-    : loading
-      ? t("Scanning storage…", "正在统计存储占用…")
-      : cleanupReport
-        ? cleanupReport.reclaimed_bytes > 0
-          ? t(
-              `Reclaimed ${decimalSize(cleanupReport.reclaimed_bytes)} (${cleanupReport.removed_public_files} cached images, ${cleanupReport.removed_temp_files} temporary files)`,
-              `已释放 ${decimalSize(cleanupReport.reclaimed_bytes)}（公共缓存 ${cleanupReport.removed_public_files} 项，临时文件 ${cleanupReport.removed_temp_files} 项）`,
-            )
-          : t("No expired cache or temporary files to remove", "没有可清理的过期缓存或临时文件")
-        : "";
-
-  return (
-    <div className="storage-settings">
-      <section className="settings-group" aria-labelledby="storage-overview-title">
-        <h2 id="storage-overview-title">{t("Storage overview", "空间概览")}</h2>
-        {stats?.volumes?.map(volume => <DiskUsage key={volume.name} volume={volume} />)}
-        <div className={"settings-row storage-summary-row" + (stats?.volumes ? " storage-volume-actions" : "")}>
-          {!stats?.volumes && <div className="storage-summary-main">
-            <span className="storage-summary-label">{t("Total storage used", "总占用")}</span>
-            <strong className="storage-summary-total">{stats ? decimalSize(stats.total_bytes) : "—"}</strong>
-          </div>}
-          <button
-            className="button primary storage-clear-button"
-            type="button"
-            disabled={clearing}
-            onClick={() => void runClearCache()}
-          >
-            <Trash2 size={16} aria-hidden="true" />
-            <span>{clearing ? t("Clearing…", "清理中…") : t("Clear cache", "清理缓存")}</span>
+  return <div className="storage-settings">
+    <section className="storage-main" aria-label={t("Storage breakdown", "占用明细")}>
+      {loading && !stats && <p className="storage-loading" role="status">
+        <LoaderCircle size={18} aria-hidden="true" />{t("Checking storage…", "正在统计…")}
+      </p>}
+      {loadError && <div className="storage-error">
+        <p role="alert">{stats && t("Showing previous results. ", "当前显示上次统计结果。")}{loadError}</p>
+        <button className="button subtle small" type="button" onClick={() => void refreshStats()}>
+          <RefreshCw size={14} aria-hidden="true" />{t("Retry scan", "重新统计")}
+        </button>
+      </div>}
+      {stats && <StorageOverview stats={stats} confirm={() => { setClearError(""); setConfirming(true); }} />}
+      <p className="storage-status-line" role="status" ref={cleanupStatus} tabIndex={-1}>{cleanupReport && cleanupResult(cleanupReport)}</p>
+    </section>
+    {!!stats?.volumes?.length && <section className="storage-disks" aria-label={t("Drives", "磁盘")}>
+      {stats.volumes.map((volume, index) => <DiskUsage key={volume.name + index} volume={volume} />)}
+    </section>}
+    {stats && <ConversationUsage {...props} rows={stats.conversations} />}
+    {confirming && <Dialog className="storage-confirm" title={t("Clear cache?", "清理缓存？")}
+      closeDisabled={clearing} close={() => setConfirming(false)}>
+      <div className="storage-confirm-body">
+        <CleanupIllustration />
+        <dl className="storage-scope">
+          <dt>{t("Clear", "清理")}</dt>
+          <dd>{t("Unused cache and temporary files", "不再使用的缓存和临时文件")}</dd>
+          <dt>{t("Keep", "保留")}</dt>
+          <dd>{t("Chats, media, files and pending sends", "聊天记录、媒体、文件和待发内容")}</dd>
+        </dl>
+        {clearError && <p className="inline-error" role="alert">{clearError}</p>}
+        <div className="dialog-actions">
+          <button className="button subtle" type="button" disabled={clearing}
+            onClick={() => setConfirming(false)}>{actions.cancel}</button>
+          <button className="button primary" type="button" disabled={clearing} aria-busy={clearing}
+            onClick={() => void runClearCache()}>
+            {clearing && <LoaderCircle size={15} aria-hidden="true" />}
+            {clearing ? t("Clearing…", "清理中…") : clearError ? t("Retry cleanup", "重试清理") : t("Clear", "清理")}
           </button>
         </div>
-        <div className="storage-status-line muted" role="status" aria-live="polite">
-          {statusText}
-        </div>
-        {loadError && (
-          <div className="settings-feedback">
-            <p className="inline-error" role="alert">{loadError}</p>
-            <button className="button subtle small" type="button" onClick={() => void refreshStats()}>
-              {actions.retry}
-            </button>
-          </div>
-        )}
-        {clearError && (
-          <div className="settings-feedback">
-            <p className="inline-error" role="alert">{clearError}</p>
-            <button className="button subtle small" type="button" disabled={clearing} onClick={() => void runClearCache()}>
-              {actions.retry}
-            </button>
-          </div>
-        )}
-        {stats && (
-          <>
-          {stats.volumes && <h2>{t("Storage usage details", "空间占用详情")}</h2>}
-          <dl className="storage-breakdown">
-            {globalCategories.map(item => (
-              <div className="settings-row storage-breakdown-row" key={item.key}>
-                <dt>{item.label}</dt>
-                <dd>{decimalSize(item.value)}</dd>
-              </div>
-            ))}
-          </dl>
-          </>
-        )}
-      </section>
-
-      <section className="settings-group" aria-labelledby="storage-conversations-title">
-        <h2 id="storage-conversations-title">{t("Conversations", "会话存储排行")}</h2>
-        {!stats && loading ? (
-          <p className="settings-row muted">{t("Loading conversation storage…", "正在加载会话存储占用…")}</p>
-        ) : orderedConversations.length === 0 ? (
-          <p className="settings-row muted">{t("No conversation storage data", "暂无会话存储占用")}</p>
-        ) : (
-          <div className="storage-conv-list">
-            {orderedConversations.map(item => {
-              const chat = chatById.get(item.conversation_id);
-              const isGroup = chat ? chat.title !== null : false;
-              const name = chat
-                ? chatName(chat, ownId, remarks)
-                : t("Other conversation", "其他本地会话");
-              const peer = chat && !isGroup
-                ? chat.members.find(member => member.id !== ownId)
-                : undefined;
-              const avatarVersion = peer ? avatars[peer.id] : undefined;
-              const isExpanded = !!expanded[item.conversation_id];
-              const detailId = `storage-conv-detail-${item.conversation_id}`;
-
-              return (
-                <div className="storage-conv-item" key={item.conversation_id}>
-                  <button
-                    className="settings-row storage-conv-toggle"
-                    type="button"
-                    aria-expanded={isExpanded}
-                    aria-controls={detailId}
-                    onClick={() =>
-                      setExpanded(current => ({
-                        ...current,
-                        [item.conversation_id]: !current[item.conversation_id],
-                      }))
-                    }
-                  >
-                    {chat && isGroup ? <GroupAvatar chat={chat} /> : <Avatar
-                      name={name}
-                      cached={peer && avatarVersion ? { id: peer.id, version: avatarVersion } : undefined}
-                    />}
-                    <span className="storage-conv-name" title={name}>{name}</span>
-                    <span className="storage-conv-total">{decimalSize(item.total_bytes)}</span>
-                    <ChevronRight className="storage-conv-chevron" size={16} aria-hidden="true" />
-                  </button>
-                  {isExpanded && (
-                    <dl className="storage-conv-details" id={detailId}>
-                      <div className="storage-conv-detail-row">
-                        <dt>{t("Photos & videos", "图片与视频")}</dt>
-                        <dd>{decimalSize(item.media_bytes)}</dd>
-                      </div>
-                      <div className="storage-conv-detail-row">
-                        <dt>
-                          {item.chat_data_estimated
-                            ? t("Chat data (estimated)", "聊天数据（估算）")
-                            : t("Chat data", "聊天数据")}
-                        </dt>
-                        <dd>{decimalSize(item.chat_data_bytes)}</dd>
-                      </div>
-                      <div className="storage-conv-detail-row">
-                        <dt>{t("Files & archives", "文件与压缩包")}</dt>
-                        <dd>{decimalSize(item.files_bytes)}</dd>
-                      </div>
-                    </dl>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </section>
-    </div>
-  );
+      </div>
+    </Dialog>}
+  </div>;
 }

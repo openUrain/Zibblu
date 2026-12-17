@@ -41,13 +41,17 @@ Use fewer packages if implementation proves simpler.
 - 联系人须双方批准。普通单聊发送要求有效的联系人关系。删除联系人终止后续发送，原普通会话的本地记录仍可查看。群聊退出终止该成员的在线访问，重新加入产生新的历史截止点。
 - 群聊目录按 `members.first_join_order` 返回当前有效成员，客户端取前四人的头像拼图。建群者排首位，初始邀请按勾选顺序去重，后续入群在现有事务锁内追加顺位。退出时保留顺位，重进时复用。迁移 `0014` 按历史 `joined_after` 和账号 ID 回填，旧记录无法还原同一消息进度内的先后及重入前的顺序。历史可见性仍由 `joined_after` 判定。扫码加入前的预览仅展示原有群信息。
 - 客户端按规范化服务地址和账号隔离资料。Windows 使用 DPAPI，Linux 使用桌面 Secret Service，Android 使用 Android Keystore，iOS 使用 Keychain。恢复时先向原服务校验账号和设备，再打开对应的 SQLite。同一设备重新验证账号后可以继续待发任务。
+- 桌面版按规范化服务源和账号 UUID 管理多个密封的快捷登录条目，兼容原单条记录。每次只运行一个登录会话。切换账号时结束私聊、AI 任务和工作线程，关闭账号相关窗口。退出登录额外移除当前条目并请求服务端撤销。手机仍保存单个身份。
+- 服务书签在本机 `login-servers.json` 中记录地址、备注和经重编码的图标。服务端启动时一次读取可执行文件同目录的 `icon.ico`，公开固定路径 `GET /icon.ico`。原生客户端仅在添加或登录时向相应服务刷新图标，不遍历所有服务器。图标请求使用无会话的独立客户端并拒绝重定向。
+- 桌面端的 `add-server` 和 `settings` 是独立单例窗口。工具窗的调用清单由原生端限制。主窗口负责投递与同步，设置只接收必要的账号和目录字段，修改设置后通过本机事件同步。关闭工具窗不结束聊天。
 - `sessions` 按账号和平台维持唯一登录。确定设备可用后，服务端在同一事务中替换相同平台的令牌。手机在重启应用后自动恢复登录，活动会话滚动续期。电脑可通过密码登录，或生成两分钟内有效的二维码，由已登录手机授权后在电脑上确认账号。
 - 文件采用固定 UUID、块偏移和 SHA-256。上传前把文件复制到应用管理的暂存目录。接收端核验后才发布保存文件并记录内容 ACK。已核验的本地副本支持离线预览和再次保存。
-- 聊天列表切换先用当前登录内最近八个会话的最新历史页，随后从原有 SQLite 读取。客户端媒体按服务器、账号、设备和会话隔离存储在 `profiles-v2/<hash>/media/<device-id>/conversations/<conversation-id>/{images,video_covers,video_previews,videos,attachments}`，不同会话禁止物理去重或硬链接；同一会话内相同 SHA-256 与资源变体共享一份物理文件并由 SQLite `media_files` / `media_refs` 维护精确引用，最后一个有效引用解除后才物理回收。图片、视频封面、压缩预览、原视频与普通附件按变体区分，压缩预览不冒充原始文件。下载、预览落盘与外部另存为均经临时文件、长度和可信 SHA-256 校验后原子提交；进程重启和会话切换直接复用已核验磁盘缓存，服务器附件 TTL 到期不删除已核验的本地缓存，但读取仍遵守撤回、隐藏和群成员截止点边界。启动后台执行非阻塞一致性检查：缺失或损坏文件仅标记不可用并在访问时按需重取，不明归属文件移入 `quarantine/` 保护。
+- 主窗口与独立聊天窗口各自在当前登录内保留最近八个会话各 60 条普通消息。首次显示前，只有本地修订号、最新消息序号和入群截止点均匹配时才使用缓存页。普通消息和本地助手记录并行读取，合并后一次定位到最新消息。过期的异步结果丢弃，助手记录读取失败不阻塞普通消息。切换不会向 AI 服务发送请求。
+- 客户端媒体按服务器、账号、设备和会话隔离存储在 `profiles-v2/<hash>/media/<device-id>/conversations/<conversation-id>/{images,video_covers,video_previews,videos,attachments}`，不同会话禁止物理去重或硬链接；同一会话内相同 SHA-256 与资源变体共享一份物理文件并由 SQLite `media_files` / `media_refs` 维护精确引用，最后一个有效引用解除后才物理回收。图片、视频封面、压缩预览、原视频与普通附件按变体区分，压缩预览不冒充原始文件。下载、预览落盘与外部另存为均经临时文件、长度和可信 SHA-256 校验后原子提交；进程重启和会话切换直接复用已核验磁盘缓存，服务器附件 TTL 到期不删除已核验的本地缓存，但读取仍遵守撤回、隐藏和群成员截止点边界。启动后台执行非阻塞一致性检查：缺失或损坏文件仅标记不可用并在访问时按需重取，不明归属文件移入 `quarantine/` 保护。
 - Windows 在登录会话内共享已解码的缩略图、目录头像和已授权封面。按会话、消息序号、附件 ID 和摘要区分缩略图，按账号对象及资源版本区分资料图片。离开视口的图片按最近访问次序保留在 128 项、24 MiB 的内存预算内，持久来源始终以磁盘会话目录和公共缓存为准。撤回、隐藏、会话可见范围变化、未缓存附件到期和退出登录会让对应内存缓存失效。
 - 联系人列表先读同步目录的 SQLite 副本，详情和快捷卡共享 SQLite 资料快照及正在进行的校验。头像与资料封面存放在独立的公共缓存域 `media/<device-id>/public/{avatars,covers}`，由 `public_cache_files` / `public_cache_refs` 管理：新版先下载校验再原子切换引用，获取失败时保留旧版，旧版无引用后自动回收；联系人关系撤销时立即清理封面。通用「清理缓存」仅清理确认过期或无引用的公共缓存以及非活动临时文件，绝不删除任何聊天媒体、有效 outbox（`transfers/`）或撤回/隐藏墓碑；用户「另存为」始终生成独立副本。快照有效期为 24 小时，有效快照可在已登录后的断网期间读取，Windows 冷启动仍需服务器确认账号和设备。
 - Windows 图片查看器使用独立的顶层窗口。同一进程复用一个查看窗口，由原生端绑定当前登录、打开时的普通会话及选中图片。预览复用本机媒体缓存，切图、复制和保存继续检查附件可见性及权限。
-- 文件中心将待发布上传与普通附件历史一起分页。发件设备按原任务创建时间排序，发布后仍显示服务端确认的发送时间。下载状态按附件 ID 关联。Windows 从已完成的下载记录取出保存路径，校验后交由系统默认应用打开。保存件不可用时，文件行提供保存操作。
+- 文件中心将待发布上传与普通附件历史一起分页。发件设备按原任务创建时间排序，发布后仍显示服务端确认的发送时间。下载状态按附件 ID 关联。桌面端仅对首次同步边界之后收到的普通非媒体文件排入后台任务，手动传输优先。下载完成后，「打开」和「在文件夹中显示只读副本」复用同名临时文件，使用前复核文件标识、长度与 SHA-256。「另存为」独立选择目标，不影响定位。移动端在用户首次点按时才发起普通文件下载。
 - 桌面端在普通文字写入 SQLite 后唤醒原生发件箱任务，任务独立于接收同步处理待发送和到期重试。发布回包和接收同步可分别确认同一 nonce，SQLite 仍以事务合并。
 - Windows 用已认证的 HTTP 同步及页 ACK 确认连接可用。连续失败时轮询有界退避，系统报告网络恢复时可提前发起一次同步。普通文字对网络错误和服务端暂时错误实行带抖动的短退避，按会话中的入队顺序自动补发。
 
@@ -86,13 +90,17 @@ Private data does **not** travel on the normal channel during discovery, failure
 
 On Windows, an established private session for a direct conversation owns that conversation's list entry until it ends. Other views can remain open while the LAN lobby holds the private feed in memory. The unread dot reflects messages from other participants after the last visible, focused view. The Windows invitation window and the main view share one invitation decision. A closed direct room drops its transcript, unread state, drafts and connection state.
 
+### Windows 视频剪辑
+
+原生查看器按账号、当前附件和窗口内的选择版本授权。前端编辑计划只传 V1、A1 的来源位置、时间线位置、长度、淡入淡出与链接和静音状态。原生端校验区间、轨道顺序、片段数量和格式，生成本地 FFmpeg 参数。音频按 48 kHz 处理，先应用片段增益，再插入静音。视频按绝对帧边界取整以避免多次截断累积误差。临时片段按任务管理。导出和发送只能消费同一选择版本下已经完成的任务一次，发送只接受 MP4。
+
 ## M3 assistant requests
 
 On Windows, NSIS setup and the app use the same versioned AI terms text. Interactive setup records acceptance after installation. The app checks that the local record matches the current text before provider requests. The old `agent_enabled` field is ignored on read and dropped when saving provider settings. Each explicit mention creates a local prompt and a cancellable task with read access to the active ordinary conversation. The provider issues bounded semantic calls. The core filters a local SQLite full-text index through current membership, history boundaries, recall and deletion state. Cross-conversation permission is held only by the task. Attachments use the same verified fetch, extraction and chunking as the selection flow. The selection flow sends only the reviewed immutable snapshot. Cancelling aborts in-flight work and removes the placeholder while retaining the prompt.
 
 The Responses adapter handles OpenAI, DeepSeek and Grok at their default HTTPS endpoints or an explicitly configured HTTPS base URL. Autonomous mode requires real function-call support. Model discovery uses a separate authenticated list request without chat context. Windows DPAPI protects keys in the per-account profile. Submitted prompts and completed local replies live in the signed-in account's SQLite profile. Each reply keeps a local link to its prompt slot. Deleting the prompt clears its body independently. Deleting the reply marks the slot before removing the body so an in-flight task cannot recreate it. Completed replies and prompts contribute their own timestamps to local previews. Sharing publishes the provider-tagged reply, its audience and validated source references. The sync feed filters the reply by its audience and resolves source metadata against the recipient's current visibility. The timeline uses the reply's generation time bounded by the conversation and server clock. The recall window for the shared copy starts at publication.
 
-On Windows, the built-in assistant is a local conversation projected separately from the server membership directory. It shares the provider credentials, with model and thinking effort stored separately in the account profile. Its tasks have no implicit ordinary-chat scope. The retrieval adapter converts task-relative dates to device-local calendar boundaries and formats source timestamps with their local UTC offset before sending them to the provider.
+On Windows, the built-in assistant is a local conversation projected separately from the server membership directory. It shares the provider credentials, with model and thinking effort stored separately in the account profile. Its tasks have no implicit ordinary-chat scope. A separate Windows web-search task accepts only the current prompt and provider selection. The native client checks the provider endpoint and model before requesting hosted web search. Cited page metadata is stored locally with that reply and kept separate from conversation references. The retrieval adapter converts task-relative dates to device-local calendar boundaries and formats source timestamps with their local UTC offset before sending them to the provider.
 
 ## Boundaries worth keeping strict
 
@@ -146,7 +154,7 @@ Record decisions in [DECISIONS.md](DECISIONS.md) when one is actually made.
 
 - 上传块和字节偏移同事务提交。最后验证长度和 SHA-256，发布消息、确定成品期限并分发任务。发布响应丢失后，可以凭原 UUID 查询和完成同一次上传。
 - 元数据 ACK 只确认卡片。分块、预览和范围读取均复核当前权限。已授权且成品过期返回 `410`。未保存的卡片提示文件过期并可联系发送者重发；已保存的原文件继续在本机可用。
-- `POST /v2/files/{id}/download` 为显式下载建立设备内容任务。安全保存目标并校验 SHA-256 后，客户端把本地文件清单和待发 ACK 同传输结果提交。`POST /v2/files/{id}/ack` 表示 `content_downloaded_and_sha256_verified`，提交摘要并复核设备、权限、成品和有效期。续传半途、预览、摘要错误和目标冲突都不计入内容 ACK。
+- `POST /v2/files/{id}/download` 为下载建立设备内容任务。桌面客户端为新收到且仍有效的普通文件自动排队，排除本人发送、助手消息、图片与视频，初次同步不批量下载历史附件。移动端由用户点按文件卡片发起下载。安全保存目标并校验 SHA-256 后，客户端把本地文件清单和待发 ACK 同传输结果提交。`POST /v2/files/{id}/ack` 表示 `content_downloaded_and_sha256_verified`，提交摘要并复核设备、权限、成品和有效期。续传半途、预览、摘要错误和目标冲突都不计入内容 ACK。
 - 文件完整副本可从受管目录再次保存，无需请求服务器块。取消、到期和撤回处理在线与应用管理的入口，用户另存的副本由用户保管。
 
 ### 视频衍生资源

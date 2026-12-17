@@ -10,25 +10,30 @@
 
 .media-forward-top {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
 }
 
 .media-forward-search {
-  flex: 1;
+  flex: 1 1 192px;
   min-width: 0;
 }
 
 .media-forward-counter {
   flex: none;
+  margin-inline-start: auto;
   color: var(--accent);
   font-size: 12px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
 
+.media-forward-list, .media-forward-body > .media-forward-empty {
+  height: clamp(112px, 100dvh - 238px, 340px);
+}
+
 .media-forward-list {
-  max-height: clamp(112px, 100dvh - 238px, 340px);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
@@ -68,6 +73,9 @@
 .media-forward-row[aria-pressed="true"] {
   background: var(--tint);
 }
+.media-forward-row[aria-pressed="true"]:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--tint) 92%, var(--accent));
+}
 .media-forward-row:focus-visible { outline-offset: -2px; }
 
 .media-forward-row:disabled {
@@ -99,28 +107,18 @@
   font-size: 12px;
 }
 
-.media-forward-check {
-  flex: none;
-  color: var(--muted);
+.media-forward-row[aria-pressed=true] .media-forward-row-title { color: var(--ink); font-weight: 650; }
+@media (forced-colors: active) {
+  .media-forward-row[aria-pressed=true] { outline: 2px solid Highlight; outline-offset: -3px; }
 }
 
-.media-forward-row[aria-pressed="true"] .media-forward-check {
-  color: var(--accent);
-}
-
-.media-forward-empty {
-  padding: 24px 12px;
-  text-align: center;
-  color: var(--muted);
-  font-size: 13px;
-}
+.media-forward-empty { display: grid; place-content: center; }
 
 .media-forward-results {
   max-height: min(300px, 48vh);
   overflow-y: auto;
   display: flex;
   flex-direction: column;
-  gap: 6px;
 }
 
 .media-forward-result-row {
@@ -129,10 +127,8 @@
   justify-content: space-between;
   gap: 10px;
   padding: 8px 10px;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  background: var(--bg);
 }
+.media-forward-result-row + .media-forward-result-row { border-top: 1px solid var(--line); }
 
 .media-forward-result-status {
   font-size: 12px;
@@ -142,10 +138,8 @@
   text-align: end;
 }
 
-.media-forward-result-status[data-status="sent"],
-.media-forward-result-status[data-status="queued"] {
-  color: var(--accent);
-}
+.media-forward-result-status[data-status="sent"] { color: var(--green); }
+.media-forward-result-status[data-status="queued"] { color: var(--muted); }
 
 .media-forward-result-status[data-status="failed"] {
   color: var(--danger);
@@ -164,4 +158,8 @@
   align-items: center;
   gap: 8px;
   margin-left: auto;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .media-forward-row { transition: background-color var(--feedback); }
 }

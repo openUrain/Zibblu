@@ -18,7 +18,6 @@ export function messageTimeLabel(value: number, now = new Date(), language: AppL
   if (days === 0) return [date.getHours(), date.getMinutes()].map(n => String(n).padStart(2, "0")).join(":");
   if (language === "en") {
     if (days === 1) return "Yesterday";
-    if (days === 2) return "Day before yesterday";
     if (days >= 3 && days <= weekDayIndex(now)) return englishWeekday.format(date);
     return (date.getFullYear() === now.getFullYear() ? englishMonthDay : englishDate).format(date);
   }

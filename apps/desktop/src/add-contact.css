@@ -1,0 +1,57 @@
+dialog.add-friend[open] {
+  display: flex; flex-direction: column;
+  width: min(392px, calc(100vw - 32px)); height: min(468px, calc(100dvh - 32px));
+  padding: 16px 20px 20px; overflow: hidden;
+}
+.add-friend > .dialog-head { flex: none; margin-bottom: 14px; }
+.add-friend .contact-lookup { flex: none; }
+.add-friend .contact-lookup .floating-field { padding-inline-end: 4px; border-radius: 12px; min-height: 42px; }
+.add-friend .contact-lookup .field-label { max-width: calc(100% - var(--label-start) - 48px); }
+.add-friend .contact-lookup .icon-button {
+  flex: none; width: 32px; height: 32px; border-radius: 9px; color: var(--accent);
+}
+.add-friend .contact-lookup .icon-button:disabled { color: var(--muted); }
+.add-friend .contact-result {
+  display: flex; flex-direction: column; flex: 1; min-height: 0; padding: 16px 4px 3px;
+  margin-inline: -4px; overflow: auto; overscroll-behavior: contain;
+}
+.add-friend .contact-lookup .floating-field:has(.icon-button:disabled) { opacity: 1; }
+.add-friend .profile-identity h2 { line-height: 1.25; }
+.add-friend .contact-info, .add-friend .contact-result > .inline-error {
+  display: flex; align-items: center; justify-content: center; text-align: center; gap: 8px;
+  margin: auto 0; line-height: 1.5; overflow-wrap: anywhere;
+}
+.add-friend .contact-info { color: var(--body); }
+.add-friend .contact-application { padding-top: 6px; }
+.add-friend .contact-application textarea { resize: none; min-height: 62px; line-height: 1.5; }
+.add-friend .contact-submit { flex: none; display: grid; gap: 6px; padding-top: 10px; }
+.add-friend .contact-submit .button { width: 100%; min-height: 40px; border-radius: 11px; }
+.add-friend .contact-submit .inline-error {
+  margin: 0; padding: 0; max-height: 36px; overflow: auto; color: var(--danger); background: transparent;
+  font-size: 13px; line-height: 18px;
+}
+.contact-self { display: flex; flex-direction: column; align-items: center; min-width: 0; margin: auto 0; gap: 2px; }
+.contact-self .muted { font-size: 13px; }
+.contact-self .contact-copy {
+  display: flex; gap: 8px; align-items: center; justify-content: center; max-width: 100%; min-height: 36px;
+  border: 0; border-radius: var(--control-radius); padding: 5px 10px; background: transparent;
+  font-size: 16px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere;
+}
+.contact-copy > svg { flex: none; color: var(--accent); }
+.contact-self .contact-copy:hover { background: var(--soft); }
+.contact-cards { position: relative; width: min(208px, 100%); margin-bottom: 12px; }
+.contact-cards > svg { width: 100%; display: block; }
+.contact-cards .avatar {
+  position: absolute; width: 18%; height: auto; aspect-ratio: 1; top: 31%; left: 37%; transform: rotate(8deg);
+}
+.mobile .add-friend .contact-result { overflow: visible; }
+.mobile .add-friend .contact-lookup .icon-button { width: 44px; height: 44px; }
+.mobile .add-friend .contact-submit .button, .mobile .contact-self .contact-copy { min-height: 44px; }
+.mobile .contact-self .qr-content { width: min(172px, 100%); min-height: 140px; }
+.mobile .contact-self { margin-top: clamp(12px, 6dvh, 42px); }
+@media (prefers-reduced-motion: no-preference) {
+  .add-friend .contact-result .profile-pictures { animation: contact-appear 170ms var(--ease-out); }
+  .contact-info > svg { animation: contact-finding 1s linear infinite; }
+  @keyframes contact-appear { from { opacity: 0; transform: translateY(4px); } }
+  @keyframes contact-finding { to { transform: rotate(1turn); } }
+}

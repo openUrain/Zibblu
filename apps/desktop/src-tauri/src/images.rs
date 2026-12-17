@@ -347,6 +347,21 @@ pub(crate) fn saved_avatar(bytes: &[u8]) -> Result<Vec<u8>> {
     encode_png(&image.thumbnail(96, 96).into_rgba8())
 }
 
+pub(crate) fn server_icon(bytes: &[u8]) -> Result<Vec<u8>> {
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(256);
+    limits.max_image_height = Some(256);
+    limits.max_alloc = Some(4 * 1024 * 1024);
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), ImageFormat::Ico);
+    reader.limits(limits);
+    let image = reader.decode()?;
+    ensure!(
+        image.width() == image.height(),
+        "The server icon must be square."
+    );
+    encode_png(&image.thumbnail(96, 96).into_rgba8())
+}
+
 fn encode_png(pixels: &image::RgbaImage) -> Result<Vec<u8>> {
     let mut png = Vec::new();
     PngEncoder::new(&mut png).write_image(

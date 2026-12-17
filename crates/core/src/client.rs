@@ -26,6 +26,8 @@ pub use staging::{
     capture_source_snapshot, open_verified_local_file, verify_file_sample, verify_open_handle,
 };
 pub use storage_stats::{ConversationStorage, StorageStats};
+#[cfg(windows)]
+pub use transfer::{mark_export, mark_internet_download};
 pub use transfer::{Direction, OriginalDownloadStatus, Transfer, TransferStatus, ViewerForwardItem};
 
 use crate::protocol::*;
@@ -106,6 +108,7 @@ pub struct Client {
     forward_batch_gate: Mutex<()>,
     workers: Mutex<HashMap<JobKey, Active>>,
     original_video_jobs: Mutex<HashMap<Uuid, transfer::OriginalVideoJob>>,
+    auto_downloads: AtomicBool,
     closed: AtomicBool,
     server_clock_offset: AtomicI64,
     _profile_lock: File,
@@ -298,6 +301,7 @@ impl Client {
             forward_batch_gate: Mutex::new(()),
             workers: Mutex::new(HashMap::new()),
             original_video_jobs: Mutex::new(HashMap::new()),
+            auto_downloads: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             server_clock_offset: AtomicI64::new(0),
         });
@@ -902,8 +906,14 @@ impl Drop for Api {
     }
 }
 
+/// Use exactly the same origin for the server picker, saved sign-ins and HTTP client.
+pub fn server_origin(address: &str) -> Result<String> {
+    let (base, _) = Api::parse_server(address)?;
+    Ok(base.as_str().trim_end_matches('/').to_owned())
+}
+
 impl Api {
-    fn new(address: &str) -> Result<Self> {
+    fn parse_server(address: &str) -> Result<(Url, bool)> {
         let base = Url::parse(address.trim())
             .context("Enter a server address such as https://chat.example.com")?;
         let loopback = base
@@ -919,6 +929,11 @@ impl Api {
                 && (base.scheme() == "https" || (loopback && base.scheme() == "http")),
             "Use an HTTPS server address without a path. Local development can use HTTP on loopback."
         );
+        Ok((base, loopback))
+    }
+
+    fn new(address: &str) -> Result<Self> {
+        let (base, loopback) = Self::parse_server(address)?;
         let mut http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(5))

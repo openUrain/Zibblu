@@ -1,9 +1,9 @@
-import { Search } from "lucide-react";
-import type { ComponentPropsWithoutRef } from "react";
+import { Search } from "./icons";
+import type { ComponentPropsWithRef } from "react";
 import { FloatingField } from "./floating-field";
 import { windows } from "./window-chrome";
 
-type WorkspaceSearchProps = Pick<ComponentPropsWithoutRef<"input">, "value" | "onChange"> & {
+type WorkspaceSearchProps = Pick<ComponentPropsWithRef<"input">, "value" | "onChange" | "ref" | "aria-controls"> & {
   label: string;
   otherIconSize?: number;
 };

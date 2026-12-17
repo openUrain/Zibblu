@@ -54,6 +54,21 @@ pub(crate) fn share_file(app: &AppHandle, path: &Path) -> Result<()> {
     call(app, "shareFile", serde_json::json!({ "path": path }))
 }
 
+pub(crate) fn open_file(app: &AppHandle, path: &Path) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Viewer {
+        opened: bool,
+    }
+    let path = path.to_str().context("Invalid attachment path")?;
+    let viewer = call::<Viewer>(app, "openFile", serde_json::json!({ "path": path }))
+        .context("Could not open the saved file. Try again.")?;
+    ensure!(
+        viewer.opened,
+        "This file type cannot be opened on this device. Try sharing the file instead."
+    );
+    Ok(())
+}
+
 #[derive(Deserialize)]
 struct Name {
     name: Option<String>,

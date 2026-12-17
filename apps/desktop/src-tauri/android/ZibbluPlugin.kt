@@ -1,6 +1,7 @@
 package com.zibblu.android
 
 import android.app.Activity
+import android.content.ActivityNotFoundException
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
@@ -19,10 +20,18 @@ import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
 import java.io.File
 
-@InvokeArg class LayoutArgs { var backEnabled: Boolean? = null }
-@InvokeArg class UriArgs { lateinit var uri: String }
-@InvokeArg class ShareArgs { lateinit var path: String }
-@InvokeArg class TextArgs { lateinit var text: String }
+@InvokeArg class LayoutArgs {
+    var backEnabled: Boolean? = null
+}
+@InvokeArg class UriArgs {
+    lateinit var uri: String
+}
+@InvokeArg class FileArgs {
+    lateinit var path: String
+}
+@InvokeArg class TextArgs {
+    lateinit var text: String
+}
 
 @Keep
 @TauriPlugin
@@ -65,10 +74,13 @@ class ZibbluPlugin(activity: Activity) : Plugin(activity) {
         } catch (_: Exception) { invoke.reject("Could not read the selected file name") }
     }
 
+    private fun fileUri(file: File): Uri =
+        FileProvider.getUriForFile(host, host.packageName + ".fileprovider", file)
+
     @Command fun shareFile(invoke: Invoke) {
         try {
-            val file = File(invoke.parseArgs(ShareArgs::class.java).path)
-            val uri = FileProvider.getUriForFile(host, "${host.packageName}.fileprovider", file)
+            val file = File(invoke.parseArgs(FileArgs::class.java).path)
+            val uri = fileUri(file)
             val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
             host.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
                 this.type = type
@@ -78,6 +90,48 @@ class ZibbluPlugin(activity: Activity) : Plugin(activity) {
             }, null))
             invoke.resolve()
         } catch (_: Exception) { invoke.reject("Could not share the saved file") }
+    }
+
+    @Command fun openFile(invoke: Invoke) {
+        host.runOnUiThread {
+            try {
+                val file = File(invoke.parseArgs(FileArgs::class.java).path)
+                require(file.isFile && file.canRead())
+                val mimeType = viewerType(file)
+                if (mimeType == null) {
+                    invoke.resolve(JSObject().put("opened", false))
+                    return@runOnUiThread
+                }
+                host.startActivity(Intent(Intent.ACTION_VIEW).apply {
+                    setDataAndType(fileUri(file), mimeType)
+                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                })
+                invoke.resolve(JSObject().put("opened", true))
+            } catch (_: ActivityNotFoundException) {
+                invoke.resolve(JSObject().put("opened", false))
+            } catch (_: Exception) { invoke.reject("Could not open the saved file. Try again.") }
+        }
+    }
+
+    // ACTION_VIEW may launch an installer or interpreter. Only request viewers for passive formats.
+    private fun viewerType(file: File): String? {
+        val extension = file.extension.lowercase()
+        val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(extension)
+            ?: return if (extension in setOf("md", "log")) "text/plain" else null
+        return when {
+            type.startsWith("audio/") || type.startsWith("video/") -> type
+            type.startsWith("image/") && type != "image/svg+xml" -> type
+            type.startsWith("application/vnd.openxmlformats-officedocument.") ||
+                type.startsWith("application/vnd.oasis.opendocument.") -> type
+            else -> when (type) {
+                "text/plain", "text/csv", "text/markdown", "text/tab-separated-values",
+                "application/pdf", "application/msword", "application/vnd.ms-excel",
+                "application/vnd.ms-powerpoint", "application/rtf", "application/epub+zip",
+                "application/json", "application/zip", "application/gzip", "application/x-tar",
+                "application/x-7z-compressed", "application/vnd.rar", "application/x-rar-compressed" -> type
+                else -> null
+            }
+        }
     }
 
     @Command fun discardDocument(invoke: Invoke) {

@@ -1,13 +1,15 @@
-﻿﻿Zibblu Windows AI Terms and Privacy Notice · Version 2
+﻿Zibblu Windows AI Terms and Privacy Notice · Version 3
 
-AI runs only when you actively submit a question to a configured provider. In an ordinary chat, @AI can search the current ordinary conversation by default, and accessing any other ordinary conversation requires specific one-time approval for that task.
+Zibblu sends a question to your chosen AI provider only when you submit it.
 
-In the built-in Zibblu Assistant, actively submitting a question authorizes that single request without repeating per-request or per-chat confirmation cards. When you attach ordinary conversations you can access to a question, Zibblu Assistant retrieves relevant ordinary messages or attachments only from those attached conversations for that task and cannot expand to other conversations.
+When you mention an assistant in an ordinary chat, a provider that supports retrieval can search that conversation for relevant messages and attachments. Access to another ordinary chat requires your separate approval for that question. If you decline, the task cannot read or send content from that chat or ask for access to it again.
 
-Your question and relevant ordinary messages or attachments may be sent to the third-party model endpoint you configure. Model discovery sends your API key to that endpoint. The provider handles this data under its own terms and may charge for usage. Use an endpoint you trust.
+In Zibblu Assistant, sending a question authorizes that single request. Retrieval is limited to ordinary chats you explicitly attach to that question and to relevant messages or attachments you have permission to access.
 
-In an ordinary chat, if you deny access to another conversation, it is neither read nor sent, and the task will not ask again for that conversation. Task permissions expire when the task ends and are never reused. Account isolation, membership checks, attachment limits and explicit sharing controls always apply.
+For models that support web search, turn on the globe before sending. Only your current question is supplied as search content. Zibblu excludes chat history, earlier questions and replies, and files. The provider may pass search terms to search services and charge extra. Web search is off again for the next question.
 
-AI has read-only access. Private LAN chats stay outside AI, indexing, retrieval and citations. AI cannot listen in the background, edit chat history or files, run commands, or send ordinary messages on your behalf.
+The provider processes your question and authorized content under its own terms and may charge for usage. When you request a model list, Zibblu sends your API key to the selected provider.
 
-Accepting this version enables AI requests on this Windows user profile. Zibblu stores the accepted terms locally. You can read the terms again in AI settings or About Zibblu. Declining leaves ordinary and private chat available when running the app.
+Permission expires when the task ends. AI access is read-only. AI cannot listen in the background, change messages or files, run commands, or send messages on your behalf. Private LAN chats are excluded from AI, indexing, retrieval and citations. Zibblu keeps replies and sources locally. You choose recipients before sharing.
+
+Accepting this version enables AI on this Windows user profile. Zibblu stores the accepted terms locally. You can review them in AI settings or About Zibblu. Declining in the app leaves ordinary and private chats available.

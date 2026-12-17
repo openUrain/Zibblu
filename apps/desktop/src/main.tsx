@@ -1,27 +1,46 @@
 import { FloatingField } from "./floating-field";
-import { ArrowRight, ChevronDown, Eye, EyeOff, Globe2, QrCode } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ChevronLeft, Eye, EyeOff, Monitor, QrCode } from "./icons";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
 import { api, errorMessage, isExpired } from "./api";
-import { PasswordResetDialog } from "./account-recovery";
+import { PasswordResetDialog, newPasswordIssue } from "./account-recovery";
 import type { CloseAction, Preferences, SavedAccount, Session } from "./api";
-import { Avatar, Brand } from "./common";
+import { CompactWindowBar } from "./common";
+import { AccountPicker, SavedIdentity, UsernameField, accountKey, signInChoices } from "./account-picker";
+import { ServerPicker, ServerWindow, UtilityBar, origin } from "./login-servers";
 import { DesktopMenus } from "./context-menu";
 import { setupMobileLayout } from "./ios";
 import { desktop, linux, mobile } from "./platform";
-import { QrSignIn } from "./qr-sign-in";
-import { Workspace } from "./workspace";
-import { ChatWindow } from "./chat-window";
-import { PrivateInvitationWindow } from "./private-chat";
-import { ImageViewer } from "./image-viewer";
 import { WindowControls, WindowClosePrompt, WindowDrag, windows } from "./window-chrome";
 import { appLanguage, applyAppLanguage, LanguageContext, t } from "./locale";
 import type { AppLanguage } from "./locale";
+// Keep the cascade independent of which window loads first.
+import "./selector.css";
+import "katex/dist/katex.min.css";
+import "./rich-message.css";
+import "./ai.css";
+import "./composer-input.css";
+import "./file-grid.css";
+import "./storage-settings.css";
+import "./profile.css";
+import "./image-annotator.css";
+import "./media-forward-picker.css";
+import "./video-trimmer.css";
+import "./image-viewer.css";
 import "./style.css";
 import "./ios.css";
+import "./sign-in.css";
+import "./preferences.css";
+
+const QrSignIn = lazy(() => import("./qr-sign-in").then(module => ({ default: module.QrSignIn })));
+const Workspace = lazy(() => import("./workspace").then(module => ({ default: module.Workspace })));
+const SettingsWindow = lazy(() => import("./settings-window").then(module => ({ default: module.SettingsWindow })));
+const ChatWindow = lazy(() => import("./chat-window").then(module => ({ default: module.ChatWindow })));
+const PrivateInvitationWindow = lazy(() => import("./private-chat").then(module => ({ default: module.PrivateInvitationWindow })));
+const ImageViewer = lazy(() => import("./image-viewer").then(module => ({ default: module.ImageViewer })));
 
 function App({ initialPreferences, settingsError }: { initialPreferences?: Preferences; settingsError: string }) {
   const [preferences, setPreferences] = useState(initialPreferences);
@@ -35,14 +54,27 @@ function App({ initialPreferences, settingsError }: { initialPreferences?: Prefe
   const signedOut = useCallback((message?: string) => {
     setNotice(message ?? "");
     setSession(undefined);
+    setPreferences(undefined);
+    void api.preferences().then(setPreferences).catch(error => {
+      setNotice(errorMessage(error));
+      if (initialPreferences) setPreferences({ ...initialPreferences, saved_account: undefined, saved_accounts: [], active_session: undefined });
+    });
+  }, [initialPreferences]);
+
+  useEffect(() => {
+    const close = listen<CloseAction>("zibblu-close-action", ({ payload }) =>
+      setPreferences(current => current && { ...current, close_action: payload }));
+    const quiet = listen<boolean>("zibblu-private-quiet", ({ payload }) =>
+      setPreferences(current => current && { ...current, private_quiet: payload }));
+    return () => { void close.then(stop => stop()); void quiet.then(stop => stop()); };
   }, []);
 
-  return <>
-    {windows && !session && <header className="auth-titlebar">
-      <WindowDrag /><WindowControls />
+  return <CompactWindowBar.Provider value={desktop && !session ? <UtilityBar /> : undefined}>
+    {windows && !session && (!preferences || settingsError) && <header className="auth-titlebar">
+      <WindowDrag /><WindowControls compact />
     </header>}
-    {settingsError ? <main className="boot"><Brand /><p className="inline-error" role="alert">{settingsError}</p></main>
-    : !preferences ? <main className="boot"><Brand /><span role="status">{t("Opening Zibblu…", "正在打开 Zibblu…")}</span></main>
+    {settingsError ? <main className="boot"><p className="inline-error" role="alert">{settingsError}</p></main>
+    : !preferences ? <main className="boot"><span role="status">{t("Opening Zibblu…", "正在打开 Zibblu…")}</span></main>
     : session ? <Workspace session={session} closeAction={preferences.close_action} setCloseAction={setCloseAction}
       language={appLanguage()} setLanguage={async language => {
         await api.setAppLanguage(language);
@@ -53,27 +85,27 @@ function App({ initialPreferences, settingsError }: { initialPreferences?: Prefe
         setPreferences(current => current && { ...current, private_quiet: quiet });
       }} signedOut={signedOut} />
     : <SignIn initialServer={preferences.server} officialServer={preferences.official_server}
-      initialAccount={preferences.saved_account} notice={notice} signedIn={result => {
-      setPreferences(current => current && { ...current, server: result.server, saved_account: undefined });
+      initialAccounts={preferences.saved_accounts ?? (preferences.saved_account ? [preferences.saved_account] : [])} notice={notice} signedIn={result => {
+      setPreferences(current => current && { ...current, server: result.server, saved_account: undefined, saved_accounts: undefined });
       setSession(result);
     }} />}
     {windows && <WindowClosePrompt save={setCloseAction} />}
-  </>;
+  </CompactWindowBar.Provider>;
 }
 
-function SignIn({ initialServer, officialServer, initialAccount, notice, signedIn }: {
-  initialServer: string; officialServer: string; initialAccount?: SavedAccount; notice: string; signedIn: (session: Session) => void;
+function SignIn({ initialServer, officialServer, initialAccounts, notice, signedIn }: {
+  initialServer: string; officialServer: string; initialAccounts: SavedAccount[]; notice: string; signedIn: (session: Session) => void;
 }) {
-  const [saved, setSaved] = useState(initialAccount);
+  const [accounts, setAccounts] = useState(initialAccounts);
   const [useSaved, setUseSaved] = useState(true);
-  const [avatarUrl, setAvatarUrl] = useState<string>();
+  const [credential, setCredential] = useState<SavedAccount>();
   const [register, setRegister] = useState(false);
   const [server, setServer] = useState(initialServer);
-  const [advanced, setAdvanced] = useState(false);
   const [handle, setHandle] = useState("");
   const [password, setPassword] = useState("");
   const [confirmation, setConfirmation] = useState("");
-  const savedButton = useRef<HTMLButtonElement>(null);
+  const picker = useRef<HTMLDivElement>(null);
+  const retryAccount = useRef<string>(undefined);
   const usernameInput = useRef<HTMLInputElement>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
   const confirmationInput = useRef<HTMLInputElement>(null);
@@ -85,33 +117,45 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
   const [qrOpen, setQrOpen] = useState(false);
   const [resetOpen, setResetOpen] = useState(false);
   const autoRestored = useRef(false);
-  const account = useSaved ? saved : undefined;
-  const official = server.trim().replace(/\/$/, "") === officialServer;
+  const { serverAccounts, picking, addingAccount, localAccounts } = signInChoices(accounts, server, useSaved, register);
+  const identity = credential && credential.user.handle === handle && localAccounts.includes(credential) ? credential : undefined;
   const mismatch = register && confirmation !== password;
   const showMismatch = mismatch && checkConfirmation;
 
   useEffect(() => {
-    if (!account?.avatar) return;
-    const url = URL.createObjectURL(new Blob([new Uint8Array(account.avatar)], { type: "image/png" }));
-    setAvatarUrl(url);
-    return () => URL.revokeObjectURL(url);
-  }, [account]);
-
-  useEffect(() => {
-    if (busy) return;
-    if (account) savedButton.current?.focus();
-    else if (nextFocus.current) {
+    if (busy || qrOpen) return;
+    if (picking) {
+      const tiles = picker.current?.querySelectorAll<HTMLButtonElement>(".signin-account");
+      const index = serverAccounts.findIndex(account => accountKey(account) === retryAccount.current);
+      tiles?.[Math.max(0, index)]?.focus();
+      retryAccount.current = undefined;
+    } else if (nextFocus.current) {
       (nextFocus.current === "password" ? passwordInput : usernameInput).current?.focus();
       nextFocus.current = undefined;
     }
-  }, [account, busy]);
+  }, [picking, busy, accounts, qrOpen]);
+
+  function forgotten(account: SavedAccount) {
+    setCredential(undefined);
+    setAccounts(previous => previous.filter(item => accountKey(item) !== accountKey(account)));
+    if (serverAccounts.length === 1) nextFocus.current = "username";
+  }
 
   function chooseServer(address: string) {
+    if (origin(address) === origin(server)) return;
+    nextFocus.current = undefined;
+    retryAccount.current = undefined;
     setServer(address);
+    setUseSaved(true);
+    setRegister(false);
+    setHandle("");
+    setQrOpen(false);
+    setResetOpen(false);
     resetPassword();
   }
 
   function resetPassword() {
+    setCredential(undefined);
     setPassword("");
     setConfirmation("");
     setPasswordVisible(false);
@@ -119,32 +163,43 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
     setFailure("");
   }
 
-  async function restore() {
-    if (busy || !account) return;
+  async function restore(account: SavedAccount) {
+    if (busy) return;
     setBusy(true);
     setFailure("");
     try { signedIn(await api.restoreSession(account)); }
     catch (error) {
       if (isExpired(error)) {
-        setSaved(undefined);
+        forgotten(account);
+        setServer(account.server);
+        setUseSaved(false);
+        resetPassword();
         setHandle(account.user.handle);
         nextFocus.current = "password";
+      } else if (picking) {
+        retryAccount.current = accountKey(account);
       }
       setFailure(errorMessage(error));
     } finally { setBusy(false); }
   }
 
   useEffect(() => {
-    if (mobile && account && !autoRestored.current) {
+    if (mobile && picking && !autoRestored.current) {
       autoRestored.current = true;
-      void restore();
+      void restore(accounts[0]);
     }
-  }, [account]);
+  }, [accounts, picking]);
 
   async function submit(event: FormEvent) {
     event.preventDefault();
     if (busy) return;
+    if (identity) { await restore(identity); return; }
+    if (register) {
+      const issue = newPasswordIssue(password);
+      if (issue) { setFailure(issue); passwordInput.current?.focus(); return; }
+    }
     if (mismatch) {
+      setFailure("");
       setCheckConfirmation(true);
       confirmationInput.current?.focus();
       return;
@@ -160,58 +215,66 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
     }
   }
 
-  return <main className="signin">
-    <section className="signin-form">
+  const qrLabel = qrOpen ? (picking ? t("Back to accounts", "返回账号选择") : t("Sign in with a password", "密码登录")) : t("Sign in with your phone", "扫码登录");
+  const back = () => {
+    setRegister(false);
+    setUseSaved(true);
+    setHandle("");
+    resetPassword();
+  };
+
+  return <main className="signin" onKeyDown={event => {
+    if (event.key !== "Escape" || busy || event.nativeEvent.isComposing || event.defaultPrevented
+      || (event.target as Element).closest("dialog")) return;
+    if (qrOpen) setQrOpen(false);
+    else if (addingAccount) back();
+  }}>
+    {desktop && <header className="auth-titlebar">
+      <WindowDrag />
+      {!register && <button className="icon-button signin-qr" type="button" disabled={busy}
+        aria-label={qrLabel} title={qrLabel} onClick={() => setQrOpen(shown => !shown)}>
+        {qrOpen ? <Monitor size={19} /> : <QrCode size={18} />}
+      </button>}
+      {windows && <WindowControls compact />}
+    </header>}
+    {qrOpen ? <section className="signin-form signin-code">
+      <Suspense fallback={<p role="status">{t("Getting a sign-in code…", "正在生成登录二维码…")}</p>}>
+        <QrSignIn server={server} signedIn={signedIn} busy={busy} setBusy={setBusy} />
+      </Suspense>
+    </section> : <section className={"signin-form" + (picking ? " picking" : "")}>
       <header className="signin-heading">
-        <Brand />
-        <h1>{account ? t("Continue to Zibblu", "继续使用 Zibblu")
-          : register ? t("Create a Zibblu account", "创建 Zibblu 账号") : t("Sign in to Zibblu", "登录 Zibblu")}</h1>
+        {addingAccount && <button className="icon-button signin-back" type="button" disabled={busy}
+          aria-label={t("Back to accounts", "返回账号选择")} title={t("Back to accounts", "返回账号选择")} onClick={back}>
+          <ChevronLeft size={20} /></button>}
+        <h1>{register ? t("Create an account", "创建账号") : t("Sign in to Zibblu", "登录 Zibblu")}</h1>
       </header>
-      {account ? <div className="signin-saved">
-        <button className="button signin-account" type="button" ref={savedButton} disabled={busy}
-          aria-label={t(`Continue as ${account.user.handle}`, `以 ${account.user.handle} 的身份继续`)} aria-describedby="saved-account-server"
-          onClick={() => void restore()}>
-          <Avatar name={account.user.handle} large src={avatarUrl} />
-          <span><strong>{account.user.handle}</strong>
-            <small id="saved-account-server">{official ? t("Zibblu Online", "Zibblu 在线服务") : account.server}</small>
-          </span>
-          <ArrowRight size={19} aria-hidden />
-        </button>
+      {(desktop || !picking) && <ServerPicker server={server} official={officialServer} choose={chooseServer} busy={busy}
+        editing={!!(handle || password || confirmation)}
+        protectedServers={new Set(accounts.map(account => origin(account.server)))} />}
+      {picking ? <div className="signin-saved" ref={picker}>
+        <AccountPicker accounts={serverAccounts} official={officialServer} busy={busy} select={account => void restore(account)}
+          forgotten={forgotten} other={() => {
+            nextFocus.current = "username";
+            setUseSaved(false);
+            setHandle("");
+            resetPassword();
+          }} />
         {busy && <p className="muted" role="status">{t("Connecting…", "正在连接…")}</p>}
-        {failure && <p className="inline-error" role="alert">{failure}</p>}
-        <button className="text-button" disabled={busy} onClick={() => {
-          nextFocus.current = "username";
-          setUseSaved(false);
-          setHandle("");
-          resetPassword();
-        }}>{t("Use another account", "使用其他账号")}</button>
-      </div> : <div>
+        {failure && <div className="inline-error" role="alert">{failure}</div>}
+      </div> : <>
         <form onSubmit={submit}>
-          <div className="signin-server">
-            <Globe2 size={18} aria-hidden="true" />
-            <div>
-              <strong>{official ? t("Zibblu Online", "Zibblu 在线服务") : t("Custom server", "自定义服务器")}</strong>
-              <span className="muted">{official ? t("Official server", "官方服务器") : server.trim() || t("Enter a server address", "输入服务器地址")}</span>
-            </div>
-            <button className="text-button" type="button" disabled={busy} aria-expanded={advanced}
-              aria-controls="signin-advanced" onClick={() => setAdvanced(!advanced)}>
-              {t("Advanced", "高级")} <ChevronDown size={16} aria-hidden />
-            </button>
-          </div>
-          <div id="signin-advanced" hidden={!advanced}>
-            {advanced && <>
-              <FloatingField label={t("Server address", "服务器地址")} id="server" disabled={busy} type="url" value={server} onChange={event => chooseServer(event.target.value)} required />
-              {!official && <div className="signin-server-help">
-                <p className="muted">{t("Accounts and chat history belong to the selected server.", "账号和聊天记录与所选服务器关联。")}</p>
-                <button className="text-button" type="button" disabled={busy} onClick={() => {
-                  chooseServer(officialServer);
-                  setAdvanced(false);
-                }}>{t("Use Zibblu Online", "使用 Zibblu 在线服务")}</button>
-              </div>}
-            </>}
-          </div>
-          <FloatingField label={t("Username", "用户名")} id="username" ref={usernameInput} value={handle} onChange={event => setHandle(event.target.value)} required
-              autoComplete="username" maxLength={32} />
+          <UsernameField key={origin(server) + String(register)} inputRef={usernameInput} value={handle}
+            accounts={localAccounts} disabled={busy}
+            onEdit={value => { setHandle(value); setCredential(undefined); }}
+            choose={account => {
+              resetPassword();
+              setHandle(account.user.handle);
+              setCredential(account);
+            }} />
+          {identity ? <SavedIdentity account={identity} disabled={busy} usePassword={() => {
+            resetPassword();
+            requestAnimationFrame(() => passwordInput.current?.focus());
+          }} /> :
           <FloatingField label={t("Password", "密码")} id="password" fieldClass="password-field" trailingAction={
               <button className="icon-button" type="button" aria-label={passwordVisible ? t("Hide password", "隐藏密码") : t("Show password", "显示密码")}
                 aria-controls={register ? "password confirm-password" : "password"} onClick={() => setPasswordVisible(!passwordVisible)}>
@@ -219,8 +282,8 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
               </button>
             } ref={passwordInput} data-password type={passwordVisible ? "text" : "password"} value={password}
                 onChange={event => setPassword(event.target.value)} required
-                autoComplete={register ? "new-password" : "current-password"} minLength={register ? 12 : undefined}
-                maxLength={256} />
+                autoComplete={register ? "new-password" : "current-password"}
+                maxLength={256} />}
           {register && <FloatingField label={t("Confirm password", "确认密码")} id="confirm-password" ref={confirmationInput} data-password type={passwordVisible ? "text" : "password"} value={confirmation}
               onChange={event => setConfirmation(event.target.value)}
               required autoComplete="new-password" maxLength={256} aria-invalid={showMismatch || undefined}
@@ -233,31 +296,14 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
         </form>
         <div className="signin-footer-links">
           <button className="text-button" type="button" onClick={() => { setRegister(!register); resetPassword(); }} disabled={busy}>
-            {register ? t("Sign in", "已有账号？去登录") : t("Create an account", "创建账号")}
+            {register ? t("Back to sign in", "返回登录") : t("Create an account", "创建账号")}
           </button>
           {!register && <button className="text-button" type="button" disabled={busy} onClick={() => setResetOpen(true)}>
             {t("Forgot password?", "忘记密码？")}
           </button>}
-          {saved && <button className="text-button" type="button" disabled={busy} onClick={() => {
-            chooseServer(saved.server);
-            setRegister(false);
-            setAdvanced(false);
-            setUseSaved(true);
-          }}>{t("Saved account", "返回已保存账号")}</button>}
         </div>
-      </div>}
-      {account && !register && <div className="signin-footer-links">
-        <button className="text-button" type="button" disabled={busy} onClick={() => setResetOpen(true)}>
-          {t("Forgot password?", "忘记密码？")}
-        </button>
-      </div>}
-      {desktop && !register && <div className="signin-qr-row">
-        <button className="button subtle" type="button" disabled={busy} onClick={() => setQrOpen(true)}>
-          <QrCode size={17} />{t("Sign in with your phone", "扫码登录")}
-        </button>
-      </div>}
-      {qrOpen && <QrSignIn server={server} close={() => setQrOpen(false)} signedIn={signedIn} />}
-      {resetOpen && <PasswordResetDialog server={account?.server ?? server} initialIdentifier={account?.user.handle ?? handle}
+      </>}
+      {resetOpen && <PasswordResetDialog server={server} initialIdentifier={handle}
         close={identifier => {
           setResetOpen(false);
           if (identifier === undefined) return;
@@ -267,20 +313,34 @@ function SignIn({ initialServer, officialServer, initialAccount, notice, signedI
           resetPassword();
           requestAnimationFrame(() => (username ? passwordInput : usernameInput).current?.focus());
         }} />}
-    </section>
+    </section>}
   </main>;
 }
 
 const tabFocus = "data-tab-focus";
 document.addEventListener("keydown", event => {
-  if (event.key !== "Tab" || event.altKey || event.ctrlKey || event.metaKey) return;
-  const target = event.target;
-  const editingText = (target instanceof HTMLElement && target.isContentEditable)
-    || target instanceof HTMLTextAreaElement
-    || (target instanceof HTMLInputElement && /^(text|search|url|tel|email|password|number)$/.test(target.type));
-  document.documentElement.toggleAttribute(tabFocus, !editingText);
-}, true);
+  if (event.key === "Tab" && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey) {
+    document.documentElement.setAttribute(tabFocus, "");
+  }
+});
 document.addEventListener("pointerdown", () => document.documentElement.removeAttribute(tabFocus), true);
+
+// Scroll events don't bubble. One passive listener also covers dialogs,
+// virtual lists and independent windows without reading their layout.
+if (desktop) {
+  const timers = new WeakMap<Element, number>();
+  document.addEventListener("scroll", event => {
+    const target = event.target;
+    if (!(target instanceof Element)) return;
+    const pending = timers.get(target);
+    if (pending === undefined) target.setAttribute("data-scrolling", "");
+    else window.clearTimeout(pending);
+    timers.set(target, window.setTimeout(() => {
+      target.removeAttribute("data-scrolling");
+      timers.delete(target);
+    }, 720));
+  }, { capture: true, passive: true });
+}
 
 document.body.classList.toggle("windows", desktop);
 document.body.classList.toggle("linux", linux);
@@ -295,10 +355,13 @@ let ready = false;
 function renderApp(language?: AppLanguage) {
   applyAppLanguage(language);
   root.render(<LanguageContext.Provider value={appLanguage()}>
-    {label === "image-viewer" ? <ImageViewer /> : <DesktopMenus>
-      {label === "private-invitation" ? <PrivateInvitationWindow /> : isChatWindow ? <ChatWindow />
-        : <App initialPreferences={initialPreferences} settingsError={settingsError} />}
-    </DesktopMenus>}
+    <Suspense fallback={<main className="boot boot-pending" role="status" aria-label={t("Loading…", "正在加载…")} />}>
+      {label === "image-viewer" ? <ImageViewer /> : label === "add-server" ? <ServerWindow /> : <DesktopMenus>
+        {label === "settings" ? <CompactWindowBar.Provider value={<UtilityBar />}><SettingsWindow /></CompactWindowBar.Provider>
+          : label === "private-invitation" ? <PrivateInvitationWindow /> : isChatWindow ? <ChatWindow />
+          : <App initialPreferences={initialPreferences} settingsError={settingsError} />}
+      </DesktopMenus>}
+    </Suspense>
   </LanguageContext.Provider>);
 }
 

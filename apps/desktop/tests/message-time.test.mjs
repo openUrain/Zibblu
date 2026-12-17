@@ -92,7 +92,9 @@ test("formats the same local calendar in English when selected", () => {
   const format = (year, month, day) => messageTimeLabel(new Date(year, month, day, 8).getTime(), now, "en");
   assert.equal(format(2026, 10, 29), "08:00");
   assert.equal(format(2026, 10, 28), "Yesterday");
-  assert.equal(format(2026, 10, 27), "Day before yesterday");
+  assert.equal(format(2026, 10, 27), "Nov 27");
+  assert.equal(messageTimeLabel(new Date(2026, 11, 14).getTime(), new Date(2026, 11, 16), "en"), "Dec 14");
+  assert.equal(messageTimeLabel(new Date(2026, 11, 31).getTime(), new Date(2027, 0, 2), "en"), "Dec 31, 2026");
   assert.equal(format(2026, 10, 26), "Thursday");
   assert.equal(format(2026, 10, 22), "Nov 22");
   assert.equal(format(2025, 10, 22), "Nov 22, 2025");

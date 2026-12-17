@@ -85,6 +85,7 @@ impl Client {
                 prompt_id TEXT NOT NULL UNIQUE REFERENCES ai_local_prompts(id) ON DELETE CASCADE,
                 text TEXT NOT NULL,
                 sources TEXT NOT NULL,
+                web_sources TEXT,
                 created_at INTEGER NOT NULL
              );
              CREATE TABLE IF NOT EXISTS outbox (
@@ -226,6 +227,7 @@ impl Client {
             sqlx::query("ALTER TABLE ai_local_prompts ADD COLUMN reply_deleted INTEGER NOT NULL DEFAULT 0")
                 .execute(&mut *tx).await?;
         }
+        super::ai_prompts::ensure_web_source_column(&mut tx).await?;
         #[cfg(full_client)]
         initialize_ai_search(&mut tx).await?;
         let saved: Option<String> =
@@ -274,6 +276,10 @@ impl Client {
         Ok(ids.len())
     }
 
+    pub fn history_revision(&self) -> i64 {
+        self.history_revision.load(Ordering::Relaxed)
+    }
+
     pub(super) fn history_changed(&self) {
         self.history_revision.fetch_add(1, Ordering::Relaxed);
     }
@@ -294,6 +300,7 @@ impl Client {
         self.resume_queued().await?;
         self.flush_content_acks().await?;
         self.flush_sync_ack().await?;
+        let mut queued_files = false;
         loop {
             self.ensure_open()?;
             let cursor: String =
@@ -315,15 +322,18 @@ impl Client {
                 Ordering::Relaxed,
             );
             let more = page.has_more;
-            self.commit_page(page).await?;
+            queued_files |= self.commit_page(page).await?;
             self.flush_sync_ack().await?;
             if !more {
+                if queued_files {
+                    self.resume_queued().await?;
+                }
                 return self.local_update().await;
             }
         }
     }
 
-    async fn commit_page(&self, page: SyncPage) -> Result<()> {
+    async fn commit_page(&self, page: SyncPage) -> Result<bool> {
         ensure!(
             page.events.len() <= SYNC_PAGE_SIZE,
             OnlineError::InvalidResponse
@@ -335,8 +345,14 @@ impl Client {
         };
         let mut last = 0;
         let mut changed = false;
-        let mut recalled_files = Vec::new();
-        let mut recalled_media = Vec::new();
+        let mut recalled = RecallCleanup::default();
+        let mut incoming = Vec::new();
+        let auto = self.auto_downloads.load(Ordering::Relaxed);
+        let bootstrap = if auto {
+            initial_download_boundary(&mut tx, page.server_time, page.has_more).await?
+        } else {
+            None
+        };
         for event in page.events {
             match event {
                 SyncEvent::Published(mut message) => {
@@ -349,6 +365,12 @@ impl Client {
                     last = message.seq;
                     if message.expired.is_none() && !message.recalled {
                         ack.metadata_received.push(message.seq);
+                    }
+                    // Replayed publications may already be redacted. Cancel using the old
+                    // attachment ID before persist_message replaces it with NULL.
+                    if message.recalled {
+                        changed |=
+                            clear_recalled_content(&mut tx, message.seq, &mut recalled).await?;
                     }
                     if message.sender.id == self.user.id {
                         if let Some(id) = page.own_attachment_keys.get(&message.seq).copied()
@@ -369,6 +391,18 @@ impl Client {
                             self.merge_outbox(&mut tx, nonce, &mut message).await?;
                         }
                     }
+                    if auto
+                        && bootstrap.is_none_or(|start| message.created_at > start)
+                        && self.should_auto_download(&message, page.server_time)
+                        && !sqlx::query_scalar::<_, bool>(
+                            "SELECT EXISTS(SELECT 1 FROM inbox WHERE seq = ?)",
+                        )
+                        .bind(message.seq)
+                        .fetch_one(&mut *tx)
+                        .await?
+                    {
+                        incoming.push(message.clone());
+                    }
                     changed |= persist_message(&mut tx, message).await?;
                 }
                 SyncEvent::Recalled(recall) => {
@@ -379,7 +413,7 @@ impl Client {
                         OnlineError::InvalidResponse
                     );
                     last = recall.seq;
-                    apply_recall(&mut tx, recall, &mut recalled_files, &mut recalled_media).await?;
+                    apply_recall(&mut tx, recall, &mut recalled).await?;
                     changed = true;
                 }
             }
@@ -398,6 +432,10 @@ impl Client {
         } else {
             Vec::new()
         };
+        let mut queued_files = false;
+        for message in incoming {
+            queued_files |= Self::queue_incoming_file(&mut tx, message).await?;
+        }
         sqlx::query("UPDATE sync_checkpoint SET pending_ack = ? WHERE id = 1")
             .bind(serde_json::to_string(&ack)?)
             .execute(&mut *tx)
@@ -406,12 +444,9 @@ impl Client {
         if changed || directory_changed {
             self.history_changed();
         }
-        self.remove_rel_paths(recalled_media).await;
+        recalled.finish(self).await;
         self.remove_rel_paths(removed_public).await;
-        for id in recalled_files {
-            let _ = tokio::fs::remove_file(self.managed_files.join(id)).await;
-        }
-        Ok(())
+        Ok(queued_files)
     }
 
     async fn flush_sync_ack(&self) -> Result<()> {
@@ -448,8 +483,7 @@ impl Client {
                     .bind(SYNC_PAGE_SIZE as i64)
                     .fetch_all(&self.db)
                     .await?;
-            let mut files = Vec::new();
-            let mut recalled_media = Vec::new();
+            let mut recalled = RecallCleanup::default();
             let recalls: Vec<MessageRecall> = if known.is_empty() {
                 Vec::new()
             } else {
@@ -467,7 +501,7 @@ impl Client {
                     known.contains(&recall.message_seq) && recall.seq > recall.message_seq,
                     OnlineError::InvalidResponse
                 );
-                apply_recall(&mut tx, recall, &mut files, &mut recalled_media).await?;
+                apply_recall(&mut tx, recall, &mut recalled).await?;
             }
             sqlx::query("UPDATE sync_checkpoint SET reconcile_after = ? WHERE id = 1")
                 .bind(known.last())
@@ -475,10 +509,7 @@ impl Client {
                 .await?;
             tx.commit().await?;
             self.history_changed();
-            self.remove_rel_paths(recalled_media).await;
-            for id in files {
-                let _ = tokio::fs::remove_file(self.managed_files.join(id)).await;
-            }
+            recalled.finish(self).await;
         }
         Ok(())
     }
@@ -497,7 +528,7 @@ impl Client {
             "SELECT coalesce(max(seq), 0) FROM inbox WHERE json_type(payload, '$.ai_provider') = 'text'",
         ).fetch_one(&self.db).await?;
         // Read the revision before loading the directory so a concurrent write is visible on the next tick.
-        let revision = self.history_revision.load(Ordering::Relaxed);
+        let revision = self.history_revision();
         Ok(SyncUpdate {
             directory: self.directory().await?,
             #[cfg(full_client)]
@@ -668,6 +699,33 @@ async fn initialize_ai_search(db: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
+// The first directory snapshot can precede the last history page by many syncs.
+// Keep its server time through restarts, then accept offline arrivals even for an empty inbox.
+async fn initial_download_boundary(
+    db: &mut SqliteConnection,
+    server_time: i64,
+    more: bool,
+) -> Result<Option<i64>> {
+    let boundary: Option<i64> = sqlx::query_scalar(
+        "SELECT coalesce((SELECT CAST(value AS INTEGER) FROM media_meta WHERE key = 'initial_download_boundary'),
+            CASE WHEN NOT EXISTS (SELECT 1 FROM directory) THEN ? END)",
+    )
+    .bind(server_time)
+    .fetch_one(&mut *db)
+    .await?;
+    if let Some(start) = boundary {
+        if more {
+            sqlx::query("INSERT OR IGNORE INTO media_meta (key, value) VALUES ('initial_download_boundary', ?)")
+                .bind(start.to_string()).execute(db).await?;
+        } else {
+            sqlx::query("DELETE FROM media_meta WHERE key = 'initial_download_boundary'")
+                .execute(db)
+                .await?;
+        }
+    }
+    Ok(boundary)
+}
+
 pub(super) async fn persist_message(
     db: &mut SqliteConnection,
     mut message: Message,
@@ -748,36 +806,74 @@ pub(super) async fn persist_message(
     Ok(changed.rows_affected() != 0)
 }
 
+#[derive(Default)]
+struct RecallCleanup {
+    files: Vec<String>,
+    media_paths: Vec<String>,
+    downloads: Vec<uuid::Uuid>,
+}
+
+impl RecallCleanup {
+    async fn finish(self, client: &Client) {
+        if !self.downloads.is_empty() {
+            let workers = client.workers.lock().await;
+            client
+                .finish_cancelled_downloads(&workers, self.downloads)
+                .await;
+        }
+        client.remove_rel_paths(self.media_paths).await;
+        for id in self.files {
+            if let Ok(id) = uuid::Uuid::parse_str(&id) {
+                let _ = tokio::fs::remove_file(client.managed_files.join(id.to_string())).await;
+            }
+        }
+    }
+}
+
 async fn apply_recall(
     db: &mut SqliteConnection,
     recall: MessageRecall,
-    files: &mut Vec<String>,
-    media_paths: &mut Vec<String>,
+    cleanup: &mut RecallCleanup,
 ) -> Result<()> {
-    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT attachment_id, conversation_id FROM inbox WHERE seq = ?1 AND attachment_id IS NOT NULL
-         UNION SELECT attachment_id, conversation_id FROM local_deleted_messages WHERE seq = ?1 AND attachment_id IS NOT NULL",
-    ).bind(recall.message_seq).fetch_optional(&mut *db).await?;
-    let (attachment_id, conv_id) = row.unwrap_or((None, None));
-    if let Some(id) = attachment_id {
-        media_paths.extend(media_store::release_media_refs_in_tx(&mut *db, "download", &id).await?);
-    }
-    media_paths.extend(
-        media_store::release_media_refs_in_tx(&mut *db, "message", &recall.message_seq.to_string())
-            .await?,
-    );
-    sqlx::query("DELETE FROM media_previews WHERE message_seq = ?")
-        .bind(recall.message_seq)
-        .execute(&mut *db)
-        .await?;
     sqlx::query("INSERT OR IGNORE INTO recall_tombstones (message_seq, event_seq) VALUES (?,?)")
         .bind(recall.message_seq)
         .bind(recall.seq)
         .execute(&mut *db)
         .await?;
+    clear_recalled_content(db, recall.message_seq, cleanup).await?;
+    Ok(())
+}
+
+async fn clear_recalled_content(
+    db: &mut SqliteConnection,
+    message_seq: i64,
+    cleanup: &mut RecallCleanup,
+) -> Result<bool> {
+    let RecallCleanup {
+        files,
+        media_paths,
+        downloads,
+    } = cleanup;
+    let row: Option<(Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT attachment_id, conversation_id FROM inbox WHERE seq = ?1 AND attachment_id IS NOT NULL
+         UNION SELECT attachment_id, conversation_id FROM local_deleted_messages WHERE seq = ?1 AND attachment_id IS NOT NULL",
+    ).bind(message_seq).fetch_optional(&mut *db).await?;
+    let (attachment_id, conv_id) = row.unwrap_or((None, None));
+    if let Some(id) = attachment_id {
+        Client::cancel_message_download(db, &id, true, downloads).await?;
+        media_paths.extend(media_store::release_media_refs_in_tx(&mut *db, "download", &id).await?);
+    }
+    media_paths.extend(
+        media_store::release_media_refs_in_tx(&mut *db, "message", &message_seq.to_string())
+            .await?,
+    );
+    sqlx::query("DELETE FROM media_previews WHERE message_seq = ?")
+        .bind(message_seq)
+        .execute(&mut *db)
+        .await?;
     let file: Option<String> =
         sqlx::query_scalar("DELETE FROM local_files WHERE message_seq = ? RETURNING id")
-            .bind(recall.message_seq)
+            .bind(message_seq)
             .fetch_optional(&mut *db)
             .await?;
     if let Some(id) = file {
@@ -789,14 +885,527 @@ async fn apply_recall(
         .await?;
         files.push(id);
     }
-    sqlx::query(
+    let update = sqlx::query(
         "UPDATE inbox SET attachment_id = NULL,
             payload = json_remove(json_set(payload, '$.text', NULL, '$.attachment', NULL, '$.recalled', json('true')),
                                  '$.reply_to', '$.expired')
-         WHERE seq = ?",
-    ).bind(recall.message_seq).execute(&mut *db).await?;
+         WHERE seq = ? AND json_extract(payload, '$.recalled') IS NOT 1",
+    ).bind(message_seq).execute(&mut *db).await?;
     if let Some(conv) = conv_id {
         media_store::cleanup_unreferenced_video_partials_in_tx(&mut *db, &conv, media_paths).await?;
     }
-    Ok(())
+    Ok(update.rows_affected() > 0)
+}
+
+#[cfg(test)]
+mod managed_download_tests {
+    use super::*;
+    use crate::{AttachmentKind, CHUNK_SIZE, Direction, TransferStatus, User, client::Api};
+    use sha2::{Digest, Sha256};
+    use std::{path::Path, time::Duration};
+    use tokio::{
+        io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
+        net::TcpListener,
+        time::timeout,
+    };
+    use uuid::Uuid;
+
+    async fn open(root: &Path, url: &str) -> Result<Arc<Client>> {
+        Client::open(
+            root,
+            Api::new(url)?,
+            DeviceSession {
+                user: User {
+                    id: Uuid::nil(),
+                    handle: "local".into(),
+                },
+                device_id: Uuid::nil(),
+                cursor: Uuid::nil(),
+            },
+            false,
+        )
+        .await
+    }
+
+    fn incoming(chat: Uuid, seq: i64, name: &str, bytes: &[u8]) -> Message {
+        Message {
+            seq,
+            conversation_id: chat,
+            created_at: seq,
+            text: None,
+            sender: User {
+                id: Uuid::new_v4(),
+                handle: "peer".into(),
+            },
+            attachment: Some(Attachment {
+                id: Uuid::new_v4(),
+                name: name.into(),
+                kind: AttachmentKind::File,
+                size: bytes.len() as u64,
+                sha256: format!("{:x}", Sha256::digest(bytes)),
+            }),
+            ai_provider: None,
+            ai_sources: Vec::new(),
+            published_at: None,
+            recalled: false,
+            reply_to: None,
+            nonce: None,
+            expires_at: None,
+            expired: None,
+            pending: None,
+            local_file: false,
+        }
+    }
+
+    fn page(chat: Uuid, time: i64, messages: Vec<Message>) -> SyncPage {
+        SyncPage {
+            directory: serde_json::from_value(serde_json::json!({
+                "contacts": [], "conversations": [{ "id": chat, "members": [], "activity_at": 1, "joined_after": 0 }]
+            })).unwrap(),
+            events: messages.into_iter().map(SyncEvent::Published).collect(),
+            own_attachment_keys: Default::default(), page_id: Uuid::new_v4(), server_time: time, has_more: false,
+        }
+    }
+
+    #[tokio::test]
+    async fn first_sync_skips_history_across_restart_but_keeps_new_and_offline_arrivals()
+    -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let url = "http://127.0.0.1:7841";
+        let chat = Uuid::new_v4();
+        let client = open(root.path(), url).await?;
+        client.enable_auto_downloads();
+        let mut first = page(chat, 10, vec![incoming(chat, 1, "old.txt", b"a")]);
+        first.has_more = true;
+        assert!(!client.commit_page(first).await?);
+        drop(client);
+        let client = open(root.path(), url).await?;
+        client.enable_auto_downloads();
+        assert!(
+            client
+                .commit_page(page(
+                    chat,
+                    20,
+                    vec![
+                        incoming(chat, 2, "history.zip", b"b"),
+                        incoming(chat, 11, "new.pdf", b"c"),
+                    ]
+                ))
+                .await?
+        );
+        assert_eq!(client.transfers().await?.len(), 1);
+        assert_eq!(client.transfers().await?[0].attachment.name, "new.pdf");
+        drop(client);
+        let client = open(root.path(), url).await?;
+        client.enable_auto_downloads();
+        let offline = incoming(chat, 22, "offline.pdf", b"d");
+        let id = offline.attachment.as_ref().unwrap().id;
+        assert!(
+            client
+                .commit_page(page(chat, 90, vec![offline.clone()]))
+                .await?
+        );
+        client.discard(id, Direction::Download).await?;
+        let mut replay = offline;
+        replay.expires_at = Some(120);
+        assert!(!client.commit_page(page(chat, 91, vec![replay])).await?);
+        assert_eq!(client.transfers().await?.len(), 1);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn empty_first_sync_and_eligibility_preserve_visibility_and_pending_work() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let client = open(root.path(), "http://127.0.0.1:7841").await?;
+        let chat = Uuid::new_v4();
+        client.enable_auto_downloads();
+        assert!(!client.commit_page(page(chat, 5, vec![])).await?);
+        let mut own = incoming(chat, 6, "own.txt", b"a");
+        own.sender = client.user.clone();
+        let mut expired = incoming(chat, 7, "expired.txt", b"a");
+        expired.expires_at = Some(9);
+        let mut batch = page(
+            chat,
+            30,
+            vec![
+                own,
+                expired,
+                incoming(chat, 8, "p.PNG", b"a"),
+                incoming(chat, 9, "large.MKV", b"a"),
+                incoming(Uuid::new_v4(), 10, "inaccessible.pdf", b"a"),
+                incoming(chat, 11, "same-page-recall.txt", b"a"),
+                incoming(chat, 12, "ok.pdf", b"b"),
+                incoming(chat, 13, "pending.pdf", b"c"),
+            ],
+        );
+        batch.events.push(SyncEvent::Recalled(MessageRecall {
+            seq: 14,
+            message_seq: 11,
+        }));
+        assert!(client.commit_page(batch).await?);
+        assert_eq!(client.transfers().await?.len(), 2);
+        let id = client.transfers().await?[0].attachment.id;
+        let spool = client.staging.join(format!("download-{id}.part"));
+        tokio::fs::write(&spool, b"partial").await?;
+        client.hide_message(chat, 13).await?;
+        assert!(!spool.exists());
+        assert!(client.queue_managed_download(id).await.is_err());
+        let mut recall = page(chat, 31, vec![]);
+        recall.events.push(SyncEvent::Recalled(MessageRecall {
+            seq: 15,
+            message_seq: 12,
+        }));
+        client.commit_page(recall).await?;
+        assert!(client.transfers().await?.is_empty());
+        Ok(())
+    }
+
+    async fn respond(listener: &TcpListener, method_path: &str, content: &[u8]) -> Result<()> {
+        let (socket, _) = timeout(Duration::from_secs(5), listener.accept()).await??;
+        let mut stream = BufReader::new(socket);
+        let mut line = String::new();
+        stream.read_line(&mut line).await?;
+        assert_eq!(line.trim_end(), format!("{method_path} HTTP/1.1"));
+        let mut size = 0;
+        loop {
+            line.clear();
+            if stream.read_line(&mut line).await? == 0 || line == "\r\n" {
+                break;
+            }
+            if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                size = value.trim().parse()?;
+            }
+        }
+        stream.read_exact(&mut vec![0; size]).await?;
+        stream
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    content.len()
+                )
+                .as_bytes(),
+            )
+            .await?;
+        stream.write_all(content).await?;
+        Ok(())
+    }
+
+    async fn completed(client: &Client, id: Uuid) -> Result<()> {
+        timeout(Duration::from_secs(5), async {
+            while client
+                .workers
+                .lock()
+                .await
+                .contains_key(&(id, Direction::Download))
+            {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let transfer = client
+            .transfers()
+            .await?
+            .into_iter()
+            .find(|t| t.attachment.id == id)
+            .unwrap();
+        assert_eq!(
+            transfer.status,
+            TransferStatus::Complete,
+            "{:?}",
+            transfer.error
+        );
+        assert_eq!(transfer.received, transfer.attachment.size);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn managed_download_resumes_verifies_repairs_and_exports_from_local_storage() -> Result<()>
+    {
+        let root = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let client = open(root.path(), &format!("http://{}", listener.local_addr()?)).await?;
+        let chat = Uuid::new_v4();
+        client.commit_page(page(chat, 1, vec![])).await?;
+        let bytes = vec![b'x'; CHUNK_SIZE as usize + 30];
+        let message = incoming(chat, 2, "notes.txt", &bytes);
+        let id = message.attachment.as_ref().unwrap().id;
+        assert!(!client.commit_page(page(chat, 3, vec![message])).await?);
+        assert!(client.transfers().await?.is_empty(), "no desktop opt-in");
+        let spool = client.staging.join(format!("download-{id}.part"));
+        tokio::fs::write(&spool, &bytes[..CHUNK_SIZE as usize + 3]).await?;
+        for repair in [false, true] {
+            client.queue_managed_download(id).await?;
+            respond(&listener, &format!("POST /v2/files/{id}/download"), b"").await?;
+            if repair {
+                respond(
+                    &listener,
+                    &format!("GET /v1/files/{id}/chunks/0"),
+                    &bytes[..CHUNK_SIZE as usize],
+                )
+                .await?;
+            }
+            respond(
+                &listener,
+                &format!("GET /v1/files/{id}/chunks/{CHUNK_SIZE}"),
+                &bytes[CHUNK_SIZE as usize..],
+            )
+            .await?;
+            completed(&client, id).await?;
+            assert!(!spool.exists());
+            assert!(client.transfers_for_ui().await?.is_empty());
+            assert!(client.attachment(id).await?.local_file);
+            assert!(client.saved_destination(id).await?.is_none());
+            let path = client.verified_attachment_path(id).await?.unwrap();
+            assert!(
+                path.canonicalize()?
+                    .starts_with(client.media_root().canonicalize()?)
+            );
+            assert_eq!(tokio::fs::read(&path).await?, bytes);
+            if !repair {
+                tokio::fs::write(&path, vec![b'y'; bytes.len()]).await?;
+                assert!(client.verified_attachment_path(id).await?.is_none());
+            }
+        }
+        client.enable_auto_downloads();
+        let copy = incoming(chat, 4, "identical.txt", &bytes);
+        assert!(
+            !client.commit_page(page(chat, 5, vec![copy])).await?,
+            "already cached"
+        );
+        let export = root.path().join("export.txt");
+        client.queue_download(id, export.clone()).await?;
+        completed(&client, id).await?;
+        assert_eq!(client.transfers_for_ui().await?[0].attachment.id, id);
+        assert_eq!(client.saved_destination(id).await?, Some(export.clone()));
+        client.hide_message(chat, 2).await?;
+        assert!(client.verified_attachment_path(id).await.is_err());
+        assert_eq!(tokio::fs::read(export).await?, bytes);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn automatic_jobs_leave_room_for_manual_downloads() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let client = open(root.path(), &format!("http://{}", listener.local_addr()?)).await?;
+        let chat = Uuid::new_v4();
+        client.enable_auto_downloads();
+        client.commit_page(page(chat, 1, vec![])).await?;
+        let mut messages: Vec<_> = (2..12)
+            .map(|seq| incoming(chat, seq, "incoming.txt", b"a"))
+            .collect();
+        let automatic = messages[0].attachment.as_ref().unwrap().id;
+        let mut manual = incoming(chat, 12, "own.txt", b"b");
+        manual.sender = client.user.clone();
+        let id = manual.attachment.as_ref().unwrap().id;
+        messages.push(manual);
+        assert!(client.commit_page(page(chat, 20, messages)).await?);
+        client.resume_queued().await?;
+        assert_eq!(client.transfers_for_ui().await?.len(), 10);
+        assert_eq!(client.workers.lock().await.len(), 1);
+        assert!(
+            client
+                .workers
+                .lock()
+                .await
+                .contains_key(&(automatic, Direction::Download))
+        );
+        assert_eq!(
+            client.queue_managed_download(id).await?.status,
+            TransferStatus::Running
+        );
+        assert_eq!(client.workers.lock().await.len(), 2);
+        drop(listener);
+        client.close().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sync_starts_managed_download_and_allows_save_as_during_transfer() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let client = open(root.path(), &format!("http://{}", listener.local_addr()?)).await?;
+        client.enable_auto_downloads();
+        let chat = Uuid::new_v4();
+        let first = incoming(chat, 2, "first.txt", b"a");
+        let second = incoming(chat, 3, "second.txt", b"b");
+        let a = first.attachment.as_ref().unwrap().id;
+        let b = second.attachment.as_ref().unwrap().id;
+        let serve_sync = async {
+            let mut cursor = Uuid::nil();
+            for page in [page(chat, 1, vec![]), page(chat, 4, vec![first, second])] {
+                respond(
+                    &listener,
+                    &format!("GET /v2/sync?cursor={cursor}"),
+                    &serde_json::to_vec(&page)?,
+                )
+                .await?;
+                cursor = page.page_id;
+                respond(
+                    &listener,
+                    "POST /v2/sync/ack",
+                    &serde_json::to_vec(&SyncPosition { cursor })?,
+                )
+                .await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let sync = async {
+            assert_eq!(client.sync_inbox().await?.last_seq, 0);
+            assert_eq!(client.sync_inbox().await?.last_seq, 3);
+            Ok::<_, anyhow::Error>(())
+        };
+        tokio::try_join!(serve_sync, sync)?;
+        respond(&listener, &format!("POST /v2/files/{a}/download"), b"").await?;
+        respond(&listener, &format!("GET /v1/files/{a}/chunks/0"), b"a").await?;
+        completed(&client, a).await?;
+        assert!(client.verified_attachment_path(a).await?.is_some());
+        assert!(client.saved_destination(a).await?.is_none());
+        let ack: bool = sqlx::query_scalar("SELECT ack_pending FROM local_files WHERE id = ?")
+            .bind(a.to_string())
+            .fetch_one(&client.db)
+            .await?;
+        assert!(ack);
+        timeout(Duration::from_secs(5), async {
+            while !client
+                .workers
+                .lock()
+                .await
+                .contains_key(&(b, Direction::Download))
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        let export = root.path().join("second-export.txt");
+        let prepare = {
+            let client = client.clone();
+            let path = export.clone();
+            tokio::spawn(async move { client.queue_download(b, path).await })
+        };
+        timeout(Duration::from_secs(5), async {
+            while !client.workers.lock().await.is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await?;
+        respond(&listener, &format!("POST /v2/files/{b}/download"), b"").await?;
+        prepare.await??;
+        // A managed request must not overwrite the user's in-progress external export.
+        assert_eq!(
+            client.queue_managed_download(b).await?.status,
+            TransferStatus::Running
+        );
+        respond(&listener, &format!("POST /v2/files/{b}/download"), b"").await?;
+        respond(&listener, &format!("GET /v1/files/{b}/chunks/0"), b"b").await?;
+        completed(&client, b).await?;
+        assert_eq!(client.saved_destination(b).await?, Some(export.clone()));
+        assert_eq!(tokio::fs::read(&export).await?, b"b");
+        assert!(client.verified_attachment_path(b).await?.is_some());
+        let mut recall = page(chat, 6, vec![]);
+        recall.events.push(SyncEvent::Recalled(MessageRecall {
+            seq: 5,
+            message_seq: 3,
+        }));
+        client.commit_page(recall).await?;
+        assert!(client.verified_attachment_path(b).await.is_err());
+        assert_eq!(tokio::fs::read(&export).await?, b"b");
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn recall_cancels_pending_exports_even_after_local_deletion_or_redacted_replay()
+    -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let client = open(root.path(), &format!("http://{}", listener.local_addr()?)).await?;
+        let chat = Uuid::new_v4();
+        let messages: Vec<_> = (1..=3)
+            .map(|seq| incoming(chat, seq, "report.txt", b"original"))
+            .collect();
+        client.commit_page(page(chat, 4, messages.clone())).await?;
+        let mut paths = Vec::new();
+        for message in &messages {
+            let id = message.attachment.as_ref().unwrap().id;
+            let export = root.path().join(format!("{id}.txt"));
+            client.queue_download(id, export.clone()).await?;
+            client.pause(id, Direction::Download).await?;
+            respond(&listener, &format!("POST /v2/files/{id}/download"), b"").await?;
+            timeout(Duration::from_secs(5), async {
+                while client
+                    .workers
+                    .lock()
+                    .await
+                    .contains_key(&(id, Direction::Download))
+                {
+                    tokio::task::yield_now().await;
+                }
+            })
+            .await?;
+            assert_eq!(
+                client.transfers_for_ui().await?[0].status,
+                TransferStatus::Paused
+            );
+            let spool = client.staging.join(format!("download-{id}.part"));
+            tokio::fs::write(&spool, b"part").await?;
+            tokio::fs::write(&export, b"unrelated").await?;
+            paths.push((id, spool, export));
+        }
+        client.hide_message(chat, 3).await?;
+        assert_eq!(
+            client.transfers_for_ui().await?.len(),
+            3,
+            "local deletion preserves a pending explicit export"
+        );
+        let mut replay = messages[1].clone();
+        replay.recalled = true;
+        replay.attachment = None;
+        let mut update = page(chat, 7, vec![replay]);
+        update.events.push(SyncEvent::Recalled(MessageRecall {
+            seq: 5,
+            message_seq: 1,
+        }));
+        update.events.push(SyncEvent::Recalled(MessageRecall {
+            seq: 6,
+            message_seq: 3,
+        }));
+        client.commit_page(update).await?;
+        assert!(client.transfers().await?.is_empty());
+        for (id, spool, export) in paths {
+            assert!(!spool.exists());
+            assert!(client.resume(id, Direction::Download).await.is_err());
+            assert_eq!(tokio::fs::read(export).await?, b"unrelated");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ui_poll_keeps_completed_media_downloads() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let listener = TcpListener::bind("127.0.0.1:0").await?;
+        let client = open(root.path(), &format!("http://{}", listener.local_addr()?)).await?;
+        let chat = Uuid::new_v4();
+        for (seq, name) in [(1, "image.jpg"), (2, "movie.mp4")] {
+            let message = incoming(chat, seq, name, b"sample");
+            let id = message.attachment.as_ref().unwrap().id;
+            client.commit_page(page(chat, seq, vec![message])).await?;
+            client.queue_managed_download(id).await?;
+            respond(&listener, &format!("POST /v2/files/{id}/download"), b"").await?;
+            respond(
+                &listener,
+                &format!("GET /v1/files/{id}/chunks/0"),
+                b"sample",
+            )
+            .await?;
+            completed(&client, id).await?;
+        }
+        let shown = client.transfers_for_ui().await?;
+        assert_eq!(shown.len(), 2);
+        assert!(
+            shown
+                .iter()
+                .all(|transfer| transfer.status == TransferStatus::Complete)
+        );
+        Ok(())
+    }
 }

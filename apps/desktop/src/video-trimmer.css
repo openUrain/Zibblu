@@ -1,236 +1,564 @@
 .video-trimmer {
-  flex: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 12px 16px 16px;
-  background: var(--media-panel);
-  color: var(--media-text);
-  border-top: 1px solid rgba(255, 255, 255, 0.12);
-}
-
-.video-trimmer-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.video-trimmer-controls,
-.video-trimmer-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex: none;
-}
-
-.video-trimmer-icon-btn {
-  width: 32px;
-  min-width: 32px;
-  height: 32px;
-  border-radius: 6px;
-  color: #d4e2f7;
-  background: rgba(255, 255, 255, 0.06);
-}
-
-.video-trimmer-icon-btn:hover:not(:disabled) {
-  background: rgb(157 197 255 / .2);
-  color: #ffffff;
-}
-
-.video-trimmer-times {
-  display: flex;
-  align-items: center;
-  gap: 16px;
+  --cut-panel: #1b1e24;
+  --cut-control: #292e37;
+  --cut-hover: #353c48;
+  --cut-line: #353a43;
+  --cut-ink: #f3f6fa;
+  --cut-meta: #adb6c5;
+  --cut-blue: #8cbeff;
+  --cut-green: #76e0c6;
+  --cut-head: #ffbc5c;
+  --cut-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+  --cut-tool: 32px;
+  --cut-grip: 13px;
+  --cut-ruler: 30px;
+  --cut-picture: clamp(52px, 9vh, 84px);
+  --cut-sound: clamp(36px, 6.5vh, 62px);
+  --cut-gap: 6px;
+  --cut-gutter: 16px;
+  --cut-time: 9ch;
+  position: relative;
+  padding: 0 var(--cut-gutter) 10px;
+  background: var(--cut-panel);
+  color: var(--cut-ink);
   font-size: 12px;
-  line-height: 1.25;
   font-variant-numeric: tabular-nums;
-}
-
-.video-trimmer-time-item {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 4px;
-}
-
-.video-trimmer-time-label {
-  color: #b0c2dc;
-}
-
-.video-trimmer-time-value {
-  color: var(--media-text);
-  font-weight: 600;
-  min-width: 7ch;
-}
-
-.video-trimmer-time-duration .video-trimmer-time-value {
-  color: var(--media-accent);
-}
-
-.video-trimmer-cancel-btn {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.18);
-  color: var(--media-text);
-}
-
-.video-trimmer-cancel-btn:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.14);
-  color: #ffffff;
-}
-
-.video-trimmer-track-shell {
-  padding-inline: 12px;
-  border-radius: 6px;
-  background: var(--media-stage);
   user-select: none;
-  touch-action: none;
+  color-scheme: dark;
+}
+.video-trimmer[data-long] { --cut-time: 12ch; }
+.video-trimmer:not([data-audio]) { --cut-picture: clamp(76px, 14vh, 128px); }
+body:has(.video-trimmer) > .app-menu {
+  --line: #46505e;
+  --glass-panel: #282e38;
+  --glass-edge: 0 0 0 transparent;
+  --ink: #f3f6fa;
+  --tint: #32496b;
+  --accent: #c5e0ff;
+  --danger: #ffa198;
+  --danger-bg: #623b3b;
+  --popover-shadow: 0 9px 35px #05070980;
+}
+.video-trimmer dialog { color-scheme: light; }
+.video-trimmer :is(.trim-transport, .trim-editbar) {
+  display: grid;
+  align-items: center;
+  column-gap: 6px;
+}
+.trim-transport {
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  min-height: calc(var(--cut-tool) + 12px);
+  border-bottom: 1px solid var(--cut-line);
+}
+.trim-editbar {
+  grid-template-columns: minmax(max-content, 1fr) auto minmax(max-content, 1fr);
+  min-height: calc(var(--cut-tool) + 16px);
+}
+.trim-readout { display: flex; gap: 14px; align-items: center; white-space: nowrap; }
+.video-trimmer .trim-readout .trim-time-input {
+  background: transparent;
+  padding-inline: 2px;
+  color: var(--cut-blue);
+  font: 600 16px var(--cut-mono);
+  letter-spacing: .2px;
+}
+.trim-readout > span { color: var(--cut-meta); }
+.trim-readout .trim-time-limits { left: 0; translate: 0 0; }
+.trim-tools { display: flex; align-items: center; gap: 2px; }
+.trim-playback { gap: 5px; }
+.video-trimmer .video-trimmer-icon-btn, .trim-preview-controls button {
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  min-width: var(--cut-tool, 32px);
+  width: var(--cut-tool, 32px);
+  height: var(--cut-tool, 32px);
+  padding: 0;
+  background: transparent;
+  border: 0;
+  border-radius: 8px;
+  color: #d1d9e3;
   cursor: pointer;
 }
-
+.video-trimmer .video-trimmer-icon-btn:disabled {
+  opacity: .38;
+  cursor: default;
+}
+.video-trimmer .video-trimmer-play {
+  background: var(--cut-control);
+  border-radius: 50%;
+  color: var(--cut-ink);
+}
+.video-trimmer .video-trimmer-icon-btn[aria-pressed="true"] {
+  background: #243955;
+  color: var(--cut-blue);
+}
+.video-trimmer .trim-a1 .video-trimmer-icon-btn[aria-pressed="true"] {
+  background: #563f23;
+  color: var(--cut-head);
+}
+.video-trimmer .video-trimmer-icon-btn.trim-monitor-volume {
+  position: absolute;
+  left: var(--cut-gutter);
+  bottom: calc(100% + 18px);
+  z-index: 2;
+  border-radius: 50%;
+  background: #212833eb;
+  color: white;
+}
+.video-trimmer .video-trimmer-icon-btn.primary {
+  background: #2474df;
+  color: white;
+}
+.video-trimmer-actions, .trim-zoom { justify-self: end; }
+.trim-history { padding-right: 8px; margin-right: 6px; position: relative; }
+.trim-history::after {
+  content: "";
+  position: absolute;
+  inset: 8px 0 8px auto;
+  width: 1px;
+  background: var(--cut-line);
+}
+.video-trimmer .trim-audio-export {
+  --line: var(--cut-line);
+  --glass-panel: #2b3039;
+  --ink: var(--cut-ink);
+  --panel: var(--cut-control);
+  --hover: var(--cut-hover);
+  margin-left: 6px;
+  font-size: 12px;
+  color: var(--cut-ink);
+}
+.video-trimmer .trim-audio-export button {
+  height: calc(var(--cut-tool) - 2px);
+  color: var(--cut-ink);
+  font-size: inherit;
+  gap: 6px;
+}
+.video-trimmer .trim-audio-export > button > span { width: 74px; }
+.video-trimmer .trim-audio-export .media-split-options {
+  inset: auto 0 calc(100% + 6px) auto;
+  min-width: max(100%, 92px);
+  z-index: 8;
+}
+.video-trimmer .trim-audio-export .media-split-options button {
+  font-family: var(--cut-mono);
+  min-height: var(--cut-tool);
+}
+.trim-time-fields, .video-trimmer-time-item, .trim-length {
+  display: flex;
+  align-items: center;
+  white-space: nowrap;
+}
+.trim-time-fields { gap: 12px; }
+.video-trimmer-time-item {
+  position: relative;
+  gap: 5px;
+  cursor: text;
+}
+.video-trimmer-time-label { width: 25px; text-align: right; color: var(--cut-meta); }
+.video-trimmer .trim-time-input {
+  box-sizing: content-box;
+  padding: 0 7px;
+  width: var(--cut-time);
+  min-width: 0;
+  min-height: 0;
+  height: calc(var(--cut-tool) - 6px);
+  font: 13px var(--cut-mono);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  color: var(--cut-ink);
+  background: var(--cut-control);
+  text-align: center;
+  box-shadow: none;
+}
+.video-trimmer .trim-time-input:focus {
+  background: #13171f;
+  border-color: var(--cut-blue);
+  outline: none;
+}
+.video-trimmer .trim-time-input[aria-invalid] { border-color: #ff8679; }
+.trim-time-limits, .trim-failure {
+  position: absolute;
+  z-index: 8;
+  padding: 6px 9px;
+  border-radius: 6px;
+  background: #3e2929;
+  color: #ffc5bd;
+  font: 12px var(--cut-mono);
+  width: max-content;
+  left: 50%;
+  translate: -50% 0;
+  bottom: calc(100% + 6px);
+}
+.trim-length {
+  gap: 6px;
+  color: #c7d1df;
+  font: 13px var(--cut-mono);
+}
+.trim-length svg { color: var(--cut-meta); }
+.trim-sequence {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  padding-bottom: 2px;
+  border-top: 1px solid var(--cut-line);
+}
+.trim-track-headers {
+  display: flex;
+  flex-direction: column;
+  gap: var(--cut-gap);
+  padding-top: var(--cut-ruler);
+  border-right: 1px solid var(--cut-line);
+  font: 600 13px var(--cut-mono);
+}
+.trim-v1, .trim-a1 {
+  display: flex;
+  align-items: center;
+  width: calc(var(--cut-tool) + 35px);
+  gap: 4px;
+  padding: 0 3px 0 8px;
+}
+.trim-v1 { height: var(--cut-picture); color: var(--cut-blue); }
+.trim-a1 { height: var(--cut-sound); color: var(--cut-green); }
+.video-trimmer-track-shell {
+  position: relative;
+  width: 100%;
+  overflow: auto hidden;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  scrollbar-color: #596375 transparent;
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}
+.trim-scale { position: relative; padding-bottom: 5px; }
 .video-trimmer-track {
   position: relative;
-  height: 48px;
+  margin-inline: calc(var(--cut-grip) + 3px);
+  cursor: crosshair;
 }
-
+.trim-ruler {
+  position: relative;
+  overflow: hidden;
+  height: var(--cut-ruler);
+  cursor: col-resize;
+}
+.trim-ruler > span {
+  position: absolute;
+  inset-block: 0;
+  padding: 5px 0 0 8px;
+  font: 11px var(--cut-mono);
+  color: var(--cut-meta);
+  background:
+    linear-gradient(#838fa1, #838fa1) left bottom / 1px 8px no-repeat,
+    linear-gradient(90deg, #505a69 1px, transparent 1px) left bottom / 20% 4px repeat-x;
+}
+.trim-lane {
+  position: relative;
+  height: var(--cut-picture);
+  border-radius: 4px;
+  background: #12151b;
+  --cut-track-color: var(--cut-blue);
+}
+.trim-audio {
+  margin-top: var(--cut-gap);
+  height: var(--cut-sound);
+  --cut-track-color: var(--cut-green);
+}
+.video-trimmer .trim-clip {
+  position: absolute;
+  display: block;
+  top: 0;
+  height: 100%;
+  min-width: 1px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: #273c55;
+  overflow: hidden;
+  color: var(--cut-track-color);
+  cursor: grab;
+}
+.video-trimmer .trim-clip:active { cursor: grabbing; }
+.video-trimmer .trim-audio .trim-clip {
+  background: #173f3c;
+}
+.video-trimmer .trim-audio .trim-clip:has(.trim-waveform) {
+  background: #173f3c linear-gradient(to right, #3e8275, #3e8275) center / 100% 1px no-repeat;
+}
+.video-trimmer .trim-clip::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  border: 1px solid #0c121b;
+  background: rgb(12 19 28 / .23);
+}
+.video-trimmer .trim-clip[aria-pressed="true"]::after {
+  border: 2px solid var(--cut-track-color);
+  background: transparent;
+}
+.trim-audio[data-muted] .trim-clip { opacity: .4; }
+.trim-audio[data-muted] .trim-clip::after {
+  background: repeating-linear-gradient(-45deg, #141b2280 0 5px, transparent 5px 10px);
+}
 .video-trimmer-thumbs {
   display: flex;
   width: 100%;
   height: 100%;
   pointer-events: none;
-  overflow: hidden;
 }
-
-.video-trimmer-thumbs > img {
-  flex: 1 1 0;
-  min-width: 0;
-  height: 100%;
-  object-fit: cover;
+.video-trimmer-thumbs img {
   display: block;
+  height: 100%;
+  min-width: 0;
+  object-fit: cover;
+  pointer-events: none;
 }
-
-.video-trimmer-track-empty {
+.trim-waveform {
+  display: block;
+  position: absolute;
+  width: 100%;
+  height: calc(100% - 7px);
+  left: 0;
+  top: 3.5px;
+  pointer-events: none;
+}
+.trim-fade-curve {
+  position: absolute;
+  inset: 0;
   width: 100%;
   height: 100%;
-  background: rgba(255, 255, 255, 0.05);
-}
-
-.video-trimmer-mask {
-  position: absolute;
-  top: 0;
-  bottom: 0;
-  background: rgb(13 24 42 / .65);
+  fill: none;
+  stroke: #e0fff9;
+  stroke-width: 1.6;
   pointer-events: none;
 }
-
-.video-trimmer-mask-left {
-  left: 0;
-}
-
-.video-trimmer-mask-right {
-  right: 0;
-}
-
-.video-trimmer-selection {
+.trim-fade-zone {
   position: absolute;
   top: 0;
-  bottom: 0;
-  border-top: 2px solid var(--media-accent);
-  border-bottom: 2px solid var(--media-accent);
-  box-sizing: border-box;
+  height: 100%;
+  z-index: 5;
   pointer-events: none;
 }
-
-.video-trimmer-handle {
+.trim-fade-point {
   position: absolute;
-  top: -2px;
-  bottom: -2px;
-  width: 12px;
+  top: 0;
+  width: 0;
+  --fade-hit: 16px;
+}
+.trim-fade-grip {
+  width: var(--fade-hit);
+  height: var(--fade-hit);
+  position: absolute;
   display: grid;
   place-items: center;
-  background: var(--media-accent);
-  cursor: ew-resize;
+  top: 4px;
+  transform: translate(-50%, -50%);
   pointer-events: auto;
+  cursor: ew-resize;
   touch-action: none;
 }
-
-.video-trimmer-handle:hover,
-:where(html[data-tab-focus]) .video-trimmer-handle:focus-visible {
-  background: var(--media-accent);
+.trim-fade-grip::before {
+  content: "";
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: #e9fffa;
+  box-shadow: 0 0 0 1px #124239, 0 1px 4px #0619157a;
 }
-
-:where(html[data-tab-focus]) .video-trimmer-handle:focus-visible {
-  outline: 2px solid #ffffff;
-  outline-offset: 1px;
-  z-index: 4;
+.trim-fade-grip:focus-visible { outline: 0; }
+.trim-fade-grip:is(:hover, :focus-visible, :active)::before {
+  background: #67ffdf;
+  box-shadow: 0 0 0 2px #152f35, 0 0 0 3px #bffdf1;
 }
-
+.trim-fade-zone[data-tight] [data-end="fade_in"] .trim-fade-grip { transform: translate(-100%, -50%); }
+.trim-fade-zone[data-tight] [data-end="fade_out"] .trim-fade-grip { transform: translate(0, -50%); }
+.trim-fade-panel {
+  position: absolute;
+  z-index: 1;
+  bottom: 9px;
+  left: 0;
+  transform: translateX(-50%);
+  padding: 4px 6px;
+  border: 1px solid #525e6d;
+  border-radius: 8px;
+  box-shadow: 0 5px 16px #02050a54;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: max-content;
+  white-space: nowrap;
+  background: #222932;
+  color: var(--cut-ink);
+  font-size: 12px;
+  pointer-events: none;
+}
+.trim-fade-panel[data-editing] { pointer-events: auto; }
+.trim-fade-panel > span { color: var(--cut-green); }
+.trim-fade-panel time, .video-trimmer .trim-fade-panel input { font: 13px var(--cut-mono); }
+.video-trimmer .trim-fade-panel input {
+  box-sizing: content-box;
+  width: var(--cut-time);
+  min-width: 0;
+  height: 24px;
+  min-height: 0;
+  border: 1px solid var(--cut-green);
+  color: var(--cut-ink);
+  background: #151921;
+  padding: 0 4px;
+  text-align: center;
+  border-radius: 5px;
+}
+.video-trimmer .trim-fade-panel input:focus { outline: none; box-shadow: none; }
+.video-trimmer .trim-fade-panel input[aria-invalid] { border-color: #ffa198; }
+.trim-fade-panel button {
+  border: 0;
+  background: transparent;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-radius: 5px;
+}
+.trim-fade-panel button:is(:hover, :focus-visible) { background: var(--cut-hover); }
+@media (pointer: coarse) {
+  .trim-fade-point { --fade-hit: 26px; }
+  .trim-fade-panel { bottom: 12px; }
+  .trim-fade-grip::before { width: 12px; height: 12px; }
+  .video-trimmer .trim-fade-panel input { height: 42px; }
+  .trim-fade-panel button { width: 44px; height: 44px; }
+}
+@media (forced-colors: active) {
+  .trim-fade-grip::before { background: CanvasText; }
+  .trim-fade-grip:focus-visible { outline: 2px solid Highlight; }
+  .trim-fade-curve { stroke: Highlight; }
+}
+.video-trimmer-handle {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  top: 0;
+  height: 100%;
+  width: var(--cut-grip);
+  z-index: 2;
+  background: var(--cut-track-color);
+  color: #142339;
+  cursor: ew-resize;
+}
 .video-trimmer-handle-start {
-  left: -12px;
   border-radius: 6px 0 0 6px;
+  transform: translateX(calc(-100% + 2px));
 }
-
 .video-trimmer-handle-end {
-  right: -12px;
   border-radius: 0 6px 6px 0;
+  transform: translateX(-2px);
 }
-
 .video-trimmer-handle-grip {
-  width: 2px;
-  height: 16px;
-  border-radius: 9999px;
-  background: #ffffff;
+  width: 3px;
+  height: 36%;
+  min-height: 12px;
+  border-radius: 3px;
+  background: currentColor;
+  pointer-events: none;
 }
-
 .video-trimmer-playhead {
   position: absolute;
-  top: 0;
-  bottom: 0;
+  top: 4px;
+  bottom: -3px;
   width: 2px;
-  transform: translateX(-50%);
-  background: #ffffff;
-  pointer-events: auto;
-  cursor: ew-resize;
-  z-index: 3;
+  transform: translateX(-1px);
+  z-index: 4;
+  background: var(--cut-head);
+  box-shadow: 0 0 0 1px #171a2090;
+  pointer-events: none;
 }
-
-.video-trimmer-playhead::before {
-  content: "";
-  position: absolute;
-  inset: 0 -6px;
-}
-
 .video-trimmer-playhead-head {
+  display: block;
   position: absolute;
-  top: 0;
   left: 50%;
-  width: 8px;
-  height: 8px;
-  transform: translate(-50%, -2px);
-  border-radius: 50%;
-  background: #ffffff;
-  border: 2px solid var(--media-accent);
+  top: -1px;
+  width: 13px;
+  height: 18px;
+  transform: translateX(-50%);
+  border-radius: 4px 4px 0 0;
+  background: var(--cut-head);
+  clip-path: polygon(0 0, 100% 0, 100% 64%, 50% 100%, 0 64%);
+  cursor: ew-resize;
+  pointer-events: auto;
+}
+.video-trimmer :is(.video-trimmer-icon-btn, .trim-clip, .media-split-button button):focus-visible,
+.trim-preview-controls button:focus-visible,
+:where(html[data-tab-focus]) .video-trimmer :is(.video-trimmer-handle, .video-trimmer-playhead):focus-visible {
+  outline: 2px solid white;
+  outline-offset: -2px;
+}
+:where(html[data-tab-focus]) .video-trimmer .video-trimmer-playhead:focus-visible { outline-offset: 2px; }
+.viewer-trim-badge {
+  position: absolute;
+  inset: 12px auto auto 12px;
+  padding: 6px 10px;
+  color: #dce8f8;
+  background: rgb(20 25 33 / .86);
+  border-radius: 6px;
+  font-size: 12px;
+  pointer-events: none;
+}
+.trim-preview-controls {
+  position: absolute;
+  bottom: 15px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(510px, calc(100% - 22px));
+  min-height: 46px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 8px;
+  background: rgb(20 25 33 / .89);
+  color: #f6f9ff;
+  border-radius: 24px;
+  font: 12px var(--cut-mono, Consolas, monospace);
+  backdrop-filter: blur(14px);
+}
+.trim-preview-controls input[type="range"] {
+  min-width: 0;
+  flex: 1;
+  accent-color: #88bcff;
+  cursor: pointer;
 }
 
 /* Bottom export progress bar inside video viewer */
 .video-export-bar {
-  position: relative;
+  position: absolute;
+  left: 50%;
+  top: 10px;
+  transform: translateX(-50%);
+  width: min(650px, calc(100% - 20px));
+  border-radius: 12px;
+  box-shadow: 0 6px 24px #05070950;
   flex: none;
   display: flex;
   align-items: center;
   gap: 12px;
   min-height: 44px;
   padding: 8px 16px;
-  background: rgb(21 37 61 / .94);
-  color: var(--media-text);
-  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  background: #242a34;
+  color: #f0f4fc;
+  --accent: #8cbeff;
+  --body: #dbe7f7;
+  --line: #495363;
+  --danger: #ffa198;
+  --green: #76e0c6;
+  --control-line: #536177;
+  --panel: #323b49;
+  --hover: #455366;
+  border: 1px solid var(--line);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
   z-index: 20;
-}
-
-.video-export-bar[data-status="failed"] {
-  border-top-color: rgba(255, 155, 170, 0.35);
 }
 
 .video-export-summary {
@@ -245,16 +573,18 @@
   display: inline-grid;
   place-items: center;
   flex: none;
-  color: var(--media-accent);
+  color: var(--accent);
 }
 
 .video-export-bar[data-status="complete"] .video-export-icon {
-  color: #87ddbd;
+  color: var(--green);
 }
 
 .video-export-bar[data-status="failed"] .video-export-icon,
 .video-export-bar[data-status="failed"] .video-export-status-text {
-  color: #ff9baa;
+  color: var(--danger);
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
 .video-export-status-text {
@@ -269,7 +599,7 @@
   min-width: 4ch;
   text-align: right;
   font-weight: 600;
-  color: #d4e2f7;
+  color: var(--body);
 }
 
 .video-export-track {
@@ -277,15 +607,14 @@
   max-width: 240px;
   height: 4px;
   border-radius: 9999px;
-  background: rgba(255, 255, 255, 0.14);
+  background: var(--line);
   overflow: hidden;
 }
 
 .video-export-fill {
   height: 100%;
   border-radius: inherit;
-  background: var(--media-accent);
-  transition: width 150ms ease-out;
+  background: var(--primary);
 }
 
 .video-export-actions {
@@ -295,40 +624,107 @@
   flex: none;
 }
 
-.video-export-cancel,
-.video-export-continue {
-  background: rgba(255, 255, 255, 0.08);
-  border-color: rgba(255, 255, 255, 0.18);
-  color: var(--media-text);
+@media (hover: hover) {
+  .video-trimmer .video-trimmer-icon-btn:hover:not(:disabled),
+  .trim-preview-controls button:hover {
+    color: white;
+    background: #39424e;
+  }
+  .video-trimmer .video-trimmer-icon-btn.primary:hover { background: #368aff; }
+  .video-trimmer .trim-clip:hover::after { box-shadow: inset 0 0 0 1px var(--cut-track-color); }
+  .video-trimmer-handle:hover { background: white; }
+  .video-trimmer .trim-time-input:hover:not(:focus) { background: var(--cut-hover); }
 }
-
-.video-export-cancel:hover:not(:disabled),
-.video-export-continue:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
+@media (max-width: 930px) {
+  .video-trimmer .trim-audio-export > button > span { display: none; }
+  .trim-time-fields { gap: 7px; }
+  .video-trimmer[data-long] .trim-length { display: none; }
 }
-
-.video-export-confirm-cancel {
-  background: var(--danger);
-  color: #ffffff;
+@media (max-width: 730px) {
+  .video-trimmer { --cut-gutter: 10px; }
+  .trim-history { margin-right: 2px; padding-right: 3px; }
 }
-
-.video-export-confirm-cancel:hover:not(:disabled) {
-  background: #a32219;
-  color: #ffffff;
+@media (max-width: 690px), (max-width: 930px) and (pointer: coarse) {
+  .trim-readout > span { display: none; }
 }
-
-@media (prefers-reduced-motion: reduce) {
-  .video-export-fill {
-    transition: none;
+@media (max-width: 665px) {
+  .trim-length { display: none; }
+}
+@media (max-width: 600px) {
+  .video-trimmer-time-label { display: none; }
+}
+@media (max-width: 640px) {
+  .video-trimmer { --cut-tool: 30px; --cut-gutter: 8px; }
+  .video-trimmer .trim-readout .trim-time-input { font-size: 13px; }
+  .video-export-bar { top: 4px; flex-wrap: wrap; gap: 8px; padding: 5px 9px; }
+  .video-export-track { order: 1; flex-basis: 100%; max-width: none; }
+}
+@media (pointer: coarse) {
+  .video-trimmer, .trim-preview-controls { --cut-tool: 44px; }
+  .video-trimmer {
+    --cut-grip: 23px;
+    --cut-ruler: 44px;
+    --cut-picture: max(58px, 8vh);
+    --cut-sound: max(46px, 6vh);
+  }
+  .video-trimmer .trim-audio-export > button { min-width: 44px; min-height: 44px; }
+  .video-trimmer .trim-time-input { height: 42px; }
+  .video-trimmer .trim-audio-export > button span, .trim-length { display: none; }
+  .video-trimmer .trim-ruler > span { padding-top: 16px; }
+  .video-trimmer-playhead-head { width: 19px; height: 28px; }
+  .trim-preview-controls { gap: 5px; }
+}
+@media (max-width: 550px), (max-width: 780px) and (pointer: coarse) {
+  .video-trimmer { --cut-gutter: 6px; }
+  .video-trimmer .trim-transport, .video-trimmer .trim-editbar {
+    grid-template-columns: minmax(0, 1fr) auto;
+    row-gap: 4px;
+    padding-block: 5px;
+  }
+  .trim-transport .trim-playback { grid-column: 1 / -1; grid-row: 2; justify-content: center; }
+  .trim-editbar .trim-time-fields { grid-column: 1 / -1; grid-row: 2; justify-content: center; }
+  .video-trimmer-time-label { display: block; }
+  .video-trimmer[data-long] .video-trimmer-time-label { display: none; }
+  .trim-v1, .trim-a1 { padding: 0; gap: 0; width: calc(var(--cut-tool) + 22px); }
+  .trim-preview-controls { font-size: 11px; gap: 5px; }
+  .video-trimmer .trim-readout .trim-time-input { font-size: 13px; }
+}
+@media (max-width: 390px) and (pointer: coarse) {
+  .video-trimmer { --cut-gutter: 4px; }
+  .video-trimmer .trim-commands, .video-trimmer .trim-zoom { gap: 0; }
+  .video-trimmer .trim-audio-export { margin: 0; }
+  .video-trimmer .trim-zoom > button:nth-child(2) { display: none; }
+  .video-trimmer .trim-editbar { column-gap: 0; }
+  .video-trimmer .trim-transport { column-gap: 2px; }
+  .trim-history { margin: 0; padding: 0; }
+  .trim-history::after { display: none; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .video-export-fill { transition: width var(--feedback); }
+  .video-trimmer-handle, .video-trimmer-icon-btn, .video-trimmer .trim-time-input {
+    transition: color 120ms ease-out, background-color 120ms ease-out;
+  }
+  .video-trimmer { animation: trimmer-appear 160ms var(--ease-out); }
+  @keyframes trimmer-appear {
+    from { opacity: 0; transform: translateY(4px); }
   }
 }
-
+@media (prefers-reduced-transparency: reduce) {
+  .trim-preview-controls, .viewer-trim-badge { background: #161c25; backdrop-filter: none; }
+}
 @media (forced-colors: active) {
-  :where(html[data-tab-focus]) :is(.video-trimmer-handle, .video-trimmer-icon-btn):focus-visible {
-    outline: 2px solid Highlight;
+  .video-trimmer-handle, .video-trimmer-playhead, .trim-clip::after, .video-export-track {
+    forced-color-adjust: none;
   }
-  .video-export-fill {
-    background: Highlight;
+  .video-trimmer .trim-clip[aria-pressed="true"]::after { border-color: Highlight; }
+  .video-trimmer .trim-clip[aria-pressed="false"]::after { border-color: CanvasText; }
+  .video-trimmer .video-trimmer-icon-btn[aria-pressed="true"] { outline: 1px solid Highlight; }
+  .video-trimmer-playhead-head { background: HighlightText; border-color: Highlight; }
+  .video-export-track { background: Canvas; outline: 1px solid CanvasText; }
+  .video-trimmer-handle, .video-trimmer-playhead, .video-export-fill { background: Highlight; }
+  .video-trimmer-handle-grip { background: HighlightText; }
+  .video-trimmer .trim-time-input { border-color: ButtonBorder; }
+  .video-trimmer :is(.video-trimmer-handle, .video-trimmer-playhead, .video-trimmer-icon-btn):focus-visible {
+    outline: 2px solid Highlight;
   }
 }

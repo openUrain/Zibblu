@@ -1,25 +1,15 @@
 import type { Element, ElementContent } from "hast";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
-import bash from "highlight.js/lib/languages/bash";
-import javascript from "highlight.js/lib/languages/javascript";
-import json from "highlight.js/lib/languages/json";
-import python from "highlight.js/lib/languages/python";
-import rust from "highlight.js/lib/languages/rust";
-import typescript from "highlight.js/lib/languages/typescript";
-import { Check, CircleAlert, Copy } from "lucide-react";
-import { createLowlight } from "lowlight";
-import { memo, useContext, useEffect, useMemo, useState } from "react";
+import { Check, CircleAlert, Copy } from "./icons";
+import { lazy, memo, Suspense, useContext, useEffect, useMemo, useState } from "react";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import type { Components } from "hast-util-to-jsx-runtime";
-import "katex/dist/katex.min.css";
+import type { WebSource } from "./ai-api";
 import { copyText } from "./context-menu";
 import { LanguageContext, t } from "./locale";
 import { RichLink } from "./rich-links";
 import { renderMessage } from "./rich-markdown";
-import "./rich-message.css";
 
-const highlighter = createLowlight({ bash, javascript, json, python, rust, typescript });
-highlighter.registerAlias({ bash: ["sh", "shell"], typescript: ["ts"], javascript: ["js"], python: ["py"], rust: ["rs"] });
 const runtime = { Fragment, jsx, jsxs };
 
 function codeContent(node?: Element) {
@@ -33,7 +23,19 @@ function codeContent(node?: Element) {
   };
 }
 
-function CodeBlock({ language, text }: { language: string; text: string }) {
+// Opening a chat should not load six code grammars. The code, copy action and scroll
+// surface are usable immediately, even when the optional syntax module is unavailable.
+type Code = { language: string; text: string };
+const HighlightedCode = lazy(() => import("./code-highlighter").then(({ highlight }) => ({
+  default: memo(function HighlightedCode({ language, text }: Code) {
+    try {
+      const tree = highlight(language, text);
+      return tree ? toJsxRuntime(tree, runtime) : text;
+    } catch { return text; }
+  }),
+})).catch(() => ({ default: memo(({ text }: Code) => text) })));
+
+function CodeBlock({ language, text }: Code) {
   const [status, setStatus] = useState<"copied" | "failed">();
   useEffect(() => {
     if (!status) return;
@@ -43,24 +45,18 @@ function CodeBlock({ language, text }: { language: string; text: string }) {
   const label = t("Copy code", "复制代码");
   const feedback = status === "copied" ? t("Copied", "已复制") : status === "failed" ? t("Copy failed", "复制失败") : "";
   const Icon = status === "copied" ? Check : status === "failed" ? CircleAlert : Copy;
-  const highlighted = useMemo(() => {
-    try {
-      const name = language.toLowerCase();
-      if (text.length <= 8192 && highlighter.registered(name)) return toJsxRuntime(highlighter.highlight(name, text), runtime);
-    } catch {
-      // A grammar may reject input. The code and copy button still work.
-    }
-    return text;
-  }, [language, text]);
   return <div className="rich-code">
     <div className="rich-code-actions">
       <span>{language || t("Code", "代码")}</span>
-      <button type="button" className="icon-button" aria-label={label} title={feedback || label} onClick={() => {
+      <button type="button" className="icon-button" data-status={status} aria-label={label} title={feedback || label} onClick={() => {
         setStatus(undefined);
         void copyText(text).then(() => setStatus("copied")).catch(() => setStatus("failed"));
-      }}><Icon size={14} aria-hidden="true" /></button>
+      }}><Icon key={status} size={16} aria-hidden="true" /></button>
     </div>
-    <pre className="rich-scroll" tabIndex={0} aria-label={t("Code", "代码")}><code>{highlighted}</code></pre>
+    <pre className="rich-scroll" tabIndex={0} aria-label={t("Code", "代码")}><code>
+      {language && text.length <= 8192
+        ? <Suspense fallback={text}><HighlightedCode language={language} text={text} /></Suspense> : text}
+    </code></pre>
     <span className="sr-only" role="status">{feedback}</span>
   </div>;
 }
@@ -93,11 +89,12 @@ function components(privateRoom: boolean): Partial<Components> {
 const normalComponents = components(false);
 const privateComponents = components(true);
 
-export const RichMessage = memo(function RichMessage({ text, cacheKey, privateRoom = false }: {
-  text?: string | null; cacheKey?: object; privateRoom?: boolean;
+export const RichMessage = memo(function RichMessage({ text, cacheKey, privateRoom = false, webSources }: {
+  text?: string | null; cacheKey?: object; privateRoom?: boolean; webSources?: WebSource[];
 }) {
   const language = useContext(LanguageContext);
-  const tree = useMemo(() => text ? renderMessage(text, privateRoom ? undefined : cacheKey) : null, [text, cacheKey, privateRoom]);
+  const tree = useMemo(() => text ? renderMessage(text, privateRoom ? undefined : cacheKey,
+    privateRoom ? undefined : webSources) : null, [text, cacheKey, privateRoom, webSources]);
   const body = useMemo(() => tree ? toJsxRuntime(tree, {
     ...runtime, components: privateRoom ? privateComponents : normalComponents, passNode: true, elementAttributeNameCase: "react",
   }) : null, [tree, privateRoom, language]);

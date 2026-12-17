@@ -1,0 +1,157 @@
+/* Desktop file center only. A partially filled last row keeps the same tracks. */
+.files-view > .shared-list.file-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, min(320px, 100%));
+  gap: 12px 16px;
+  align-content: start;
+  max-width: none;
+  flex: none;
+  padding-block: 8px;
+}
+.file-grid > :is(.more, .settings-feedback) { grid-column: 1 / -1; }
+.files-view .shared-list.file-grid > article.library-file {
+  --tile-inset: 12px;
+  --tile-icon: 44px;
+  --tile-gap: 12px;
+  position: relative;
+  display: block;
+  height: 100px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--control-radius);
+}
+.file-grid .library-file > .file-main {
+  height: 100%;
+  padding: 10px var(--tile-inset);
+  gap: var(--tile-gap);
+}
+.file-grid .library-file .file-main .file-icon {
+  width: var(--tile-icon);
+  height: 54px;
+  transform: none;
+  transition: none;
+}
+.file-grid .library-file .file-info {
+  height: 100%;
+  grid-template-rows: 21px 18px 1fr;
+  gap: 6px;
+  align-items: center;
+}
+.file-grid .file-name { font-size: 15px; line-height: 21px; }
+.file-grid .library-file .library-meta { flex-wrap: nowrap; gap: 6px; }
+.file-grid .library-file .library-sender { max-width: none; }
+.file-grid-state {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 12px;
+  color: var(--muted);
+}
+.file-grid-state svg { color: var(--green); }
+
+/* Leave the whole tile available to the primary button except for actual controls. */
+.file-grid .library-file .library-actions {
+  position: absolute;
+  inset: 0;
+  padding: 60px var(--tile-inset) 6px calc(var(--tile-inset) + var(--tile-icon) + var(--tile-gap));
+  pointer-events: none;
+  flex-wrap: nowrap;
+  justify-content: flex-start;
+}
+.file-grid .library-actions :is(.icon-button, .library-error, .library-expired) { pointer-events: auto; }
+.file-grid .library-actions .file-export {
+  margin-inline-start: auto;
+  width: 32px;
+  min-width: 32px;
+  height: 32px;
+  color: var(--muted);
+}
+.file-grid .library-file .library-transfer {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: 34px;
+  grid-auto-columns: max-content;
+  grid-auto-flow: column;
+  padding: 0;
+  gap: 0 4px;
+}
+.file-grid .library-transfer > button { grid-row: 1 / -1; }
+.file-grid .library-progress {
+  grid-area: 1 / 1;
+  gap: 4px;
+  margin-inline-end: 4px;
+  line-height: 16px;
+}
+.file-grid .library-progress progress { height: 4px; }
+.file-grid .library-transfer:has(.library-error:not(:focus)) { grid-template-rows: 17px 17px; }
+.file-grid .library-transfer:has(.library-error:not(:focus)) .library-progress {
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+}
+.file-grid .library-file .library-error {
+  grid-area: 2 / 1;
+  order: 0;
+  flex: 1;
+  min-width: 0;
+  line-height: 16px;
+  justify-content: flex-start;
+  cursor: help;
+}
+.file-grid .library-error:not(:focus) > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+/* Leave the task buttons accessible while a long error is being read. */
+.file-grid .library-file:has(.library-error:focus) .file-icon { visibility: hidden; }
+.file-grid .library-file .library-error:focus {
+  position: absolute;
+  inset: 0 0 40px;
+  z-index: 1;
+  grid-area: auto;
+  overflow: auto;
+  padding: 6px var(--tile-inset);
+  background: var(--panel);
+  color: var(--danger);
+  border-radius: var(--control-radius);
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  cursor: text;
+  user-select: text;
+}
+.file-grid .library-error:focus > span { min-width: 0; overflow-wrap: anywhere; }
+@media (hover: hover) {
+  .file-grid > .library-file:hover { background: var(--hover); }
+  .file-grid .library-actions .icon-button:not(.danger):enabled:hover {
+    color: var(--accent);
+    background: var(--tint);
+  }
+}
+@media (hover: hover) and (pointer: fine) and (forced-colors: none) {
+  .file-grid .library-file:not(:hover, :focus-within) .file-export { opacity: 0; }
+}
+@media (any-pointer: coarse) {
+  .file-grid .library-file:not(:hover, :focus-within) .file-export { opacity: 1; }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .file-grid > .library-file { transition: background-color var(--feedback); }
+  .file-grid .library-actions .file-export {
+    transition: opacity var(--feedback), background-color var(--feedback), color var(--feedback);
+  }
+}
+@media (forced-colors: active) {
+  .file-grid > .library-file:hover { outline: 1px solid Highlight; }
+  .file-grid .library-file :is(button:focus-visible, .library-error:focus) {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
+  .file-grid .library-progress progress {
+    forced-color-adjust: none;
+    height: 6px;
+    border: 1px solid CanvasText;
+    background: Canvas;
+    accent-color: Highlight;
+  }
+  .file-grid .library-progress progress::-webkit-progress-bar { background: Canvas; }
+  .file-grid .library-progress progress::-webkit-progress-value { background: Highlight; }
+}

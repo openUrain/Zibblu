@@ -1,10 +1,11 @@
-import { Minus, Square, Copy, X } from "lucide-react";
+import { Minus, MaximizeWindow, RestoreWindow, X } from "./icons";
 import { useEffect, useState } from "react";
 import type { ReactNode } from "react";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { errorMessage } from "./api";
 import type { CloseAction } from "./api";
 import { Dialog, SegmentedControl } from "./common";
+import { WindowScene } from "./settings-scenes";
 
 import { actions, t } from "./locale";
 import { windows } from "./platform";
@@ -23,16 +24,17 @@ export function WindowDrag({ className = "", children }: { className?: string; c
     }}>{children}</div>;
 }
 
-export function WindowControls() {
+export function WindowControls({ compact = false }: { compact?: boolean }) {
   const [maximized, setMaximized] = useState(false);
   const [failure, setFailure] = useState("");
 
   useEffect(() => {
+    if (compact) return;
     const update = () => void appWindow.isMaximized().then(setMaximized).catch(() => {});
     const resized = appWindow.onResized(update);
     update();
     return () => { void resized.then(unlisten => unlisten()); };
-  }, []);
+  }, [compact]);
 
   function run(action: () => Promise<void>) {
     setFailure("");
@@ -42,30 +44,35 @@ export function WindowControls() {
   const maximizeLabel = maximized ? t("Restore window", "还原窗口") : t("Maximize window", "最大化窗口");
   return <div className="window-controls" role="group" aria-label={t("Window controls", "窗口控制")}>
     <button type="button" aria-label={t("Minimize window", "最小化窗口")} title={t("Minimize window", "最小化窗口")} onClick={() => run(() => appWindow.minimize())}><Minus size={16} /></button>
-    <button type="button" aria-label={maximizeLabel} title={maximizeLabel} onClick={() => run(() => appWindow.toggleMaximize())}>
-      {maximized ? <Copy size={14} /> : <Square size={13} />}
-    </button>
+    {!compact && <button type="button" aria-label={maximizeLabel} title={maximizeLabel} onClick={() => run(() => appWindow.toggleMaximize())}>
+      {maximized ? <RestoreWindow size={16} /> : <MaximizeWindow size={16} />}
+    </button>}
     <button type="button" className="window-close" aria-label={t("Close window", "关闭窗口")} title={t("Close window", "关闭窗口")} onClick={() => run(() => appWindow.close())}><X size={17} /></button>
     {failure && <p className="window-error inline-error" role="alert">{failure}</p>}
   </div>;
 }
 
-export function CloseActionChoices({ action, choose, disabled }: {
-  action?: CloseAction; choose: (action: CloseAction) => void; disabled?: boolean;
+export function CloseActionChoices({ action, choose, disabled, showDefault }: {
+  action?: CloseAction; choose: (action: CloseAction) => void; disabled?: boolean; showDefault?: boolean;
 }) {
-  const title = t("When closing the window", "关闭主窗口时");
+  const title = t("When closing the main window", "关闭主窗口时");
+  const [preview, setPreview] = useState<CloseAction>();
+  const option = (value: CloseAction, label: string) => ({
+    value, label,
+    icon: <span className="close-preview" data-animate={value === preview || undefined}>
+      <WindowScene mode={value} />
+    </span>,
+  });
   return <div className="close-action-options">
-    <span className="close-action-label">{title}</span>
-    <SegmentedControl
-      label={title}
-      value={action}
-      disabled={disabled}
-      onChange={choose}
+    <div className="close-action-label">{title}
+      {showDefault && !action && <small>{t("Ask before closing", "关闭时询问")}</small>}
+    </div>
+    <SegmentedControl label={title} value={action} disabled={disabled}
+      onChange={next => { setPreview(next); choose(next); }}
       options={[
-        { value: "exit", label: t("Exit Zibblu", "退出 Zibblu") },
-        { value: "tray", label: t("Minimize to tray", "最小化到托盘") },
-      ]}
-    />
+        option("exit", t("Exit Zibblu", "退出 Zibblu")),
+        option("tray", t("Minimize to tray", "最小化到托盘")),
+      ]} />
   </div>;
 }
 
