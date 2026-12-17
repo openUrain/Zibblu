@@ -810,7 +810,16 @@ pub(crate) async fn login_with_openurain(
         app.opener().open_url(url, None::<&str>)?;
         Ok(())
     }).await?;
-    Ok(state.finish_sign_in(app, &mut session, client).await)
+    let signed_in = state.finish_sign_in(app.clone(), &mut session, client).await;
+    #[cfg(desktop)]
+    if let Some(window) = app.get_webview_window("main") {
+        // The callback opened in the system browser. Return focus only once the
+        // app has received a Zibblu session, not merely an OAuth callback.
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    Ok(signed_in)
 }
 
 #[tauri::command]

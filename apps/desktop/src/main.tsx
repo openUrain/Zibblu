@@ -332,8 +332,8 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
             {t("Forgot password?", "忘记密码？")}
           </button>}
         </div>
+        {!windows && accountProvider}
       </>}
-      {(!windows || picking) && accountProvider}
       {resetOpen && <PasswordResetDialog server={server} initialIdentifier={handle}
         close={identifier => {
           setResetOpen(false);
