@@ -7,10 +7,11 @@ CREATE TABLE openurain_account_identities (
     PRIMARY KEY (issuer, subject)
 );
 
--- For legacy accounts without a verified recovery email. Populate only from an
+-- Required for every automatic legacy link. Populate only from an
 -- independently verified owner mapping, never from a request or an email guess.
 CREATE TABLE openurain_legacy_owner_mappings (
     email TEXT PRIMARY KEY CHECK (email = lower(btrim(email) COLLATE "C") AND length(email) BETWEEN 3 AND 254),
+    subject TEXT NOT NULL UNIQUE CHECK (length(subject) BETWEEN 1 AND 255),
     account_id UUID NOT NULL UNIQUE REFERENCES accounts(id) ON DELETE RESTRICT
 );
 
@@ -46,7 +47,8 @@ BEGIN
     END IF;
 
     SELECT account_id INTO mapped FROM openurain_legacy_owner_mappings
-        WHERE email = address FOR UPDATE;
+        WHERE email = address AND subject = p_subject FOR UPDATE;
+    IF mapped IS NULL THEN RETURN NULL; END IF;
     SELECT id INTO recovered FROM accounts WHERE recovery_email = address FOR UPDATE;
     IF mapped IS NOT NULL AND recovered IS NOT NULL AND mapped <> recovered THEN
         RAISE unique_violation USING MESSAGE = 'Legacy Account routes conflict';

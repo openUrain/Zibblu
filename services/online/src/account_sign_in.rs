@@ -14,7 +14,7 @@ use uuid::Uuid;
 use zibblu_core::{ClientPlatform, Session, User};
 
 const ISSUER: &str = "https://openurain.com";
-const CALLBACK: &str = "http://127.0.0.1:18712/callback";
+
 const AUTH_URL: &str = "https://openurain.com/oauth/v2/authorize";
 const TOKEN_URL: &str = "https://openurain.com/oauth/v2/token";
 const JWKS_URL: &str = "https://openurain.com/oauth/v2/keys";
@@ -22,7 +22,10 @@ const LIFETIME: Duration = Duration::from_secs(300);
 
 #[derive(Clone)]
 pub(crate) struct AccountSignIn {
-    client_id: String,
+    desktop_client: Option<String>,
+    ios_client: Option<String>,
+    android_client: Option<String>,
+    allow_approved_registration: bool,
     http: reqwest::Client,
     pending: Arc<Mutex<HashMap<String, Pending>>>,
     upstream: Arc<tokio::sync::Semaphore>,
@@ -80,14 +83,35 @@ pub(crate) struct Finish {
 
 impl AccountSignIn {
     pub(crate) fn from_env() -> anyhow::Result<Option<Self>> {
-        let client_id = match env::var("ZIBBLU_ACCOUNT_OIDC_CLIENT_ID") {
-            Ok(value) => value,
-            Err(env::VarError::NotPresent) => return Ok(None),
-            Err(error) => return Err(error.into()),
-        };
+        fn client_env(name: &str) -> anyhow::Result<Option<String>> {
+            match env::var(name) {
+                Ok(value) => {
+                    anyhow::ensure!(
+                        protocol_value(&value, 1, 200),
+                        "Invalid dedicated Account client ID"
+                    );
+                    Ok(Some(value))
+                }
+                Err(env::VarError::NotPresent) => Ok(None),
+                Err(error) => Err(error.into()),
+            }
+        }
+        let desktop_client = client_env("ZIBBLU_ACCOUNT_OIDC_CLIENT_ID")?;
+        let ios_client = client_env("ZIBBLU_ACCOUNT_OIDC_IOS_CLIENT_ID")?;
+        let android_client = client_env("ZIBBLU_ACCOUNT_OIDC_ANDROID_CLIENT_ID")?;
+        let configured: Vec<_> = [&desktop_client, &ios_client, &android_client]
+            .into_iter()
+            .flatten()
+            .collect();
+        if configured.is_empty() {
+            return Ok(None);
+        }
         anyhow::ensure!(
-            protocol_value(&client_id, 1, 200),
-            "Invalid dedicated Account client ID"
+            configured
+                .iter()
+                .enumerate()
+                .all(|(index, id)| !configured[..index].contains(id)),
+            "Account clients must be distinct per platform group"
         );
         let http = reqwest::Client::builder()
             .https_only(true)
@@ -95,12 +119,27 @@ impl AccountSignIn {
             .timeout(Duration::from_secs(8))
             .build()?;
         Ok(Some(Self {
-            client_id,
+            desktop_client,
+            ios_client,
+            android_client,
+            allow_approved_registration: env::var("ZIBBLU_ACCOUNT_APPROVED_REGISTRATION")
+                .as_deref()
+                == Ok("1"),
             http,
             pending: Arc::default(),
             grants: Arc::default(),
             upstream: Arc::new(tokio::sync::Semaphore::new(8)),
         }))
+    }
+
+    fn client(&self, platform: ClientPlatform) -> Result<&str> {
+        match platform {
+            ClientPlatform::Windows | ClientPlatform::Linux => &self.desktop_client,
+            ClientPlatform::Ios => &self.ios_client,
+            ClientPlatform::Android => &self.android_client,
+        }
+        .as_deref()
+        .ok_or_else(Error::missing)
     }
 }
 
@@ -116,7 +155,10 @@ fn random_value() -> String {
 }
 
 pub(crate) async fn availability(State(app): State<App>) -> Result<StatusCode> {
-    app.account_sign_in.as_ref().ok_or_else(Error::missing)?;
+    app.account_sign_in
+        .as_ref()
+        .ok_or_else(Error::missing)?
+        .client(ClientPlatform::Windows)?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -125,15 +167,12 @@ pub(crate) async fn start(
     Json(input): Json<Start>,
 ) -> Result<Json<Started>> {
     let config = app.account_sign_in.as_ref().ok_or_else(Error::missing)?;
+    let client_id = config.client(input.platform)?;
     let device = devices::credential_hash(&input.device_key)?;
     if !protocol_value(&input.challenge, 43, 43)
         || URL_SAFE_NO_PAD
             .decode(&input.challenge)
             .map_or(true, |bytes| bytes.len() != 32)
-        || !matches!(
-            input.platform,
-            ClientPlatform::Windows | ClientPlatform::Linux
-        )
     {
         return Err(Error::bad("Unsupported Account sign-in request."));
     }
@@ -141,8 +180,8 @@ pub(crate) async fn start(
     let nonce = random_value();
     let mut url = reqwest::Url::parse(AUTH_URL).map_err(|_| Error::internal())?;
     url.query_pairs_mut().extend_pairs([
-        ("client_id", config.client_id.as_str()),
-        ("redirect_uri", CALLBACK),
+        ("client_id", client_id),
+        ("redirect_uri", input.platform.account_callback()),
         ("response_type", "code"),
         ("scope", "openid email"),
         ("state", &state),
@@ -326,14 +365,15 @@ pub(crate) async fn finish(
             _ => return Err(Error::unauthorized()),
         }
     };
+    let client_id = config.client(pending.platform)?;
     let token = bounded_json::<TokenResponse>(
         config
             .http
             .post(TOKEN_URL)
             .form(&[
                 ("grant_type", "authorization_code"),
-                ("client_id", &config.client_id),
-                ("redirect_uri", CALLBACK),
+                ("client_id", client_id),
+                ("redirect_uri", pending.platform.account_callback()),
                 ("code", &input.code),
                 ("code_verifier", &input.verifier),
             ])
@@ -351,7 +391,7 @@ pub(crate) async fn finish(
             .map_err(|_| Error::unauthorized())?,
     )
     .await?;
-    let claims = validate_identity(&token.id_token, keys, &config.client_id, &pending.nonce)?;
+    let claims = validate_identity(&token.id_token, keys, client_id, &pending.nonce)?;
     let mut tx = app.db.begin().await?;
     lock_message_feed(&mut tx).await?;
     let id: Option<Uuid> = sqlx::query_scalar("SELECT link_openurain_legacy_account($1,$2,$3,$4)")
@@ -372,7 +412,41 @@ pub(crate) async fn finish(
                 error.into()
             }
         })?;
-    let id = id.ok_or_else(Error::unauthorized)?;
+    let id = match id {
+        Some(id) => id,
+        None if config.allow_approved_registration && claims.email_verified == Some(true) => {
+            let email = claims.email.as_deref().ok_or_else(Error::unauthorized)?;
+            let approved: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM openurain_registration_approvals WHERE subject=$1 AND email=lower(btrim($2) COLLATE \"C\") AND used_by IS NULL AND expires_at > clock_timestamp())")
+                .bind(&claims.sub).bind(email).fetch_one(&mut *tx).await?;
+            if !approved {
+                return Err(Error::unauthorized());
+            }
+            let password_hash = accounts::hash_password(&app, random_value()).await?;
+            sqlx::query_scalar::<_, Option<Uuid>>(
+                "SELECT provision_approved_openurain_account($1,$2,$3,true,$4,$5)",
+            )
+            .bind(&claims.iss)
+            .bind(&claims.sub)
+            .bind(email)
+            .bind(Uuid::new_v4())
+            .bind(password_hash)
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|error| {
+                if error
+                    .as_database_error()
+                    .and_then(|e| e.code())
+                    .is_some_and(|code| code == "23505")
+                {
+                    Error::unauthorized()
+                } else {
+                    error.into()
+                }
+            })?
+            .ok_or_else(Error::unauthorized)?
+        }
+        None => return Err(Error::unauthorized()),
+    };
     let handle =
         sqlx::query_scalar("SELECT handle FROM accounts WHERE id = $1 AND revoked_at IS NULL")
             .bind(id)
@@ -474,8 +548,9 @@ mod tests {
             .as_secs();
         let good = json!({"iss":ISSUER,"sub":"test-user","aud":"zibblu-test","nonce":"expected","iat":now,"exp":now+90,
             "email":"owner@example.test","email_verified":true});
-        let accepted =
-            validate_identity(&signed(&good), keys(), "zibblu-test", "expected").ok().expect("valid signed fixture");
+        let accepted = validate_identity(&signed(&good), keys(), "zibblu-test", "expected")
+            .ok()
+            .expect("valid signed fixture");
         assert_eq!(accepted.email_verified, Some(true));
         for (field, value) in [
             ("iss", json!("https://account.openurain.com")),

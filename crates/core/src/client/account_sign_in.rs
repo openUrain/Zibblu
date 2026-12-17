@@ -13,7 +13,6 @@ use tokio::{
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-const CALLBACK: &str = "http://127.0.0.1:18712/callback";
 const MAX_HTTP: usize = 8192;
 
 #[derive(Deserialize)]
@@ -25,6 +24,85 @@ struct Started {
 struct Authorized {
     user: User,
     grant: String,
+}
+
+/// Memory-only state for a system-browser Account handoff.
+pub struct AccountBrowserSignIn {
+    api: Api,
+    started: Started,
+    platform: ClientPlatform,
+    verifier: Zeroizing<String>,
+    key: Zeroizing<String>,
+    created_at: std::time::Instant,
+}
+
+impl AccountBrowserSignIn {
+    pub async fn begin(address: &str, platform: ClientPlatform) -> Result<Self> {
+        let api = Api::new(address)?;
+        let random = || {
+            Zeroizing::new(format!(
+                "{}{}",
+                Uuid::new_v4().simple(),
+                Uuid::new_v4().simple()
+            ))
+        };
+        let verifier = random();
+        let key = random();
+        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
+        let started: Started = api.json(api.request(Method::POST, "/v2/openurain/start")
+            .json(&serde_json::json!({"challenge": challenge, "device_key": key.as_str(), "platform": platform}))).await?;
+        validate_authorization_url(
+            &started.authorization_url,
+            &started.state,
+            &challenge,
+            platform.account_callback(),
+        )?;
+        Ok(Self {
+            api,
+            started,
+            platform,
+            verifier,
+            key,
+            created_at: std::time::Instant::now(),
+        })
+    }
+
+    pub fn browser_url(&self) -> &str {
+        &self.started.authorization_url
+    }
+
+    /// The native platform must supply this URL through a verified HTTPS App Link.
+    /// Do not expose it via a JavaScript or arbitrary network callback interface.
+    pub async fn finish_app_link(self, data: &Path, callback: &str) -> Result<Arc<Client>> {
+        ensure!(
+            self.platform.is_mobile(),
+            "Account App Links are for mobile sign-in only"
+        );
+        let code = read_app_link(callback, self.platform, &self.started.state)
+            .ok_or_else(|| anyhow!("The browser returned an invalid Account link"))??;
+        self.finish(data, Zeroizing::new(code)).await
+    }
+
+    async fn finish(self, data: &Path, code: Zeroizing<String>) -> Result<Arc<Client>> {
+        ensure!(
+            self.created_at.elapsed() < Duration::from_secs(270),
+            "Account sign-in timed out"
+        );
+        let Self {
+            api,
+            started,
+            verifier,
+            key,
+            ..
+        } = self;
+        let auth: Authorized = api.json(api.request(Method::POST, "/v2/openurain/finish")
+            .json(&serde_json::json!({"state": started.state, "code": code.as_str(), "verifier": verifier.as_str(), "device_key": key.as_str()}))).await?;
+        let grant = Zeroizing::new(auth.grant);
+        Client::sign_in(data, api, &auth.user.handle, false, Some(auth.user.id), |api, device_key| {
+            api.request(Method::POST, "/v2/openurain/redeem")
+                .json(&serde_json::json!({"grant": grant.as_str(), "verifier": verifier.as_str(), "device_key": device_key}))
+        }).await
+    }
 }
 
 impl Client {
@@ -43,44 +121,52 @@ impl Client {
         platform: ClientPlatform,
         open_browser: impl FnOnce(&str) -> Result<()> + Send,
     ) -> Result<Arc<Self>> {
-        let api = Api::new(address)?;
+        ensure!(
+            !platform.is_mobile(),
+            "Mobile sign-in requires the verified App Link"
+        );
         let listener = TcpListener::bind("127.0.0.1:18712")
             .await
             .context("The Zibblu sign-in port is already in use")?;
-        let verifier = Zeroizing::new(format!(
-            "{}{}",
-            Uuid::new_v4().simple(),
-            Uuid::new_v4().simple()
-        ));
-        let key = Zeroizing::new(format!(
-            "{}{}",
-            Uuid::new_v4().simple(),
-            Uuid::new_v4().simple()
-        ));
-        let challenge = URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes()));
-        let started: Started = api.json(api.request(Method::POST, "/v2/openurain/start")
-            .json(&serde_json::json!({"challenge": challenge, "device_key": key.as_str(), "platform": platform}))).await?;
-        validate_authorization_url(&started.authorization_url, &started.state, &challenge)?;
-        open_browser(&started.authorization_url)?;
+        let pending = AccountBrowserSignIn::begin(address, platform).await?;
+        open_browser(pending.browser_url())?;
         let code = Zeroizing::new(
             timeout(
                 Duration::from_secs(255),
-                wait_for_code(listener, &started.state),
+                wait_for_code(listener, &pending.started.state),
             )
             .await
             .context("Account sign-in timed out")??,
         );
-        let auth: Authorized = api.json(api.request(Method::POST, "/v2/openurain/finish")
-            .json(&serde_json::json!({"state": started.state, "code": code.as_str(), "verifier": verifier.as_str(), "device_key": key.as_str()}))).await?;
-        let grant = Zeroizing::new(auth.grant);
-        Self::sign_in(data, api, &auth.user.handle, false, Some(auth.user.id), |api, device_key| {
-            api.request(Method::POST, "/v2/openurain/redeem")
-                .json(&serde_json::json!({"grant": grant.as_str(), "verifier": verifier.as_str(), "device_key": device_key}))
-        }).await
+        pending.finish(data, code).await
     }
 }
 
-fn validate_authorization_url(value: &str, state: &str, challenge: &str) -> Result<()> {
+fn read_app_link(raw: &str, platform: ClientPlatform, state: &str) -> Option<Result<String>> {
+    if !platform.is_mobile() || raw.len() > MAX_HTTP {
+        return None;
+    }
+    let url = Url::parse(raw).ok()?;
+    let exact = Url::parse(platform.account_callback()).ok()?;
+    if url.scheme() != exact.scheme()
+        || url.host_str() != exact.host_str()
+        || url.port().is_some()
+        || url.path() != exact.path()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.fragment().is_some()
+    {
+        return None;
+    }
+    read_state_and_code(&url, state)
+}
+
+fn validate_authorization_url(
+    value: &str,
+    state: &str,
+    challenge: &str,
+    callback: &str,
+) -> Result<()> {
     let url = Url::parse(value)?;
     ensure!(
         url.scheme() == "https"
@@ -93,7 +179,7 @@ fn validate_authorization_url(value: &str, state: &str, challenge: &str) -> Resu
         "Unexpected Account sign-in address"
     );
     let exact = [
-        ("redirect_uri", CALLBACK),
+        ("redirect_uri", callback),
         ("state", state),
         ("response_type", "code"),
         ("code_challenge", challenge),
@@ -135,6 +221,10 @@ fn read_callback(raw: &str, state: &str) -> Option<Result<String>> {
     if url.path() != "/callback" || url.fragment().is_some() {
         return None;
     }
+    read_state_and_code(&url, state)
+}
+
+fn read_state_and_code(url: &Url, state: &str) -> Option<Result<String>> {
     let states: Vec<_> = url
         .query_pairs()
         .filter(|(key, _)| key == "state")
@@ -197,6 +287,28 @@ async fn callback_request(socket: &mut TcpStream, state: &str) -> Result<Option<
 #[cfg(test)]
 mod tests {
     use super::read_callback;
+    #[test]
+    fn app_link_requires_exact_https_product_host_platform_path_and_state() {
+        use super::{ClientPlatform, read_app_link};
+        let read = |link| read_app_link(link, ClientPlatform::Ios, "xyz");
+        assert_eq!(
+            read("https://zibblu-api.openurain.com/openurain/callback/ios?state=xyz&code=ok")
+                .unwrap()
+                .unwrap(),
+            "ok"
+        );
+        for bad in [
+            "http://zibblu-api.openurain.com/openurain/callback/ios?state=xyz&code=ok",
+            "https://zibblu-api.openurain.com.example.test/openurain/callback/ios?state=xyz&code=ok",
+            "https://zibblu-api.openurain.com/openurain/callback/android?state=xyz&code=ok",
+            "https://zibblu-api.openurain.com/openurain/callback/ios?state=no&code=ok",
+            "https://zibblu-api.openurain.com/openurain/callback/ios?state=xyz&state=no&code=ok",
+            "https://zibblu-api.openurain.com/openurain/callback/ios?state=xyz&code=ok#ignored",
+        ] {
+            assert!(read(bad).is_none(), "{bad}");
+        }
+    }
+
     #[test]
     fn loopback_callback_rejects_wrong_or_ambiguous_state() {
         assert_eq!(
