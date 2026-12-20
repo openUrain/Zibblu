@@ -350,7 +350,6 @@ pub struct Publication {
 pub enum AiProvider {
     // Keep the on-device key identities distinct so old profiles cannot silently change routes.
     ManagedDeepseek,
-    ManagedGpt,
     ManagedGrok,
     ManagedGemini,
     OpenAi,
@@ -364,7 +363,6 @@ impl AiProvider {
     pub fn family(self) -> Option<&'static str> {
         match self {
             Self::ManagedDeepseek => Some("deepseek"),
-            Self::ManagedGpt => Some("gpt"),
             Self::ManagedGrok => Some("grok"),
             Self::ManagedGemini => Some("gemini"),
             Self::OpenAi | Self::Grok | Self::DeepSeek => None,
@@ -378,7 +376,6 @@ impl AiProvider {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::ManagedDeepseek => "managed_deepseek",
-            Self::ManagedGpt => "managed_gpt",
             Self::ManagedGrok => "managed_grok",
             Self::ManagedGemini => "managed_gemini",
             Self::OpenAi => "open_ai",

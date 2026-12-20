@@ -66,7 +66,7 @@ impl AiProvider {
 
     pub fn default_base(self) -> &'static str {
         match self {
-            Self::ManagedDeepseek | Self::ManagedGpt | Self::ManagedGrok | Self::ManagedGemini => Self::MANAGED_BASE,
+            Self::ManagedDeepseek | Self::ManagedGrok | Self::ManagedGemini => Self::MANAGED_BASE,
             Self::OpenAi => "https://api.openai.com/v1/",
             Self::DeepSeek => "https://api.deepseek.com/",
             Self::Grok => "https://api.x.ai/v1/",
@@ -336,6 +336,15 @@ async fn exchange_bytes(http: &Client, request: Request, cancel: Arc<Notify>) ->
 
 async fn response_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
     // A provider may echo credentials or prompt text in its error response.
+    // A managed account can reauthenticate, but never has a personal key to fix.
+    if !response.status().is_success()
+        && response
+            .url()
+            .as_str()
+            .starts_with(AiProvider::MANAGED_BASE)
+    {
+        anyhow::bail!(gateway::status_error(response.status().as_u16()));
+    }
     // Only the status number may cross the error boundary, including job history.
     ensure!(
         response.status().is_success(),

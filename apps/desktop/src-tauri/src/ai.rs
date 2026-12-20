@@ -91,6 +91,8 @@ pub(crate) struct Assistant {
     provider: AiProvider,
     name: String,
     model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model_name: Option<String>,
     #[serde(default)]
     base_url: Option<String>,
 }
@@ -148,6 +150,30 @@ pub(crate) async fn ai_platform_quota(state: State<'_, Desktop>) -> CommandResul
     }).await
 }
 
+fn mention_name(
+    assistants: &[StoredAssistant],
+    provider: AiProvider,
+    entered: &str,
+) -> Result<String> {
+    let display = entered.trim();
+    ensure!(
+        (1..=32).contains(&display.chars().count())
+            && display
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')),
+        "Use 1–32 letters, numbers, underscores or hyphens for the mention name"
+    );
+    // Match the chat composer. Fold only the lookup key, never the saved name.
+    let lookup = display.to_lowercase();
+    ensure!(
+        assistants.iter().all(|entry| {
+            entry.info.provider == provider || entry.info.name.trim().to_lowercase() != lookup
+        }),
+        "That mention name is already in use"
+    );
+    Ok(display.to_owned())
+}
+
 #[tauri::command]
 pub(crate) async fn ai_save_assistant(
     app: AppHandle,
@@ -160,41 +186,30 @@ pub(crate) async fn ai_save_assistant(
 ) -> CommandResult<Vec<Assistant>> {
     let key = key.map(Zeroizing::new);
     let client = state.client().await?;
-    let name = name.trim().to_lowercase();
     let model = model.trim().to_owned();
     let base_url = base_url
         .filter(|url| !url.trim().is_empty())
         .map(|url| provider.base_url(Some(&url)).map(|base| base.to_string()))
         .transpose()?;
-    if provider.is_managed() {
+    let model_name = if provider.is_managed() {
         crate::ai_terms::require_accepted(state.data_dir())?;
         if base_url.is_some() || key.is_some() {
             return Err(anyhow::anyhow!("openUrain AI does not use a custom key or address.").into());
         }
         let live = zibblu_core::AiQuota::load(platform_session(&client)?).await?;
-        live.model_for(provider, &model)?;
+        let label = live.model_for(provider, &model)?.name;
         if !Arc::ptr_eq(&client, &state.client().await?) {
             return Err(anyhow::anyhow!("The sign-in state changed.").into());
         }
-    }
+        Some(label)
+    } else {
+        None
+    };
     let _settings = state.ai.lock().expect("AI state");
     let mut assistants = load_assistants(client.profile_dir())?;
     let result = (|| -> Result<_> {
-        ensure!(
-            (1..=32).contains(&name.chars().count())
-                && name
-                    .chars()
-                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_')),
-            "Use 1–32 letters, numbers, underscores or hyphens for the mention name"
-        );
+        let name = mention_name(&assistants, provider, &name)?;
         ensure!(valid_model_id(&model), "Enter the provider's model ID");
-        ensure!(
-            assistants
-                .iter()
-                .all(|entry| entry.info.provider == provider
-                    || entry.info.name.trim().to_lowercase() != name),
-            "That mention name is already in use"
-        );
         let protected_key = if provider.is_managed() {
             crate::ai_terms::require_accepted(state.data_dir())?;
             Vec::new()
@@ -217,6 +232,7 @@ pub(crate) async fn ai_save_assistant(
                 provider,
                 name,
                 model,
+                model_name,
                 base_url,
             },
             protected_key,
@@ -1511,6 +1527,31 @@ async fn run_ai_job(
 mod tests {
     use super::*;
 
+    #[test]
+    fn mention_names_preserve_case_on_disk_and_are_unique_across_providers() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let mut entry = fixture_approval(Uuid::new_v4(), Uuid::new_v4()).assistant;
+        entry.info.provider = AiProvider::ManagedGemini;
+        entry.info.name = "mira".into();
+        let mut existing = vec![entry];
+        let provider = existing[0].info.provider;
+        existing[0].info.name = mention_name(&existing, provider, " Mira ")?;
+        assert_eq!(store_assistants(profile.path(), &existing)?[0].name, "Mira");
+        let restored = load_assistants(profile.path())?;
+        assert_eq!(restored[0].info.name, "Mira");
+        assert_eq!(mention_name(&restored, provider, "MiRa")?, "MiRa");
+        for other in [AiProvider::ManagedGrok, AiProvider::DeepSeek, AiProvider::OpenAi] {
+            for alias in ["Mira", "mira", "MIRA", "miRa"] {
+                assert!(mention_name(&restored, other, alias).is_err());
+            }
+            assert_eq!(mention_name(&restored, other, "星光_Ai-2")?, "星光_Ai-2");
+        }
+        for invalid in [" ", "@Mira", "Mi ra", &"a".repeat(33)] {
+            assert!(mention_name(&restored, provider, invalid).is_err());
+        }
+        Ok(())
+    }
+
     fn fixture_approval(conversation_id: Uuid, id: Uuid) -> Approval {
         Approval {
             id,
@@ -1520,6 +1561,7 @@ mod tests {
                     provider: AiProvider::OpenAi,
                     name: "review".into(),
                     model: "fixture".into(),
+                    model_name: None,
                     base_url: None,
                 },
                 protected_key: vec![],

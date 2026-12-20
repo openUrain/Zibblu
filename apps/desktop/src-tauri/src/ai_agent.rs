@@ -315,7 +315,7 @@ pub(crate) async fn ai_start_builtin(
         }
         StoredAssistant {
             info: Assistant { provider: selection.provider, name: String::new(),
-                model: selection.model.clone(), base_url: None },
+                model: selection.model.clone(), model_name: None, base_url: None },
             protected_key: Vec::new(),
         }
     } else {
@@ -1204,7 +1204,7 @@ mod time_tests {
     fn web_search_does_not_follow_a_stale_model_or_another_configured_provider() -> Result<()> {
         let profile = tempfile::tempdir()?;
         let entry = |provider, model: &str| StoredAssistant {
-            info: Assistant { provider, model: model.into(), name: "Test".into(), base_url: None },
+            info: Assistant { provider, model: model.into(), model_name: None, name: "Test".into(), base_url: None },
             protected_key: Vec::new(),
         };
         let configured = [

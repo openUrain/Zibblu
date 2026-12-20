@@ -21,7 +21,7 @@ use super::MAX_FILE_BYTES;
 pub(super) fn protect_key(provider: AiProvider, key: &[u8], encrypt: bool) -> Result<Vec<u8>> {
     // Keep the original DPAPI entropy so existing credentials still decrypt.
     let entropy = match provider {
-        AiProvider::ManagedDeepseek | AiProvider::ManagedGpt | AiProvider::ManagedGrok | AiProvider::ManagedGemini => anyhow::bail!("openUrain AI does not use a local provider key."),
+        AiProvider::ManagedDeepseek | AiProvider::ManagedGrok | AiProvider::ManagedGemini => anyhow::bail!("openUrain AI does not use a local provider key."),
         AiProvider::OpenAi => b"https://api.openai.com/v1/responses".as_slice(),
         AiProvider::DeepSeek => b"https://api.deepseek.com/responses".as_slice(),
         AiProvider::Grok => b"https://api.x.ai/v1/responses".as_slice(),

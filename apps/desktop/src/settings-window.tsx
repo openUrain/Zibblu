@@ -120,7 +120,7 @@ export function SettingsWindow() {
               storageSettings={<StorageSettings ownId={state.user.id} conversations={directory.conversations}
                 remarks={remarks} avatars={directory.avatars} revision={revision}
                 loadStats={api.storageStats} clearCache={api.clearCache} />}
-              assistantSettings={<AssistantSettings {...aiDirectory} onNotice={notify} />} />
+              assistantSettings={<AssistantSettings server={state.server} {...aiDirectory} onNotice={notify} />} />
           </WorkspaceImages.Provider>
         </People.Provider> : showLoading && <p role="status" className="muted">{t("Loading settings…", "正在载入设置…")}</p>}
     </div>

@@ -9,10 +9,15 @@ export function ModelCapabilities({ model }: { model?: PlatformQuota["models"][n
   if (!model) return null;
   const capabilities: Record<string, string> = {
     image: t("Images", "图片"), audio: t("Audio", "音频"),
-    document: t("PDF", "文档"), tools: t("Retrieval", "检索"),
+    document: t("PDF", "文档"),
   };
   const labels = model.capabilities.map(capability => capabilities[capability]).filter(Boolean);
-  return <small className="platform-features">{[t("Text", "文本"), ...labels].join(" · ")}</small>;
+  return <small className="platform-features">{labels.length ? t("Also supports ", "支持") + labels.join(t(", ", "、")) : t("Text only", "仅支持文字")}</small>;
+}
+
+export function limitMessage(quota: PlatformQuota) {
+  if (quota.paused) return t("AI is unavailable", "AI 暂不可用");
+  return quota.used_percent >= 100 ? t("Weekly limit reached", "本周额度已用完") : t("Not enough quota available", "当前可用额度不足");
 }
 
 export function PlatformQuotaView({ quota }: { quota: PlatformQuota }) {
@@ -24,9 +29,6 @@ export function PlatformQuotaView({ quota }: { quota: PlatformQuota }) {
     <div><span>{label}</span><strong>{quota.used_percent}%</strong></div>
     <progress max={100} value={Math.min(100, quota.used_percent)} aria-label={label}/>
     <small>{t("Resets", "下次重置")} {reset} {t("Beijing time", "北京时间")}</small>
-    {quota.product_percent != null && <small>{t("Zibblu usage", "Zibblu 子额度已用")} {quota.product_percent}%</small>}
-    {quota.reserved_percent > 0 && <small>{t("Reserved", "预留中")} {quota.reserved_percent}%</small>}
-    {(quota.exhausted || quota.paused) && <span role="status">{quota.paused
-      ? t("AI is paused.", "AI 服务已暂停。") : t("Weekly limit reached.", "本周额度已用完。")}</span>}
+    {(quota.exhausted || quota.paused) && <span role="status">{limitMessage(quota)}</span>}
   </div>;
 }

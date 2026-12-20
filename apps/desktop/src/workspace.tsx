@@ -857,7 +857,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
             setDraft={change => setDraft("private/" + privateId, previous => ({ text: change(previous.text) }))}
             back={backFromChat} showCode={showPrivateCode} onClosed={invalidated => privateClosed(privateId, viewSelection, invalidated)}
             switchMode={pairedPrivate && !exclusiveRoom ? returnToNormal : undefined} />
-          : builtinActive ? <BuiltinAssistant own={session.user} hidden={hidden} recalled={recalled} assistants={assistants} chats={directory.conversations}
+          : builtinActive ? <BuiltinAssistant server={session.server} own={session.user} hidden={hidden} recalled={recalled} assistants={assistants} chats={directory.conversations}
             {...aiHistory.history}
             settings={() => navigate("Settings", true)} refresh={refresh} back={() => setMobileChat(false)} />
           : active ? <ChatView key={active.id + ":" + (active.joined_after ?? "")} chat={active}
@@ -875,6 +875,8 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
             pickAttachments={kind => pickAttachments(active.id, kind)} openPrivate={() => void invitePrivate(active)}
             aiChat={{
               assistants, settings: () => navigate("Settings", true),
+              loadingAssistants: aiDirectory.loading,
+              retryAssistants: aiDirectory.failure ? aiDirectory.retry : undefined,
               ...aiHistory.history,
               cancelJob: id => void ai.cancelJob(id).catch(error => setFailure(errorMessage(error))),
               dismissJob: id => void ai.dismissJob(id).catch(error => setFailure(errorMessage(error))),
@@ -927,7 +929,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
             return report;
           }}
         />}
-        assistantSettings={<AssistantSettings {...aiDirectory} onNotice={notify} />} />}
+        assistantSettings={<AssistantSettings server={session.server} {...aiDirectory} onNotice={notify} />} />}
       {!chatProfile && profilePage}
       {desktop && directoryContact && <ProfileView key={directoryContact.id} active={desktopContacts}
         cache={profiles} directoryVersion={profileVersion(directoryContact.id)}

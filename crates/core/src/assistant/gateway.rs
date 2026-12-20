@@ -71,6 +71,15 @@ impl PlatformModel {
     }
 }
 
+pub(super) fn status_error(status: u16) -> &'static str {
+    match status {
+        401 | 403 => "Sign in again with openUrain Account to use AI.",
+        413 => "The selection exceeds the openUrain AI request limit. Select fewer attachments.",
+        429 => "AI is busy. Try again later.",
+        _ => "openUrain AI is unavailable.",
+    }
+}
+
 pub(super) async fn quota(base: &Url, key: &str) -> Result<AiQuota> {
     validate(base, key)?;
     let response = provider_client(Duration::from_secs(15))?
@@ -79,14 +88,6 @@ pub(super) async fn quota(base: &Url, key: &str) -> Result<AiQuota> {
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("Could not reach openUrain AI"))?;
-    ensure!(
-        !matches!(response.status().as_u16(), 401 | 403),
-        "Sign in again with openUrain Account to use AI."
-    );
-    ensure!(
-        response.status().is_success(),
-        "openUrain AI is unavailable."
-    );
     serde_json::from_slice(&response_body(response).await?)
         .context("Invalid openUrain AI model list")
 }
@@ -265,6 +266,15 @@ pub(super) fn turn(bytes: &[u8], tools: &[Value], require_tool: bool) -> Result<
 mod tests {
     use super::*;
 
+    #[test]
+    fn managed_failures_do_not_ask_for_personal_credentials() {
+        assert!(status_error(401).starts_with("Sign in again"));
+        assert_eq!(status_error(401), status_error(403));
+        assert!(status_error(429).contains("Try again"));
+        assert!(status_error(413).contains("attachments"));
+        assert_eq!(status_error(500), "openUrain AI is unavailable.");
+    }
+
     fn body(request: &Request) -> Value {
         serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap()
     }
@@ -352,7 +362,7 @@ mod tests {
         let full = live(&quota).available_model(AiProvider::ManagedGemini, "full")?;
         assert!(
             live(&quota)
-                .available_model(AiProvider::ManagedGpt, "full")
+                .available_model(AiProvider::ManagedGrok, "full")
                 .is_err()
         );
         assert!(
@@ -383,7 +393,6 @@ mod tests {
     fn all_managed_families_use_the_fixed_route_and_distinct_history_ids() -> Result<()> {
         for (provider, family) in [
             (AiProvider::ManagedDeepseek, "deepseek"),
-            (AiProvider::ManagedGpt, "gpt"),
             (AiProvider::ManagedGrok, "grok"),
             (AiProvider::ManagedGemini, "gemini"),
         ] {
