@@ -1571,6 +1571,9 @@ pub(crate) async fn publish_ai_reply(
     mut reply: PublishAiReply,
     source_reply: Option<Uuid>,
 ) -> Result<()> {
+    if reply.provider == zibblu_core::AiProvider::OpenUrain {
+        return Err(anyhow::anyhow!("openUrain AI replies are local to this device.").into());
+    }
     let client = state.client().await?;
     #[cfg(full_client)]
     {

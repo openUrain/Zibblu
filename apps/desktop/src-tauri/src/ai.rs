@@ -130,6 +130,24 @@ pub(crate) async fn ai_assistants(state: State<'_, Desktop>) -> CommandResult<Ve
         .collect())
 }
 
+fn platform_session(client: &Client) -> Result<&str> {
+    ensure!(client.server().trim_end_matches('/') == crate::commands::OFFICIAL_SERVER,
+        "openUrain AI requires Zibblu Online.");
+    Ok(client.session_token())
+}
+
+#[tauri::command]
+pub(crate) async fn ai_platform_quota(state: State<'_, Desktop>) -> CommandResult<zibblu_core::AiQuota> {
+    crate::ai_terms::after_acceptance(state.data_dir(), async {
+        let client = state.client().await?;
+        let quota = AiProvider::OpenUrain.platform_quota(platform_session(&client)?).await?;
+        if !Arc::ptr_eq(&client, &state.client().await?) {
+            return Err(anyhow::anyhow!("The sign-in state changed.").into());
+        }
+        Ok(quota)
+    }).await
+}
+
 #[tauri::command]
 pub(crate) async fn ai_save_assistant(
     app: AppHandle,
@@ -166,7 +184,12 @@ pub(crate) async fn ai_save_assistant(
                     || entry.info.name.trim().to_lowercase() != name),
             "That mention name is already in use"
         );
-        let protected_key = if let Some(key) = key.as_ref() {
+        let protected_key = if provider == AiProvider::OpenUrain {
+            crate::ai_terms::require_accepted(state.data_dir())?;
+            platform_session(&client)?;
+            ensure!(base_url.is_none() && key.is_none(), "openUrain AI does not use a custom key or address.");
+            Vec::new()
+        } else if let Some(key) = key.as_ref() {
             protect_key(provider, validated_key(key)?.as_bytes(), true)?
         } else {
             stored_at(&assistants, provider, base_url.as_deref())?
@@ -244,6 +267,14 @@ pub(crate) async fn ai_test_connection(
     crate::ai_terms::after_acceptance(state.data_dir(), async {
         let client = state.client().await?;
         let base = provider.base_url(base_url.as_deref())?;
+        if provider == AiProvider::OpenUrain {
+            if key.is_some() {return Err(anyhow::anyhow!("openUrain AI does not use a custom key or address.").into());}
+            let result = provider.discover_models(&base, platform_session(&client)?).await?;
+            if !Arc::ptr_eq(&client, &state.client().await?) {
+                return Err(anyhow::anyhow!("The sign-in state changed.").into());
+            }
+            return Ok(result);
+        }
         let bytes = match &key {
             Some(key) => validated_key(key)?.as_bytes().to_vec(),
             None => {
@@ -276,7 +307,7 @@ pub(crate) async fn ai_remove_assistant(
     assistants.retain(|entry| entry.info.provider != provider);
     let stored = store_assistants(client.profile_dir(), &assistants)?;
     #[cfg(any(target_os = "ios", target_os = "android", target_os = "linux"))]
-    if let Some(reference) = removed {
+    if let Some(reference) = removed.filter(|_| provider != AiProvider::OpenUrain) {
         delete_key(provider, &reference);
     }
     let _ = app.emit("zibblu-assistant-settings", ());
@@ -840,7 +871,7 @@ pub(crate) async fn ai_prepare(
         let endpoint = selection
             .provider
             .base_url(assistant.info.base_url.as_deref())?
-            .join("responses")
+            .join(if selection.provider == AiProvider::OpenUrain { "chat/completions" } else { "responses" })
             .context("Invalid AI endpoint")?;
         let prepared = Prepared {
             id,
@@ -914,7 +945,11 @@ async fn start_ai_job(
     }
     let provider = approved.assistant.info.provider;
     let _base = provider.base_url(approved.assistant.info.base_url.as_deref())?;
-    let bytes = protect_key(provider, &approved.assistant.protected_key, false)?;
+    let bytes = if provider == AiProvider::OpenUrain {
+        platform_session(&client)?.as_bytes().to_vec()
+    } else {
+        protect_key(provider, &approved.assistant.protected_key, false)?
+    };
     let key_vec = Zeroizing::new(bytes);
     let key_str = Zeroizing::new(
         std::str::from_utf8(&key_vec)
@@ -1157,6 +1192,7 @@ fn update_job_status(
 }
 
 async fn execute_ai_job(
+    platform: Option<&zibblu_core::PlatformModel>,
     app: &AppHandle,
     client: &Arc<Client>,
     job_id: Uuid,
@@ -1179,6 +1215,7 @@ async fn execute_ai_job(
     let base_ref = &base;
     let mut extract_cancel_rx = cancel_rx.clone();
     extract_and_send(
+        platform,
         &approved.prompt,
         &approved.messages,
         &approved.files,
@@ -1292,6 +1329,7 @@ async fn execute_ai_job(
 }
 
 async fn extract_and_send<EFut, RFut, SFut>(
+    platform: Option<&zibblu_core::PlatformModel>,
     prompt: &str,
     messages: &[AiMessage],
     files: &[AiFile],
@@ -1307,6 +1345,9 @@ where
 {
     let extracted = extract_all().await?;
     let requests = build_chunked_requests(prompt, messages, files, &extracted)?;
+    if let Some(model) = platform {
+        model.check_chunks(&requests.requests)?;
+    }
     let mut answers = send_chunks(requests.requests, cancelled, recheck, send).await?;
 
     if answers.len() == 1 {
@@ -1366,6 +1407,13 @@ async fn run_ai_job(
     let provider = approved.assistant.info.provider;
     let outcome: Result<_> = async {
         ensure_available(&app.state::<Desktop>(), &client, conversation_id, conversation_id).await?;
+        let platform = if provider == AiProvider::OpenUrain {
+            crate::ai_terms::require_accepted(app.state::<Desktop>().data_dir())?;
+            let quota = run_with_cancel(&mut cancel_rx, &cancelled, provider.platform_quota(&key)).await?;
+            Some(quota.available_model(&approved.assistant.info.model)?)
+        } else {
+            None
+        };
         match approved.task {
             #[cfg(full_client)]
             AiTask::WebSearch => {
@@ -1379,12 +1427,14 @@ async fn run_ai_job(
             #[cfg(full_client)]
             AiTask::Agent => {
                 let (text, sources) = agent::execute(
+                    platform.as_ref(),
                     &app, &client, job_id, &approved, &key, &cancelled, &cancel_notify, &mut cancel_rx,
                 ).await?;
                 Ok((text, sources, Vec::new()))
             }
             AiTask::Selected => {
                 let text = execute_ai_job(
+                    platform.as_ref(),
                     &app, &client, job_id, &approved, &key, &cancelled, &cancel_notify, &mut cancel_rx,
                 ).await?;
                 Ok((text, Vec::new(), Vec::new()))
@@ -1841,6 +1891,7 @@ mod tests {
             let cancelled = AtomicBool::new(false);
             let sends = AtomicUsize::new(0);
             let res = tauri::async_runtime::block_on(extract_and_send(
+                None,
                 "Summarize",
                 &[],
                 &[],
@@ -1870,6 +1921,7 @@ mod tests {
         let cancelled = AtomicBool::new(false);
         let sends = AtomicUsize::new(0);
         let reply = tauri::async_runtime::block_on(extract_and_send(
+            None,
             "Summarize",
             &[],
             &[],

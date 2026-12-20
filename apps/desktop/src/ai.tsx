@@ -1,3 +1,5 @@
+import { ModelCapabilities, PlatformQuotaView, modelLabel } from "./platform-quota";
+import type { PlatformQuota } from "./ai-api";
 import { FloatingField } from "./floating-field";
 import { Selector } from "./selector";
 import {
@@ -21,6 +23,7 @@ import type { Attachment, Conversation, Message, User } from "./api";
 import { bytes, chatName, Choice, ChatTime, Dialog, People, PersonAvatar, SegmentedControl, displayName } from "./common";
 import { copyText, useRowMenu } from "./context-menu";
 
+const openUrain = new URL("./art/openurain-mark.webp", import.meta.url).href;
 const MAX_MESSAGES = 60;
 const MAX_FILES = 3;
 
@@ -51,7 +54,7 @@ function FileLabel({ name }: { name: string }) {
 
 export function ProviderLogo({ provider, decorative }: { provider: AiProvider; decorative?: boolean }) {
   const { label, icon } = aiProviders[provider];
-  return <span className="ai-provider-icon" title={label}><img src={"/providers/" + icon} alt={decorative ? "" : label} /></span>;
+  return <span className="ai-provider-icon" title={label}><img src={provider === "open_urain" ? openUrain : "/providers/" + icon} alt={decorative ? "" : label} /></span>;
 }
 
 // A completed save takes precedence over older in-flight provider reads.
@@ -130,6 +133,8 @@ function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBu
   provider: AiProvider; assistant?: Assistant; saved: (assistants: Assistant[], removed?: boolean) => void;
   requireTerms: () => Promise<boolean>; busy?: EditOperation; setBusy: (operation?: EditOperation) => void;
 }) {
+  const platform = provider === "open_urain";
+  const [quota, setQuota] = useState<PlatformQuota>();
   const [name, setName] = useState(assistant?.name ?? aiProviders[provider].name);
   const [model, setModel] = useState(assistant?.model ?? aiProviders[provider].model);
   const [baseUrl, setBaseUrl] = useState(assistant?.base_url ?? "");
@@ -152,6 +157,14 @@ function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBu
     resetTest();
     try {
       if (!await requireTerms()) return;
+      if (platform) {
+        setQuota(undefined);
+        const live = await ai.quota();
+        setQuota(live);
+        setModel(previous => live.models.find(item => item.id === previous)?.id
+          ?? live.default_model ?? live.models[0]?.id ?? "");
+        return;
+      }
       const result = await ai.testConnection(provider, baseUrl, key.current?.value.trim() || undefined);
       setModels(result.models);
       setConnection(result.authenticated
@@ -167,7 +180,8 @@ function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBu
     setBusy("save");
     setFailure("");
     try {
-      saved(await ai.saveAssistant(provider, name, model, baseUrl, key.current?.value.trim() || undefined));
+      if (platform && (!quota?.models.some(entry => entry.id === model) || !await requireTerms())) return;
+      saved(await ai.saveAssistant(provider, name, model, platform ? "" : baseUrl, platform ? undefined : key.current?.value.trim() || undefined));
       // A failed validation must not turn the next save into a reuse of the old key.
       if (key.current) key.current.value = "";
       resetTest();
@@ -182,6 +196,7 @@ function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBu
       saved(await ai.removeAssistant(provider), true);
       setName(aiProviders[provider].name);
       setModel(aiProviders[provider].model);
+      setQuota(undefined);
       setBaseUrl("");
       if (key.current) key.current.value = "";
       setConfirmRemove(false);
@@ -193,12 +208,23 @@ function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBu
 
   return <form className="ai-settings-form" onSubmit={save} autoComplete="off">
     <fieldset className="ai-editor-fields" disabled={!!busy}>
+    {platform && <>
+      <p className="platform-note">{t("Use your openUrain Account weekly quota across products. Replies stay on this device.", "使用 openUrain Account 的跨产品共享周额度。回复仅保留在本机。")}</p>
+      {quota && <PlatformQuotaView quota={quota} />}
+    </>}
     <div className="ai-settings-fields">
       <FloatingField label={t("Assistant name", "助理名称")} prefixIcon={<AtSign size={16} />} value={name} onChange={event => setName(event.target.value)} maxLength={32} required />
-      <FloatingField label={t("Model", "模型")} value={model} onChange={event => setModel(event.target.value)} maxLength={128} required
-        list={models.length ? modelList : undefined} />
+      {platform ? <Selector value={model} aria-label={t("Model", "模型")} disabled={!quota?.models.length} required
+        onChange={event => setModel(event.target.value)}>
+        {!quota && <option value={model}>{model || t("Load models first", "请先获取可用模型")}</option>}
+        {quota && !quota.models.length && <option value="">{t("No models available", "暂无可用模型")}</option>}
+        {quota?.models.map(entry => <option value={entry.id} key={entry.id}>{modelLabel(entry, quota.default_model)}</option>)}
+      </Selector> : <FloatingField label={t("Model", "模型")} value={model} onChange={event => setModel(event.target.value)} maxLength={128} required
+        list={models.length ? modelList : undefined} />}
       {models.length > 0 && <datalist id={modelList}>{models.map(id => <option key={id} value={id} />)}</datalist>}
     </div>
+    {platform && <ModelCapabilities model={quota?.models.find(entry => entry.id === model)} />}
+    {!platform && <>
     <FloatingField label={assistant ? t("Replace API key", "更换 API 密钥") : t("API key", "API 密钥")} ref={key} type="password" autoComplete="off" spellCheck={false} maxLength={512} required={!assistant}
         onChange={resetTest} />
     <details className="ai-advanced" open={assistant?.base_url ? true : undefined}>
@@ -207,6 +233,7 @@ function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBu
         onChange={event => { setBaseUrl(event.target.value); resetTest(); }} />
       <p className="muted">{t("Testing or asking sends the key to this address.", "测试连接或提问时，密钥会发往此地址。")}</p>
     </details>
+    </>}
     </fieldset>
     {connection && <p className="muted" role="status">{connection}</p>}
     {!confirmRemove && failure && <p className="inline-error" role="alert">{failure}</p>}
@@ -214,14 +241,14 @@ function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBu
       {assistant && <button className="icon-button ai-remove danger" type="button" disabled={!!busy}
         aria-label={t("Remove assistant", "移除助理")} title={t("Remove assistant", "移除助理")}
         onClick={() => { setFailure(""); setConfirmRemove(true); }}><Trash2 size={18} /></button>}
-      {assistant && <span className="muted"><LockKeyhole size={14} /> {t("Key stored on this device", "密钥已保存在本机")}</span>}
+      {assistant && !platform && <span className="muted"><LockKeyhole size={14} /> {t("Key stored on this device", "密钥已保存在本机")}</span>}
       <button className="button subtle" type="button" disabled={!!busy} onClick={() => void test()}>
-        {busy === "test" ? t("Testing…", "测试中…") : t("Test connection", "测试连接")}
+        {busy === "test" ? t("Loading…", "读取中…") : platform ? quota ? t("Refresh", "刷新额度") : t("Load models and quota", "获取模型与额度") : t("Test connection", "测试连接")}
       </button>
-      <button className="button primary" type="submit" disabled={!!busy}>{busy === "save" ? actions.saving : actions.save}</button>
+      <button className="button primary" type="submit" disabled={!!busy || (platform && !quota?.models.some(item => item.id === model))}>{busy === "save" ? actions.saving : actions.save}</button>
     </div>
     {confirmRemove && assistant && <Dialog title={t("Remove assistant", "移除助理")} close={cancelRemove} closeDisabled={!!busy}>
-      <p>{t(`Remove @${assistant.name} and its saved API key from this device?`, `从本机移除 @${assistant.name} 及其保存的 API 密钥？`)}</p>
+      <p>{platform ? t(`Remove @${assistant.name} from this device?`, `从本机移除 @${assistant.name}？`) : t(`Remove @${assistant.name} and its saved API key from this device?`, `从本机移除 @${assistant.name} 及其保存的 API 密钥？`)}</p>
       {failure && <p className="inline-error" role="alert">{failure}</p>}
       <div className="dialog-actions">
         <button className="button subtle" type="button" disabled={!!busy} onClick={cancelRemove}>{actions.cancel}</button>

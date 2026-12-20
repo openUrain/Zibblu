@@ -1,5 +1,6 @@
 mod account_sign_in;
 mod accounts;
+mod ai_gateway;
 mod chats;
 mod devices;
 mod files;
@@ -140,7 +141,12 @@ async fn build_router(
     let profile_upload = Router::new()
         .route("/v1/profiles/me/images/{kind}", put(profiles::set_image))
         .layer(DefaultBodyLimit::max(MAX_PROFILE_IMAGE_BYTES));
+    let ai = Router::new()
+        .route("/v2/ai/me", get(ai_gateway::quota))
+        .route("/v2/ai/chat/completions", post(ai_gateway::complete))
+        .layer(DefaultBodyLimit::max(ai_gateway::MAX_BODY));
     Ok(json_routes
+        .merge(ai)
         .merge(text_publish)
         .merge(chunks)
         .merge(profile_upload)

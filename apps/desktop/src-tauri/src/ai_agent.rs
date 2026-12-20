@@ -810,6 +810,7 @@ async fn verify_retrieved(desktop: &Desktop, client: &Arc<Client>, origin: Uuid,
 }
 
 pub(super) async fn execute(
+    platform: Option<&zibblu_core::PlatformModel>,
     app: &AppHandle,
     client: &Arc<Client>,
     job: Uuid,
@@ -826,6 +827,9 @@ pub(super) async fn execute(
     let model = &approved.assistant.info.model;
     let desktop = app.state::<Desktop>();
     let definitions = tools(builtin, !approved.authorized_chats.is_empty());
+    if let Some(model) = platform.filter(|_| !definitions.is_empty()) {
+        model.require_tools()?;
+    }
     let now = Local::now();
     let zone = device_time_zone();
     let current_time = display_time(&Local, now.timestamp_millis())?;
@@ -1102,6 +1106,9 @@ pub(super) async fn execute(
                         );
                         let chunks =
                             build_chunked_requests(&task, &[], &[], &[extracted])?.requests;
+                        if let Some(model) = platform {
+                            model.check_chunks(&chunks)?;
+                        }
                         attachment_requests += chunks.len();
                         ensure!(
                             attachment_requests <= MAX_ATTACHMENT_REQUESTS,

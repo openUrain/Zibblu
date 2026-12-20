@@ -10,6 +10,7 @@ const MAX_INPUT_BYTES: usize = 256 * 1024;
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
 pub use crate::AiProvider;
+mod gateway;
 mod web_search;
 pub use web_search::{AiWebAnswer, AiWebSource};
 
@@ -33,6 +34,7 @@ pub struct AiContextMessage {
 pub enum AiInputPart {
     InputText { text: String },
     InputImage { image_url: String },
+    InputAudio { format: String, data: String },
     InputFile { filename: String, file_data: String },
 }
 
@@ -55,15 +57,16 @@ pub enum AiAgentTurn {
 
 impl AiProvider {
     pub fn supports_image_input(self) -> bool {
-        matches!(self, Self::OpenAi | Self::Grok)
+        matches!(self, Self::OpenUrain | Self::OpenAi | Self::Grok)
     }
 
     pub fn supports_native_pdf_input(self) -> bool {
-        matches!(self, Self::OpenAi)
+        matches!(self, Self::OpenAi | Self::OpenUrain)
     }
 
     pub fn default_base(self) -> &'static str {
         match self {
+            Self::OpenUrain => "https://zibblu-api.openurain.com/v2/ai/",
             Self::OpenAi => "https://api.openai.com/v1/",
             Self::DeepSeek => "https://api.deepseek.com/",
             Self::Grok => "https://api.x.ai/v1/",
@@ -72,6 +75,10 @@ impl AiProvider {
 
     pub fn base_url(self, custom: Option<&str>) -> Result<Url> {
         let custom = custom.map(str::trim).filter(|url| !url.is_empty());
+        ensure!(
+            self != Self::OpenUrain || custom.is_none(),
+            "The openUrain AI address is fixed."
+        );
         let raw = custom.unwrap_or_else(|| self.default_base());
         let mut url =
             Url::parse(raw).map_err(|_| anyhow::anyhow!("Enter a valid HTTPS API base URL"))?;
@@ -92,6 +99,10 @@ impl AiProvider {
     }
 
     pub async fn discover_models(self, base: &Url, key: &str) -> Result<ModelDiscovery> {
+        if self == Self::OpenUrain {
+            let quota = gateway::quota(base, key).await?;
+            return Ok(ModelDiscovery { authenticated: true, models: quota.models.into_iter().map(|m| m.id).collect() });
+        }
         let http = provider_client(Duration::from_secs(15))?;
         let response = http
             .get(base.join("models")?)
@@ -135,6 +146,9 @@ impl AiProvider {
     ) -> Result<String> {
         let http = provider_client(Duration::from_secs(120))?;
         let request = self.request_parts(&http, base, model, key, &parts, effort)?;
+        if self == Self::OpenUrain {
+            return gateway::answer(&exchange_bytes(&http, request, cancel).await?);
+        }
         exchange(&http, request, cancel).await
     }
 
@@ -151,6 +165,11 @@ impl AiProvider {
         ensure!(serde_json::to_vec(input)?.len() <= MAX_INPUT_BYTES,
             "AI retrieval reached its context limit. Ask a narrower question.");
         let http = provider_client(Duration::from_secs(120))?;
+        if self == Self::OpenUrain {
+            let request = gateway::agent_request(&http, base, key, model, input, tools, require_tool)?;
+            let response = http.execute(request).await.map_err(|_| anyhow::anyhow!("Could not reach openUrain AI"))?;
+            return gateway::turn(&response_body(response).await?, tools, require_tool);
+        }
         let mut request = json!({
             "model": model, "input": input, "tools": tools, "parallel_tool_calls": false,
             "tool_choice": if require_tool { "required" } else { "auto" },
@@ -220,6 +239,10 @@ impl AiProvider {
         effort: Option<&str>,
     ) -> Result<Request> {
         ensure!(!parts.is_empty(), "AI request requires at least one input part");
+        if self == Self::OpenUrain {
+            return gateway::selection(http, base, key, model, parts);
+        }
+        ensure!(!parts.iter().any(|p| matches!(p, AiInputPart::InputAudio { .. })), "Audio requires openUrain AI");
         let user_content = match parts {
             [AiInputPart::InputText { text }] => json!(text),
             _ => serde_json::to_value(parts)?,
@@ -291,6 +314,10 @@ fn parse_models(body: &[u8]) -> Result<ModelDiscovery> {
 }
 
 async fn exchange(http: &Client, request: Request, cancel: Arc<Notify>) -> Result<String> {
+    read_reply(&exchange_bytes(http, request, cancel).await?)
+}
+
+async fn exchange_bytes(http: &Client, request: Request, cancel: Arc<Notify>) -> Result<Vec<u8>> {
     let cancel_fut = cancel.notified();
     tokio::pin!(cancel_fut);
     let response = tokio::select! {
@@ -303,7 +330,7 @@ async fn exchange(http: &Client, request: Request, cancel: Arc<Notify>) -> Resul
         _ = &mut cancel_fut => return Err(AiCancelledError.into()),
         res = response_body(response) => res?,
     };
-    read_reply(&body)
+    Ok(body)
 }
 
 async fn response_body(mut response: reqwest::Response) -> Result<Vec<u8>> {

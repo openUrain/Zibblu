@@ -35,6 +35,7 @@ impl AiProvider {
             return false;
         }
         match self {
+            Self::OpenUrain => false,
             Self::DeepSeek => model == "deepseek-v4-pro",
             Self::Grok => matches!(model, "grok-4.7" | "grok-4.7-latest"),
             Self::OpenAi => matches!(
@@ -115,6 +116,7 @@ impl AiProvider {
                 body["max_turns"] = json!(1);
             }
             // DeepSeek Responses always has store=false and ignores max_tool_calls.
+            Self::OpenUrain => anyhow::bail!(UNSUPPORTED),
             Self::DeepSeek => {}
         }
         let url = self.base_url(base)?.join("responses")?;
@@ -133,6 +135,7 @@ impl AiProvider {
             Self::Grok => {
                 response["usage"]["server_side_tool_usage_details"]["web_search_calls"].as_u64()
             }
+            Self::OpenUrain => anyhow::bail!(UNSUPPORTED),
             Self::OpenAi => None,
         };
         let output = response["output"]
@@ -301,6 +304,7 @@ mod tests {
                 "tool_choice":"required", "reasoning":{"effort":"high"}, "max_output_tokens":4096
             });
             match provider {
+                AiProvider::OpenUrain => unreachable!(),
                 AiProvider::DeepSeek => {}
                 AiProvider::OpenAi => {
                     expected["store"] = json!(false);

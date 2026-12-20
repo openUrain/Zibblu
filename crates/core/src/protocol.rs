@@ -348,6 +348,7 @@ pub struct Publication {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiProvider {
+    OpenUrain,
     OpenAi,
     DeepSeek,
     Grok,
@@ -356,11 +357,33 @@ pub enum AiProvider {
 impl AiProvider {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::OpenUrain => "open_urain",
             Self::OpenAi => "open_ai",
             Self::DeepSeek => "deep_seek",
             Self::Grok => "grok",
         }
     }
+}
+
+/// Explicit public projection. No rates, account token, provider or budget fields.
+#[derive(Serialize, Deserialize)]
+pub struct AiQuota {
+    pub used_percent: f64,
+    pub reserved_percent: f64,
+    pub product_percent: Option<f64>,
+    pub reset_at: String,
+    pub default_model: Option<String>,
+    pub models: Vec<PlatformModel>,
+    pub paused: bool,
+    pub exhausted: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PlatformModel {
+    pub id: String,
+    pub name: String,
+    pub capabilities: Vec<String>,
+    pub max_output: u32,
 }
 
 #[derive(Serialize, Deserialize)]
