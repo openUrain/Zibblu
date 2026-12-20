@@ -1,0 +1,342 @@
+//! Chat Completions mapping for the official, authenticated Zibblu route.
+//! The renderer cannot choose the destination or supply a platform credential.
+use super::{
+    AiAgentTurn, AiInputPart, AiProvider, AiToolCall, INSTRUCTIONS, provider_client, response_body,
+};
+use crate::AiQuota;
+use anyhow::{Context, Result, ensure};
+use reqwest::{Client, Request, Url};
+use serde_json::{Value, json};
+use std::time::Duration;
+use uuid::Uuid;
+
+const BODY_LIMIT: usize = 12 * 1024 * 1024;
+
+fn validate(base: &Url, key: &str) -> Result<()> {
+    ensure!(
+        base.as_str() == AiProvider::OpenUrain.default_base(),
+        "Unexpected openUrain AI destination"
+    );
+    ensure!(
+        key.len() == 64 && key.bytes().all(|b| b.is_ascii_hexdigit()),
+        "Sign in with openUrain Account to use AI."
+    );
+    Ok(())
+}
+
+impl AiProvider {
+    pub async fn platform_quota(self, key: &str) -> Result<AiQuota> {
+        ensure!(
+            self == Self::OpenUrain,
+            "Only openUrain AI has a platform quota"
+        );
+        quota(&self.base_url(None)?, key).await
+    }
+}
+
+pub(super) async fn quota(base: &Url, key: &str) -> Result<AiQuota> {
+    validate(base, key)?;
+    let response = provider_client(Duration::from_secs(15))?
+        .get(base.join("me")?)
+        .bearer_auth(key)
+        .send()
+        .await
+        .map_err(|_| anyhow::anyhow!("Could not reach openUrain AI"))?;
+    ensure!(
+        !matches!(response.status().as_u16(), 401 | 403),
+        "Sign in again with openUrain Account to use AI."
+    );
+    ensure!(
+        response.status().is_success(),
+        "openUrain AI is unavailable."
+    );
+    serde_json::from_slice(&response_body(response).await?)
+        .context("Invalid openUrain AI model list")
+}
+
+fn build(http: &Client, base: &Url, key: &str, body: Value) -> Result<Request> {
+    validate(base, key)?;
+    let payload = serde_json::to_vec(&body)?;
+    ensure!(
+        payload.len() <= BODY_LIMIT,
+        "The selection exceeds the openUrain AI request limit. Select fewer attachments."
+    );
+    http.post(base.join("chat/completions")?)
+        .bearer_auth(key)
+        .header("Content-Type", "application/json")
+        .header("Idempotency-Key", Uuid::new_v4().simple().to_string())
+        .body(payload)
+        .build()
+        .context("Could not build openUrain AI request")
+}
+
+pub(super) fn selection(
+    http: &Client,
+    base: &Url,
+    key: &str,
+    model: &str,
+    parts: &[AiInputPart],
+) -> Result<Request> {
+    let content: Vec<_> = parts
+        .iter()
+        .map(|part| match part {
+            AiInputPart::InputText { text } => json!({"type":"text","text":text}),
+            AiInputPart::InputImage { image_url } => {
+                json!({"type":"image_url","image_url":{"url":image_url}})
+            }
+            AiInputPart::InputAudio { format, data } => {
+                json!({"type":"input_audio","input_audio":{"format":format,"data":data}})
+            }
+            AiInputPart::InputFile { file_data, .. } => {
+                json!({"type":"file","file":{"filename":"document.pdf","file_data":file_data}})
+            }
+        })
+        .collect();
+    build(
+        http,
+        base,
+        key,
+        json!({"model":model,"max_tokens":4096,"messages":[
+            {"role":"system","content":INSTRUCTIONS},{"role":"user","content":content}
+        ]}),
+    )
+}
+
+pub(super) fn agent_request(
+    http: &Client,
+    base: &Url,
+    key: &str,
+    model: &str,
+    input: &[Value],
+    tools: &[Value],
+    require_tool: bool,
+) -> Result<Request> {
+    let mut messages = Vec::new();
+    for item in input {
+        if item["type"] == "function_call_output" {
+            messages.push(
+                json!({"role":"tool","tool_call_id":item["call_id"],"content":item["output"]}),
+            );
+        } else {
+            ensure!(
+                matches!(item["role"].as_str(), Some("user" | "system" | "assistant")),
+                "Unexpected AI conversation item"
+            );
+            messages.push(item.clone());
+        }
+    }
+    let mut body = json!({"model":model, "max_tokens":4096,"messages":messages});
+    if !tools.is_empty() {
+        let mut defs = Vec::new();
+        for tool in tools {
+            ensure!(
+                tool["type"] == "function",
+                "Only local retrieval tools are supported"
+            );
+            defs.push(json!({"type":"function","function":{
+                "name":tool["name"],"description":tool["description"],
+                "parameters":tool["parameters"],"strict":false
+            }}));
+        }
+        body["tools"] = json!(defs);
+        body["tool_choice"] = json!(if require_tool { "required" } else { "auto" });
+    } else {
+        ensure!(!require_tool, "This request has no available tools.");
+    }
+    build(http, base, key, body)
+}
+
+fn choice(bytes: &[u8]) -> Result<Value> {
+    let response: Value = serde_json::from_slice(bytes).context("Invalid openUrain AI response")?;
+    let items = response["choices"]
+        .as_array()
+        .context("No AI answer returned")?;
+    ensure!(
+        items.len() == 1 && items[0]["message"]["role"] == "assistant",
+        "Invalid AI answer"
+    );
+    Ok(items[0].clone())
+}
+
+fn text(reply: &Value) -> Result<String> {
+    ensure!(
+        reply["finish_reason"] == "stop" && reply["message"]["tool_calls"].is_null(),
+        "The model did not complete the requested response."
+    );
+    reply["message"]["content"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+        .context("The model did not return a text answer.")
+}
+
+pub(super) fn answer(bytes: &[u8]) -> Result<String> {
+    text(&choice(bytes)?)
+}
+
+pub(super) fn turn(bytes: &[u8], tools: &[Value], require_tool: bool) -> Result<AiAgentTurn> {
+    let reply = choice(bytes)?;
+    if reply["finish_reason"] != "tool_calls" {
+        ensure!(
+            !require_tool,
+            "The selected model did not perform autonomous retrieval."
+        );
+        return Ok(AiAgentTurn::Answer(text(&reply)?));
+    }
+    let raw = reply["message"]["tool_calls"]
+        .as_array()
+        .context("Missing model tool calls")?;
+    ensure!(
+        !raw.is_empty() && raw.len() <= 32,
+        "Invalid number of model tool calls"
+    );
+    let mut calls = Vec::new();
+    let mut replay = Vec::new();
+    for action in raw {
+        let name = action["function"]["name"]
+            .as_str()
+            .context("Invalid model tool name")?;
+        ensure!(
+            action["type"] == "function" && tools.iter().any(|t| t["name"] == name),
+            "The requested tool is not available for this task."
+        );
+        let id = action["id"].as_str().context("Invalid model tool id")?;
+        let arguments = action["function"]["arguments"]
+            .as_str()
+            .context("Invalid model arguments")?;
+        ensure!(
+            !id.is_empty() && id.len() <= 180 && !calls.iter().any(|v: &AiToolCall| v.id == id),
+            "Invalid model tool id"
+        );
+        replay.push(
+            json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}}),
+        );
+        calls.push(AiToolCall {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            arguments: arguments.to_owned(),
+        });
+    }
+    Ok(AiAgentTurn::Calls {
+        calls,
+        replay: vec![json!({"role":"assistant","tool_calls":replay})],
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn body(request: &Request) -> Value {
+        serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn fixed_endpoint_and_reviewed_parts() -> Result<()> {
+        let provider = AiProvider::OpenUrain;
+        assert_eq!(serde_json::to_value(provider)?, provider.as_str());
+        assert!(provider.base_url(Some("https://example.test/")).is_err());
+        assert!(!provider.supports_web_search("gpt-5.4", None));
+        let http = provider_client(Duration::from_secs(1))?;
+        let key = "a".repeat(64);
+        let base = provider.base_url(None)?;
+        let parts = vec![
+            AiInputPart::InputText {
+                text: "reviewed".into(),
+            },
+            AiInputPart::InputImage {
+                image_url: "data:image/png;base64,iVBORw0KGgo=".into(),
+            },
+            AiInputPart::InputFile {
+                filename: "private-path.pdf".into(),
+                file_data: "data:application/pdf;base64,JVBERi0=".into(),
+            },
+            AiInputPart::InputAudio {
+                format: "wav".into(),
+                data: "UklGRgAAAABXQVZF".into(),
+            },
+        ];
+        let request = provider.request_parts(&http, &base, "general", &key, &parts, None)?;
+        assert_eq!(
+            request.url().as_str(),
+            "https://zibblu-api.openurain.com/v2/ai/chat/completions"
+        );
+        assert!(request.headers()["authorization"].is_sensitive());
+        assert_eq!(request.headers()["idempotency-key"].to_str()?.len(), 32);
+        let payload = body(&request);
+        assert!(!payload.to_string().contains(&key));
+        assert!(!payload.to_string().contains("private-path"));
+        assert_eq!(
+            payload["messages"][1]["content"][3]["input_audio"]["format"],
+            "wav"
+        );
+        assert!(
+            selection(
+                &http,
+                &Url::parse("https://example.test/")?,
+                &key,
+                "general",
+                &parts
+            )
+            .is_err()
+        );
+        assert!(selection(&http, &base, "not-a-session", "general", &parts).is_err());
+        assert!(
+            AiProvider::OpenAi
+                .request_parts(&http, &base, "general", &key, &parts, None)
+                .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn replay_only_requested_local_tools() -> Result<()> {
+        let provider = AiProvider::OpenUrain;
+        let http = provider_client(Duration::from_secs(1))?;
+        let base = provider.base_url(None)?;
+        let tools = [
+            json!({"type":"function","name":"search_files","description":"Search an approved chat","parameters":{"type":"object"}}),
+        ];
+        let model = json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[
+            {"id":"tc1","type":"function","index":0,"function":{"name":"search_files","arguments":"{}"}}
+        ]}}]});
+        let encoded = serde_json::to_vec(&model)?;
+        assert!(turn(&encoded, &[], false).is_err());
+        assert!(answer(&encoded).is_err());
+        let AiAgentTurn::Calls { calls, mut replay } = turn(&encoded, &tools, true)? else {
+            panic!("calls expected")
+        };
+        assert_eq!(calls[0].name, "search_files");
+        replay.push(json!({"type":"function_call_output","call_id":"tc1","output":"read only"}));
+        let request = agent_request(
+            &http,
+            &base,
+            &"a".repeat(64),
+            "general",
+            &replay,
+            &tools,
+            false,
+        )?;
+        let payload = body(&request);
+        assert_eq!(
+            payload["messages"][0]["tool_calls"][0]["function"]["name"],
+            "search_files"
+        );
+        assert!(
+            payload["messages"][0]["tool_calls"][0]
+                .get("index")
+                .is_none()
+        );
+        assert_eq!(
+            payload["messages"][1],
+            json!({"role":"tool","content":"read only","tool_call_id":"tc1"})
+        );
+        assert_eq!(payload["tool_choice"], "auto");
+        let final_answer=br#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"done"}}]}"#;
+        assert_eq!(answer(final_answer)?, "done");
+        assert!(turn(final_answer, &tools, true).is_err());
+        assert!(answer(br#"{"choices":[{"finish_reason":"length","message":{"role":"assistant","content":"partial"}}]}"#).is_err());
+        Ok(())
+    }
+}

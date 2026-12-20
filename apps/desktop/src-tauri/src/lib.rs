@@ -330,6 +330,7 @@ pub fn run() {
             ai::ai_assistants,
             ai::ai_save_assistant,
             ai::ai_test_connection,
+            ai::ai_platform_quota,
             ai::ai_remove_assistant,
             ai::ai_open_view,
             ai::ai_close_view,

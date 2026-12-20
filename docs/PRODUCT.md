@@ -125,7 +125,9 @@ Rules:
 - Context is capped at 60 messages and bounded sequential chunking within the single authorized request when large documents require splitting. The scope selector displays the exact outbound snapshot, attachments, and destination before sending.
 - Assistant mention names match case-insensitively and must be unique across configured providers.
 - Submitted `@name` prompts appear beside the sender's avatar, marked **Only visible to you**. Prompts and completed replies reappear in the account's local timeline after restart. The in-chat generation placeholder can be cancelled. **Visible to** shares the selected reply with chosen members. Local prompts and replies can be deleted separately. A shared reply is an ordinary message that its sender can recall within the existing time window.
-- Settings supports testing the API key and listing model IDs through the provider's HTTPS API. Enter a model ID manually when model discovery is unavailable. An advanced base URL can point to a compatible HTTPS Responses API.
+- On Zibblu Online, select **openUrain** in AI assistants after signing in with openUrain Account. Accept the current AI terms, load the model list and weekly usage, choose an available model, then save the mention name. The platform shares weekly usage across products and shows the next reset in Beijing time. An unavailable service or expired Account session cannot fall back to another provider.
+- openUrain replies stay on the current device. Existing shared-message clients do not yet understand this provider. Web search remains restricted to the previously supported providers. Selected or authorized ordinary-chat attachments can include WAV or MP3 audio with a compatible model. The local text picker keeps its existing restrictions.
+- For a separate provider, Settings supports testing the API key and listing model IDs through the provider's HTTPS API. Enter a model ID manually when model discovery is unavailable. An advanced base URL can point to a compatible HTTPS Responses API.
 
 ## Brand
 

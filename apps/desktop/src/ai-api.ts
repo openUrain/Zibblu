@@ -2,7 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Message } from "./api";
 import type { AppLanguage } from "./locale";
 
-export type AiProvider = "open_ai" | "deep_seek" | "grok";
+export type AiProvider = "open_urain" | "open_ai" | "deep_seek" | "grok";
 export type Assistant = { provider: AiProvider; name: string; model: string; base_url?: string | null };
 export type AiTerms = { text: string; accepted: boolean };
 export type AiFile = { id: string; name: string; bytes: number };
@@ -62,7 +62,14 @@ export type AiReply = {
   web_sources?: WebSource[];
 };
 
+export type PlatformQuota = {
+  used_percent: number; reserved_percent: number; product_percent?: number | null;
+  reset_at: string; paused: boolean; exhausted: boolean; default_model: string | null;
+  models: { id: string; name: string; capabilities: string[]; max_output: number }[];
+};
+
 export const aiProviders = {
+  open_urain: { label: "openUrain", name: "assistant", model: "", base: "https://zibblu-api.openurain.com/v2/ai/", icon: "openurain-mark.webp" },
   open_ai: { label: "OpenAI", name: "openai", model: "gpt-5.4-mini", base: "https://api.openai.com/v1/", icon: "openai.svg" },
   deep_seek: { label: "DeepSeek", name: "deepseek", model: "deepseek-flash", base: "https://api.deepseek.com/", icon: "deepseek.svg" },
   grok: { label: "Grok (xAI)", name: "grok", model: "grok-4.7", base: "https://api.x.ai/v1/", icon: "grok.svg" },
@@ -74,6 +81,7 @@ export type BuiltinSelection = { provider: AiProvider; model: string; effort: st
 export type BuiltinModel = { selection: BuiltinSelection; efforts: string[]; web_search: boolean };
 
 export const ai = {
+  quota: () => invoke<PlatformQuota>("ai_platform_quota"),
   terms: (language: AppLanguage) => invoke<AiTerms>("ai_terms", { language }),
   acceptTerms: (text: string) => invoke<void>("ai_accept_terms", { text }),
   openBuiltinSettings: () => invoke<void>("ai_open_builtin_settings"),

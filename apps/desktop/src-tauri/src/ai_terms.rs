@@ -126,6 +126,9 @@ mod tests {
 
     #[test]
     fn ios_acceptance_requires_its_own_current_disclosure() {
+        for current in [IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS, ENGLISH_TERMS, CHINESE_TERMS] {
+            assert!(current.contains("openUrain AI") && current.contains("WAV") && current.contains("MP3"));
+        }
         assert!(matches_terms(IOS_ENGLISH_TERMS, IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS));
         assert!(matches_terms(IOS_CHINESE_TERMS, IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS));
         for other in [ENGLISH_TERMS, CHINESE_TERMS, LEGACY_TERMS] {
@@ -136,10 +139,10 @@ mod tests {
     #[test]
     fn missing_and_old_terms_fail_closed() -> Result<()> {
         let profile = tempfile::tempdir()?;
-        assert!(ENGLISH_TERMS.contains("Version 3") && ENGLISH_TERMS.contains("web search"));
-        assert!(CHINESE_TERMS.contains("第 3 版") && CHINESE_TERMS.contains("联网搜索"));
-        assert!(!ENGLISH_TERMS.contains("第 3 版"));
-        assert!(!CHINESE_TERMS.contains("Version 3"));
+        assert!(ENGLISH_TERMS.contains("Version 4") && ENGLISH_TERMS.contains("web search"));
+        assert!(CHINESE_TERMS.contains("第 4 版") && CHINESE_TERMS.contains("联网搜索"));
+        assert!(!ENGLISH_TERMS.contains("第 4 版"));
+        assert!(!CHINESE_TERMS.contains("Version 4"));
         assert!(require_accepted(profile.path()).is_err());
         let accepted = profile.path().join(ACCEPTED_FILE);
         fs::write(&accepted, "Zibblu Windows AI Terms and Privacy Notice · Version 1\n")?;
@@ -149,7 +152,7 @@ mod tests {
             fs::write(&accepted, terms)?;
             require_accepted(profile.path())?;
         }
-        for previous in [LEGACY_TERMS, &english.replace("Version 3", "Version 2"), &chinese.replace("第 3 版", "第 2 版")] {
+        for previous in [LEGACY_TERMS, &english.replace("Version 4", "Version 3"), &chinese.replace("第 4 版", "第 3 版")] {
             fs::write(&accepted, previous)?;
             assert!(require_accepted(profile.path()).is_err());
         }

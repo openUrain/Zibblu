@@ -175,9 +175,12 @@ pub(crate) async fn issue_session(
 
 pub(crate) async fn logout(State(app): State<App>, auth: Auth) -> Result<StatusCode> {
     sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
-        .bind(auth.token_hash)
+        .bind(&auth.token_hash)
         .execute(&app.db)
         .await?;
+    if let Some(relay) = app.account_sign_in.as_ref().and_then(|c| c.ai.as_ref()) {
+        relay.forget(&auth.token_hash);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

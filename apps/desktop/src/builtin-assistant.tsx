@@ -4,6 +4,8 @@ import { Fragment, useContext, useEffect, useId, useLayoutEffect, useMemo, useRe
 import type { FormEvent } from "react";
 import { AiHistoryNotice, AiJobBubble, AiPromptBubble, AiSources, builtinAssistantName, ProviderLogo, ShareAiReply, useAiMessageMenu } from "./ai";
 import { ai, aiProviders, builtinAssistantId } from "./ai-api";
+import { PlatformQuotaView, modelLabel } from "./platform-quota";
+import type { PlatformQuota } from "./ai-api";
 import { useAiTerms } from "./ai-terms";
 import type { AiReply, Assistant, BuiltinModel, BuiltinSelection } from "./ai-api";
 import type { ChatAiHistory } from "./chat-ai-history";
@@ -99,6 +101,7 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
   const [models, setModels] = useState<string[]>([]);
   const [manual, setManual] = useState<string>();
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [quota, setQuota] = useState<PlatformQuota>();
   const [discovering, setDiscovering] = useState(false);
   const [attachedIds, setAttachedIds] = useState<string[]>([]);
   const [question, setQuestion] = useState("");
@@ -162,8 +165,9 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
   useEffect(() => {
     discoverOrder.current += 1;
     setModels([]);
+    setQuota(undefined);
     setDiscovering(false);
-  }, [provider?.provider, provider?.base_url]);
+  }, [own.id, provider?.provider, provider?.base_url]);
 
   useEffect(() => {
     const valid = new Set(chats.filter(chat => chat.id !== builtinAssistantId).map(chat => chat.id));
@@ -213,6 +217,14 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
     setFailure("");
     try {
       if (!await terms.requireAcceptance(isCurrent) || !isCurrent()) return;
+      if (targetProvider === "open_urain") {
+        const live = await ai.quota();
+        if (!isCurrent()) return;
+        setQuota(live);
+        setModels(live.models.map(item => item.id));
+        if (!live.models.length) setFailure(t("No models available.", "暂无可用模型。"));
+        return;
+      }
       const available = (await ai.testConnection(targetProvider, targetBase)).models;
       if (!isCurrent()) return;
       setModels(available);
@@ -273,7 +285,7 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
     if (log.current && atBottom.current) log.current.scrollTop = log.current.scrollHeight;
   }, [prompts, replies, jobs]);
 
-  const modelChoices = selection
+  const modelChoices = selection?.provider === "open_urain" && quota ? models : selection
     ? [...new Set([selection.model, provider?.model ?? selection.model, ...models])]
     : [];
   const hasEfforts = !!model?.efforts.length;
@@ -295,7 +307,10 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
           <button ref={pickerButton} type="button" className="builtin-model-trigger"
             aria-haspopup="dialog" aria-expanded={pickerOpen} aria-controls={pickerOpen ? pickerId : undefined}
             disabled={busy} title={`${aiProviders[selection.provider].label} · ${selection.model}`}
-            onClick={() => setPickerOpen(open => !open)}>
+            onClick={() => {
+              if (!pickerOpen && selection.provider === "open_urain") void discover();
+              setPickerOpen(open => !open);
+            }}>
             <ProviderLogo provider={selection.provider} />
             <span className="builtin-model-label">{selection.model}</span>
             <ChevronDown size={14} aria-hidden="true" />
@@ -330,16 +345,18 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
                     <RefreshCw size={12} className={discovering ? "preview-spinner" : undefined} aria-hidden="true" />
                     {discovering ? t("Loading…", "加载中…") : t("Refresh models", "刷新模型")}
                   </button>
-                  <button type="button" className="text-button" disabled={busy}
+                  {selection.provider !== "open_urain" && <button type="button" className="text-button" disabled={busy}
                     onClick={() => { setPickerOpen(false); setFailure(""); setManual(selection.model); }}>
                     <Pencil size={12} aria-hidden="true" />
                     {t("Enter manually", "手动输入")}
-                  </button>
+                  </button>}
                 </div>
               </div>
+              {selection.provider === "open_urain" && quota && <PlatformQuotaView quota={quota}/>}
               <div className="builtin-popover-list builtin-popover-models">
                 {modelChoices.map(id => {
                   const selected = id === selection.model;
+                  const info = quota?.models.find(item => item.id === id);
                   return <button key={id} type="button" className="builtin-popover-item"
                     aria-pressed={selected} disabled={busy}
                     onClick={() => {
@@ -347,7 +364,7 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
                       pickerButton.current?.focus({ preventScroll: true });
                       if (!selected) void save({ ...selection, model: id, effort: null });
                     }}>
-                    <span className="builtin-popover-model-id" title={id}>{id}</span>
+                    <span className="builtin-popover-model-id" title={id}>{info && quota ? modelLabel(info, quota.default_model) : id}</span>
                   </button>;
                 })}
               </div>
@@ -387,7 +404,7 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
                     : type === "job" ? <AiJobBubble job={item} onCancel={id => void ai.cancelJob(id).catch(failed)}
                         onDismiss={id => remove(id, "job")} menu={menu(undefined, () => remove(item.id, type))} />
                     : <div className={time >= openedAt ? "message-row message-arrival" : "message-row"} tabIndex={0} aria-haspopup="menu"
-                        {...menu(item.text, () => remove(item.id, type), () => setSharing(item))}>
+                        {...menu(item.text, () => remove(item.id, type), item.provider === "open_urain" ? undefined : () => setSharing(item))}>
                         <ProviderLogo provider={item.provider} />
                         <div className="message-body">
                           <div className="message-content"><RichMessage text={item.text} cacheKey={item} webSources={item.web_sources} /></div>
