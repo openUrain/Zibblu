@@ -47,7 +47,10 @@ pub struct AiLocalReply {
 
 fn parse_ai_provider(value: &str) -> Result<AiProvider> {
     match value {
-        "open_urain" => Ok(AiProvider::OpenUrain),
+        "managed_deepseek" => Ok(AiProvider::ManagedDeepseek),
+        "managed_gpt" => Ok(AiProvider::ManagedGpt),
+        "managed_grok" => Ok(AiProvider::ManagedGrok),
+        "managed_gemini" => Ok(AiProvider::ManagedGemini),
         "open_ai" => Ok(AiProvider::OpenAi),
         "deep_seek" => Ok(AiProvider::DeepSeek),
         "grok" => Ok(AiProvider::Grok),

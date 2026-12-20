@@ -348,16 +348,39 @@ pub struct Publication {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiProvider {
-    OpenUrain,
+    // Keep the on-device key identities distinct so old profiles cannot silently change routes.
+    ManagedDeepseek,
+    ManagedGpt,
+    ManagedGrok,
+    ManagedGemini,
     OpenAi,
     DeepSeek,
     Grok,
 }
 
 impl AiProvider {
+    pub const MANAGED_BASE: &'static str = "https://zibblu-api.openurain.com/v2/ai/";
+
+    pub fn family(self) -> Option<&'static str> {
+        match self {
+            Self::ManagedDeepseek => Some("deepseek"),
+            Self::ManagedGpt => Some("gpt"),
+            Self::ManagedGrok => Some("grok"),
+            Self::ManagedGemini => Some("gemini"),
+            Self::OpenAi | Self::Grok | Self::DeepSeek => None,
+        }
+    }
+
+    pub fn is_managed(self) -> bool {
+        self.family().is_some()
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::OpenUrain => "open_urain",
+            Self::ManagedDeepseek => "managed_deepseek",
+            Self::ManagedGpt => "managed_gpt",
+            Self::ManagedGrok => "managed_grok",
+            Self::ManagedGemini => "managed_gemini",
             Self::OpenAi => "open_ai",
             Self::DeepSeek => "deep_seek",
             Self::Grok => "grok",
@@ -380,6 +403,7 @@ pub struct AiQuota {
 
 #[derive(Serialize, Deserialize)]
 pub struct PlatformModel {
+    pub family: String,
     pub id: String,
     pub name: String,
     pub capabilities: Vec<String>,

@@ -14,7 +14,7 @@ const BODY_LIMIT: usize = 12 * 1024 * 1024;
 
 fn validate(base: &Url, key: &str) -> Result<()> {
     ensure!(
-        base.as_str() == AiProvider::OpenUrain.default_base(),
+        base.as_str() == AiProvider::MANAGED_BASE,
         "Unexpected openUrain AI destination"
     );
     ensure!(
@@ -25,13 +25,23 @@ fn validate(base: &Url, key: &str) -> Result<()> {
 }
 
 impl AiQuota {
-    pub fn available_model(self, model: &str) -> Result<PlatformModel> {
-        ensure!(!self.paused, "openUrain AI is paused.");
-        ensure!(!self.exhausted, "The weekly AI limit has been reached.");
+    pub async fn load(key: &str) -> Result<Self> {
+        quota(&Url::parse(AiProvider::MANAGED_BASE)?, key).await
+    }
+
+    pub fn model_for(self, provider: AiProvider, model: &str) -> Result<PlatformModel> {
         self.models
             .into_iter()
-            .find(|m| m.id == model && m.max_output > 0)
+            .find(|m| {
+                m.id == model && m.max_output > 0 && provider.family() == Some(m.family.as_str())
+            })
             .context("This model is no longer available. Refresh the model list.")
+    }
+
+    pub fn available_model(self, provider: AiProvider, model: &str) -> Result<PlatformModel> {
+        ensure!(!self.paused, "openUrain AI is paused.");
+        ensure!(!self.exhausted, "The weekly AI limit has been reached.");
+        self.model_for(provider, model)
     }
 }
 
@@ -58,16 +68,6 @@ impl PlatformModel {
             );
         }
         Ok(())
-    }
-}
-
-impl AiProvider {
-    pub async fn platform_quota(self, key: &str) -> Result<AiQuota> {
-        ensure!(
-            self == Self::OpenUrain,
-            "Only openUrain AI has a platform quota"
-        );
-        quota(&self.base_url(None)?, key).await
     }
 }
 
@@ -271,7 +271,7 @@ mod tests {
 
     #[test]
     fn fixed_endpoint_and_reviewed_parts() -> Result<()> {
-        let provider = AiProvider::OpenUrain;
+        let provider = AiProvider::ManagedGemini;
         assert_eq!(serde_json::to_value(provider)?, provider.as_str());
         assert!(provider.base_url(Some("https://example.test/")).is_err());
         assert!(!provider.supports_web_search("gpt-5.4", None));
@@ -332,8 +332,8 @@ mod tests {
         let mut quota = json!({
             "used_percent":7,"reserved_percent":0,"reset_at":"2026-12-21T00:00:00+08:00",
             "paused":false,"exhausted":false,
-            "models":[{"id":"basic","name":"Basic","capabilities":[],"max_output":256},
-                      {"id":"full","name":"Full","capabilities":["image","audio","document","tools"],"max_output":512}]
+            "models":[{"id":"basic","name":"Basic","family":"deepseek","capabilities":[],"max_output":256},
+                      {"id":"full","name":"Full","family":"gemini","capabilities":["image","audio","document","tools"],"max_output":512}]
         });
         let live = |v: &Value| serde_json::from_value::<AiQuota>(v.clone()).unwrap();
         let chunks = vec![
@@ -345,25 +345,68 @@ mod tests {
                 data: "sample".into(),
             }],
         ];
-        let basic = live(&quota).available_model("basic")?;
+        let basic = live(&quota).available_model(AiProvider::ManagedDeepseek, "basic")?;
         assert!(basic.check_chunks(&chunks[..1]).is_ok());
         assert!(basic.check_chunks(&chunks).is_err());
         assert!(basic.require_tools().is_err());
-        let full = live(&quota).available_model("full")?;
+        let full = live(&quota).available_model(AiProvider::ManagedGemini, "full")?;
+        assert!(
+            live(&quota)
+                .available_model(AiProvider::ManagedGpt, "full")
+                .is_err()
+        );
+        assert!(
+            live(&quota)
+                .available_model(AiProvider::Grok, "full")
+                .is_err()
+        );
         full.check_chunks(&chunks)?;
         full.require_tools()?;
-        assert!(live(&quota).available_model("missing").is_err());
+        assert!(
+            live(&quota)
+                .available_model(AiProvider::ManagedGemini, "missing")
+                .is_err()
+        );
         for field in ["paused", "exhausted"] {
             quota[field] = json!(true);
-            assert!(live(&quota).available_model("full").is_err());
+            assert!(
+                live(&quota)
+                    .available_model(AiProvider::ManagedGemini, "full")
+                    .is_err()
+            );
             quota[field] = json!(false);
         }
         Ok(())
     }
 
     #[test]
+    fn all_managed_families_use_the_fixed_route_and_distinct_history_ids() -> Result<()> {
+        for (provider, family) in [
+            (AiProvider::ManagedDeepseek, "deepseek"),
+            (AiProvider::ManagedGpt, "gpt"),
+            (AiProvider::ManagedGrok, "grok"),
+            (AiProvider::ManagedGemini, "gemini"),
+        ] {
+            assert_eq!(provider.family(), Some(family));
+            assert_eq!(provider.as_str(), format!("managed_{family}"));
+            assert_eq!(serde_json::to_value(provider)?, provider.as_str());
+            assert_eq!(provider.default_base(), AiProvider::MANAGED_BASE);
+            assert!(
+                provider
+                    .base_url(Some("https://untrusted.invalid"))
+                    .is_err()
+            );
+            assert!(!provider.supports_web_search("grok-4.7", None));
+        }
+        for local in [AiProvider::OpenAi, AiProvider::DeepSeek, AiProvider::Grok] {
+            assert!(!local.is_managed());
+        }
+        Ok(())
+    }
+
+    #[test]
     fn replay_only_requested_local_tools() -> Result<()> {
-        let provider = AiProvider::OpenUrain;
+        let provider = AiProvider::ManagedGemini;
         let http = provider_client(Duration::from_secs(1))?;
         let base = provider.base_url(None)?;
         let tools = [

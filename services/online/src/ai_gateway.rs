@@ -332,7 +332,7 @@ mod tests {
         let quota:AiQuota = serde_json::from_value(json!({
             "used_percent":10.5,"reserved_percent":0,"reset_at":"2026-12-21T00:00:00+08:00",
             "paused":false,"exhausted":false,"weekly":25,"providers":["private"],
-            "models":[{"id":"general","name":"General","capabilities":[],"max_output":300,"input_rate":1}]
+            "models":[{"id":"general","name":"General","family":"gemini","capabilities":[],"max_output":300,"input_rate":1}]
         })).unwrap();
         let encoded = serde_json::to_string(&quota).unwrap();
         for hidden in ["weekly", "private", "input_rate"] {

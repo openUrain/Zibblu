@@ -57,16 +57,16 @@ pub enum AiAgentTurn {
 
 impl AiProvider {
     pub fn supports_image_input(self) -> bool {
-        matches!(self, Self::OpenUrain | Self::OpenAi | Self::Grok)
+        self.is_managed() || matches!(self, Self::OpenAi | Self::Grok)
     }
 
     pub fn supports_native_pdf_input(self) -> bool {
-        matches!(self, Self::OpenAi | Self::OpenUrain)
+        self.is_managed() || self == Self::OpenAi
     }
 
     pub fn default_base(self) -> &'static str {
         match self {
-            Self::OpenUrain => "https://zibblu-api.openurain.com/v2/ai/",
+            Self::ManagedDeepseek | Self::ManagedGpt | Self::ManagedGrok | Self::ManagedGemini => Self::MANAGED_BASE,
             Self::OpenAi => "https://api.openai.com/v1/",
             Self::DeepSeek => "https://api.deepseek.com/",
             Self::Grok => "https://api.x.ai/v1/",
@@ -76,7 +76,7 @@ impl AiProvider {
     pub fn base_url(self, custom: Option<&str>) -> Result<Url> {
         let custom = custom.map(str::trim).filter(|url| !url.is_empty());
         ensure!(
-            self != Self::OpenUrain || custom.is_none(),
+            !self.is_managed() || custom.is_none(),
             "The openUrain AI address is fixed."
         );
         let raw = custom.unwrap_or_else(|| self.default_base());
@@ -99,9 +99,10 @@ impl AiProvider {
     }
 
     pub async fn discover_models(self, base: &Url, key: &str) -> Result<ModelDiscovery> {
-        if self == Self::OpenUrain {
+        if self.is_managed() {
             let quota = gateway::quota(base, key).await?;
-            return Ok(ModelDiscovery { authenticated: true, models: quota.models.into_iter().map(|m| m.id).collect() });
+            return Ok(ModelDiscovery { authenticated: true, models: quota.models.into_iter()
+                .filter(|m| self.family() == Some(m.family.as_str())).map(|m| m.id).collect() });
         }
         let http = provider_client(Duration::from_secs(15))?;
         let response = http
@@ -146,7 +147,7 @@ impl AiProvider {
     ) -> Result<String> {
         let http = provider_client(Duration::from_secs(120))?;
         let request = self.request_parts(&http, base, model, key, &parts, effort)?;
-        if self == Self::OpenUrain {
+        if self.is_managed() {
             return gateway::answer(&exchange_bytes(&http, request, cancel).await?);
         }
         exchange(&http, request, cancel).await
@@ -165,7 +166,7 @@ impl AiProvider {
         ensure!(serde_json::to_vec(input)?.len() <= MAX_INPUT_BYTES,
             "AI retrieval reached its context limit. Ask a narrower question.");
         let http = provider_client(Duration::from_secs(120))?;
-        if self == Self::OpenUrain {
+        if self.is_managed() {
             let request = gateway::agent_request(&http, base, key, model, input, tools, require_tool)?;
             let response = http.execute(request).await.map_err(|_| anyhow::anyhow!("Could not reach openUrain AI"))?;
             return gateway::turn(&response_body(response).await?, tools, require_tool);
@@ -239,7 +240,7 @@ impl AiProvider {
         effort: Option<&str>,
     ) -> Result<Request> {
         ensure!(!parts.is_empty(), "AI request requires at least one input part");
-        if self == Self::OpenUrain {
+        if self.is_managed() {
             return gateway::selection(http, base, key, model, parts);
         }
         ensure!(!parts.iter().any(|p| matches!(p, AiInputPart::InputAudio { .. })), "Audio requires openUrain AI");

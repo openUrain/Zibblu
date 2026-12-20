@@ -2,7 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import type { Message } from "./api";
 import type { AppLanguage } from "./locale";
 
-export type AiProvider = "open_urain" | "open_ai" | "deep_seek" | "grok";
+export const managedProviders = ["managed_deepseek", "managed_gpt", "managed_grok", "managed_gemini"] as const;
+export const personalProviders = ["open_ai", "deep_seek", "grok"] as const;
+export type ManagedProvider = typeof managedProviders[number];
+export type AiProvider = ManagedProvider | typeof personalProviders[number];
+export function managed(provider: AiProvider): provider is ManagedProvider {
+  return provider.startsWith("managed_");
+}
 export type Assistant = { provider: AiProvider; name: string; model: string; base_url?: string | null };
 export type AiTerms = { text: string; accepted: boolean };
 export type AiFile = { id: string; name: string; bytes: number };
@@ -65,11 +71,24 @@ export type AiReply = {
 export type PlatformQuota = {
   used_percent: number; reserved_percent: number; product_percent?: number | null;
   reset_at: string; paused: boolean; exhausted: boolean; default_model: string | null;
-  models: { id: string; name: string; capabilities: string[]; max_output: number }[];
+  models: { id: string; name: string; family: string; capabilities: string[]; max_output: number }[];
 };
 
+export function familyModels(quota: PlatformQuota | undefined, provider: AiProvider) {
+  return quota?.models.filter(item => "managed_" + item.family === provider) ?? [];
+}
+
+export function familyModel(quota: PlatformQuota | undefined, provider: AiProvider, previous?: string) {
+  const options = familyModels(quota, provider);
+  return options.find(item => item.id === previous) ?? options.find(item => item.id === quota?.default_model) ?? options[0];
+}
+
+const accountRoute = { model: "", base: "https://zibblu-api.openurain.com/v2/ai/" };
 export const aiProviders = {
-  open_urain: { label: "openUrain", name: "assistant", model: "", base: "https://zibblu-api.openurain.com/v2/ai/", icon: "openurain-mark.webp" },
+  managed_deepseek: { ...accountRoute, label: "DeepSeek", name: "deepseek", icon: "deepseek.svg" },
+  managed_gpt: { ...accountRoute, label: "GPT", name: "gpt", icon: "openai.svg" },
+  managed_grok: { ...accountRoute, label: "Grok", name: "grok", icon: "grok.svg" },
+  managed_gemini: { ...accountRoute, label: "Gemini", name: "gemini", icon: "gemini.svg" },
   open_ai: { label: "OpenAI", name: "openai", model: "gpt-5.4-mini", base: "https://api.openai.com/v1/", icon: "openai.svg" },
   deep_seek: { label: "DeepSeek", name: "deepseek", model: "deepseek-flash", base: "https://api.deepseek.com/", icon: "deepseek.svg" },
   grok: { label: "Grok (xAI)", name: "grok", model: "grok-4.7", base: "https://api.x.ai/v1/", icon: "grok.svg" },

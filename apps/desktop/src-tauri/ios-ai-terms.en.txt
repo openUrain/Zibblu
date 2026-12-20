@@ -2,7 +2,7 @@ Zibblu iOS AI Terms and Privacy Notice · Version 3
 
 To ask an AI assistant in an ordinary chat, review the question, configured provider and data selected for that request. You choose which ordinary messages and files to include. Your selection applies only to that request.
 
-With openUrain AI, Zibblu uses your current Account sign-in to load models and weekly usage. When you ask a question, Zibblu Online and the openUrain AI Gateway forward it and the data authorized for this task (including selected images, documents and WAV or MP3 audio) to the model provider. The Gateway records usage against your shared weekly quota. By default it does not store questions, responses or attachment contents. The provider processes data under its own terms. Replies in this mode stay on your device.
+For platform models, Zibblu uses your current openUrain Account sign-in to load models and weekly usage. When you ask a question, Zibblu Online and the openUrain AI Gateway forward it and the data authorized for this task (including selected images, documents and WAV or MP3 audio) to the model provider. The Gateway records usage against your shared weekly quota. By default it does not store questions, responses or attachment contents. The provider processes data under its own terms. Replies in this mode stay on your device.
 
 For a provider you configure yourself, Zibblu sends your API key to that endpoint to list models or submit questions. That provider processes the authorized data under its own terms and may charge for usage.
 

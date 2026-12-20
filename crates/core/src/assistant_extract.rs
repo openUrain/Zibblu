@@ -193,10 +193,10 @@ pub fn check_supported_attachment_for_provider(
     check_supported_attachment(attachment)?;
     let kind = classify_attachment(attachment)?;
     let audio = matches!(kind, SupportedAttachmentKind::Mp3 | SupportedAttachmentKind::Wav);
-    if audio && provider != AiProvider::OpenUrain {
+    if audio && !provider.is_managed() {
         return Err(ExtractError::UnsupportedFileFormat(attachment.name.clone()));
     }
-    if provider == AiProvider::OpenUrain
+    if provider.is_managed()
         && (audio || kind.mime().starts_with("image/"))
         && attachment.size > MAX_PLATFORM_MEDIA_BYTES {
         return Err(ExtractError::Other(anyhow::anyhow!("openUrain AI accepts images and audio up to 8 MiB.")));
@@ -268,7 +268,7 @@ pub fn extract_attachment(
         SupportedAttachmentKind::ImageJpeg
         | SupportedAttachmentKind::ImagePng
         | SupportedAttachmentKind::ImageWebp => {
-            let max = if provider == AiProvider::OpenUrain { MAX_PLATFORM_MEDIA_BYTES } else { MAX_AI_IMAGE_BYTES };
+            let max = if provider.is_managed() { MAX_PLATFORM_MEDIA_BYTES } else { MAX_AI_IMAGE_BYTES };
             let bytes = read_bounded(file, max, &attachment.name)?;
             validate_image_magic(kind, &bytes, &attachment.name)?;
             let mime = kind.mime();
@@ -317,7 +317,7 @@ pub fn extract_attachment(
             if !bytes.starts_with(b"%PDF-") {
                 return Err(ExtractError::UnsupportedFileFormat(attachment.name.clone()));
             }
-            let pdf_limit = if provider == AiProvider::OpenUrain { MAX_PLATFORM_MEDIA_BYTES } else { MAX_AI_NATIVE_PDF_BYTES };
+            let pdf_limit = if provider.is_managed() { MAX_PLATFORM_MEDIA_BYTES } else { MAX_AI_NATIVE_PDF_BYTES };
             if provider.supports_native_pdf_input() && bytes.len() as u64 <= pdf_limit {
                 return Ok(ExtractedAttachment::NativePdf {
                     name: attachment.name.clone(),
@@ -2303,15 +2303,15 @@ mod tests {
             let file = fixture_attachment(name, bytes.len() as u64);
             let path = dir.path().join(name);
             std::fs::write(&path, bytes)?;
-            let extracted = extract_attachment(&path, &file, AiProvider::OpenUrain)?;
+            let extracted = extract_attachment(&path, &file, AiProvider::ManagedGemini)?;
             let requests = build_chunked_requests("question", &[], &[], &[extracted])?;
             assert!(matches!(&requests.requests[0][1], AiInputPart::InputAudio { format,data }
                 if format == expected && STANDARD.decode(data).unwrap() == bytes));
             assert!(extract_attachment(&path, &file, AiProvider::OpenAi).is_err());
             std::fs::write(&path, b"\x89PNG\r\n\x1a\n")?;
-            assert!(extract_attachment(&path, &file, AiProvider::OpenUrain).is_err());
+            assert!(extract_attachment(&path, &file, AiProvider::ManagedGemini).is_err());
             let too_big = fixture_attachment(name, MAX_PLATFORM_MEDIA_BYTES + 1);
-            assert!(check_supported_attachment_for_provider(&too_big,AiProvider::OpenUrain).is_err());
+            assert!(check_supported_attachment_for_provider(&too_big,AiProvider::ManagedGemini).is_err());
         }
         Ok(())
     }

@@ -140,7 +140,7 @@ fn platform_session(client: &Client) -> Result<&str> {
 pub(crate) async fn ai_platform_quota(state: State<'_, Desktop>) -> CommandResult<zibblu_core::AiQuota> {
     crate::ai_terms::after_acceptance(state.data_dir(), async {
         let client = state.client().await?;
-        let quota = AiProvider::OpenUrain.platform_quota(platform_session(&client)?).await?;
+        let quota = zibblu_core::AiQuota::load(platform_session(&client)?).await?;
         if !Arc::ptr_eq(&client, &state.client().await?) {
             return Err(anyhow::anyhow!("The sign-in state changed.").into());
         }
@@ -166,6 +166,17 @@ pub(crate) async fn ai_save_assistant(
         .filter(|url| !url.trim().is_empty())
         .map(|url| provider.base_url(Some(&url)).map(|base| base.to_string()))
         .transpose()?;
+    if provider.is_managed() {
+        crate::ai_terms::require_accepted(state.data_dir())?;
+        if base_url.is_some() || key.is_some() {
+            return Err(anyhow::anyhow!("openUrain AI does not use a custom key or address.").into());
+        }
+        let live = zibblu_core::AiQuota::load(platform_session(&client)?).await?;
+        live.model_for(provider, &model)?;
+        if !Arc::ptr_eq(&client, &state.client().await?) {
+            return Err(anyhow::anyhow!("The sign-in state changed.").into());
+        }
+    }
     let _settings = state.ai.lock().expect("AI state");
     let mut assistants = load_assistants(client.profile_dir())?;
     let result = (|| -> Result<_> {
@@ -184,10 +195,8 @@ pub(crate) async fn ai_save_assistant(
                     || entry.info.name.trim().to_lowercase() != name),
             "That mention name is already in use"
         );
-        let protected_key = if provider == AiProvider::OpenUrain {
+        let protected_key = if provider.is_managed() {
             crate::ai_terms::require_accepted(state.data_dir())?;
-            platform_session(&client)?;
-            ensure!(base_url.is_none() && key.is_none(), "openUrain AI does not use a custom key or address.");
             Vec::new()
         } else if let Some(key) = key.as_ref() {
             protect_key(provider, validated_key(key)?.as_bytes(), true)?
@@ -267,7 +276,7 @@ pub(crate) async fn ai_test_connection(
     crate::ai_terms::after_acceptance(state.data_dir(), async {
         let client = state.client().await?;
         let base = provider.base_url(base_url.as_deref())?;
-        if provider == AiProvider::OpenUrain {
+        if provider.is_managed() {
             if key.is_some() {return Err(anyhow::anyhow!("openUrain AI does not use a custom key or address.").into());}
             let result = provider.discover_models(&base, platform_session(&client)?).await?;
             if !Arc::ptr_eq(&client, &state.client().await?) {
@@ -307,7 +316,7 @@ pub(crate) async fn ai_remove_assistant(
     assistants.retain(|entry| entry.info.provider != provider);
     let stored = store_assistants(client.profile_dir(), &assistants)?;
     #[cfg(any(target_os = "ios", target_os = "android", target_os = "linux"))]
-    if let Some(reference) = removed.filter(|_| provider != AiProvider::OpenUrain) {
+    if let Some(reference) = removed.filter(|_| !provider.is_managed()) {
         delete_key(provider, &reference);
     }
     let _ = app.emit("zibblu-assistant-settings", ());
@@ -871,7 +880,7 @@ pub(crate) async fn ai_prepare(
         let endpoint = selection
             .provider
             .base_url(assistant.info.base_url.as_deref())?
-            .join(if selection.provider == AiProvider::OpenUrain { "chat/completions" } else { "responses" })
+            .join(if selection.provider.is_managed() { "chat/completions" } else { "responses" })
             .context("Invalid AI endpoint")?;
         let prepared = Prepared {
             id,
@@ -945,7 +954,7 @@ async fn start_ai_job(
     }
     let provider = approved.assistant.info.provider;
     let _base = provider.base_url(approved.assistant.info.base_url.as_deref())?;
-    let bytes = if provider == AiProvider::OpenUrain {
+    let bytes = if provider.is_managed() {
         platform_session(&client)?.as_bytes().to_vec()
     } else {
         protect_key(provider, &approved.assistant.protected_key, false)?
@@ -1407,10 +1416,10 @@ async fn run_ai_job(
     let provider = approved.assistant.info.provider;
     let outcome: Result<_> = async {
         ensure_available(&app.state::<Desktop>(), &client, conversation_id, conversation_id).await?;
-        let platform = if provider == AiProvider::OpenUrain {
+        let platform = if provider.is_managed() {
             crate::ai_terms::require_accepted(app.state::<Desktop>().data_dir())?;
-            let quota = run_with_cancel(&mut cancel_rx, &cancelled, provider.platform_quota(&key)).await?;
-            Some(quota.available_model(&approved.assistant.info.model)?)
+            let quota = run_with_cancel(&mut cancel_rx, &cancelled, zibblu_core::AiQuota::load(&key)).await?;
+            Some(quota.available_model(provider, &approved.assistant.info.model)?)
         } else {
             None
         };

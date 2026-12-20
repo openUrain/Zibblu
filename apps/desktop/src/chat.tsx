@@ -6,7 +6,7 @@ import {
 } from "./icons";
 import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
-import { ai, builtinAssistantId } from "./ai-api";
+import { ai, builtinAssistantId, managed } from "./ai-api";
 import { useAiTerms } from "./ai-terms";
 import type { AiReply, Assistant } from "./ai-api";
 import type { ChatAiHistory } from "./chat-ai-history";
@@ -966,7 +966,7 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, transfers, v
                     && <small>{t("Delivery period ended without confirmation.", "发送期限已过，未确认送达。")}</small>}
                   {reply && <>
                     <small className="ai-only-you-badge"><LockKeyhole size={12} aria-hidden="true" />{t("Only visible to you", "仅自己可见")}</small>
-                    {reply.provider !== "open_urain" && <button type="button" className="icon-button" title={shareLabel} aria-label={shareLabel} aria-haspopup="dialog"
+                    {!managed(reply.provider) && <button type="button" className="icon-button" title={shareLabel} aria-label={shareLabel} aria-haspopup="dialog"
                       onClick={() => setSharingReply(reply)}><Share size={17} aria-hidden="true" /></button>}
                     {!fullClient && <button type="button" className="icon-button ai-reply-remove" aria-label={removeLabel} title={removeLabel}
                       aria-haspopup="dialog" onClick={() => setRemoveReply(reply.id)}><Trash2 size={16} aria-hidden="true" /></button>}

@@ -24,6 +24,8 @@
 .ai-provider-icon img { display: block; width: 75%; height: 75%; object-fit: contain; }
 .ai-settings-form { display: grid; gap: 14px; padding: 0; min-width: 0; }
 .ai-editor-fields { display: grid; min-width: 0; gap: 16px; padding: 0; margin: 0; border: 0; }
+.ai-settings .assistant-route { justify-self: end; font-size: 13px; min-height: 36px; color: var(--muted); }
+.mobile .ai-settings .assistant-route { min-height: 44px; }
 .platform-note { line-height: 1.5; color: var(--body); font-size: 14px; }
 .platform-quota { display: grid; gap: 6px; min-width: 0; color: var(--ink); font-size: 14px; }
 .platform-quota > div { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -128,6 +130,14 @@
   display: inline-flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 500;
 }
 .builtin-popover-list { display: grid; gap: 2px; min-width: 0; }
+.builtin-family {
+  display: grid; grid-template-columns: minmax(0, 104px) minmax(0, 1fr); align-items: start; gap: 6px;
+}
+.builtin-family + .builtin-family { border-top: 1px solid var(--line); }
+.builtin-family-name { display: flex; align-items: center; gap: 6px; min-height: 44px; padding-inline-start: 8px; font-size: 13px; font-weight: 500; }
+.builtin-family-name .ai-provider-icon { width: 20px; height: 20px; }
+.builtin-family-models { display: grid; min-width: 0; }
+.builtin-family-models .builtin-popover-item { min-height: 44px; font-size: 13px; }
 .builtin-popover-models { max-height: 192px; overflow: auto; overscroll-behavior: contain; }
 .builtin-popover-item {
   display: flex; align-items: center; gap: 8px; width: 100%; min-height: 36px; padding: 6px 8px;

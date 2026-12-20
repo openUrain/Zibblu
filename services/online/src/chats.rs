@@ -495,7 +495,7 @@ pub(crate) async fn publish_ai_reply(
     Json(input): Json<PublishAiReply>,
 ) -> Result<Json<Publication>> {
     // Legacy sync clients and the M1 schema only know the original providers.
-    if input.provider == zibblu_core::AiProvider::OpenUrain {
+    if input.provider.is_managed() {
         return Err(Error::bad("openUrain AI replies are local to this device."));
     }
     let text = input.text.trim();
