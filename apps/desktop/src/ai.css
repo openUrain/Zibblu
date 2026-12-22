@@ -190,7 +190,7 @@
 @supports not (position-area: block-start span-inline-start) {
   .builtin-effort-popover { inset: auto 14px calc(68px + env(safe-area-inset-bottom)) auto; margin: 0; }
 }
-.builtin-effort-popover:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+:where(html[data-tab-focus]) .builtin-effort-popover:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
 .effort-rail { position: relative; height: 100%; pointer-events: none; }
 .effort-fill, .effort-knob, .effort-rail i { position: absolute; top: 50%; border-radius: 999px; }
 .effort-fill {
@@ -210,7 +210,8 @@
   padding: 4px 10px; border-radius: 12px; font-size: 12px; font-weight: 600; white-space: nowrap;
   color: var(--ink); background: var(--panel); box-shadow: var(--popover-shadow); opacity: 0;
 }
-.builtin-effort-popover:is([data-dragging], :focus-visible) .effort-knob span { opacity: 1; transform: translate(-50%, 0); }
+.builtin-effort-popover[data-dragging] .effort-knob span,
+:where(html[data-tab-focus]) .builtin-effort-popover:focus-visible .effort-knob span { opacity: 1; transform: translate(-50%, 0); }
 .builtin-effort-popover[data-dragging] .effort-knob { transform: translate(-50%, -50%) scale(1.09); }
 @media (forced-colors: active) {
   .effort-fill, .effort-knob, .effort-rail i { forced-color-adjust: none; }

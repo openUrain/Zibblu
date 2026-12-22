@@ -369,7 +369,8 @@ body:has(.video-trimmer) > .app-menu {
   box-shadow: 0 0 0 1px #124239, 0 1px 4px #0619157a;
 }
 .trim-fade-grip:focus-visible { outline: 0; }
-.trim-fade-grip:is(:hover, :focus-visible, :active)::before {
+.trim-fade-grip:is(:hover, :active)::before,
+:where(html[data-tab-focus]) .trim-fade-grip:focus-visible::before {
   background: #67ffdf;
   box-shadow: 0 0 0 2px #152f35, 0 0 0 3px #bffdf1;
 }

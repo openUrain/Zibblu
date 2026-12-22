@@ -141,3 +141,15 @@ test("clicks and touch clear keyboard rings until the next Tab, even when a dial
     else globalThis.document = previous;
   }
 });
+
+test("composite controls only draw keyboard outlines during Tab navigation", async () => {
+  for (const [sheet, selector] of [
+    ["ai", ".builtin-effort-popover:focus-visible"],
+    ["nearby-devices", ".nearby-tile:has(input:focus-visible)"],
+    ["profile", ".profile-swatch:has(input:focus-visible)"],
+    ["video-trimmer", ".trim-fade-grip:focus-visible::before"],
+  ]) {
+    const { code } = await vite.transformRequest("/src/" + sheet + ".css?direct");
+    assert.ok(code.includes(":where(html[data-tab-focus]) " + selector), selector);
+  }
+});
