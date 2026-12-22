@@ -348,19 +348,63 @@ pub struct Publication {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiProvider {
+    // Keep the on-device key identities distinct so old profiles cannot silently change routes.
+    ManagedDeepseek,
+    ManagedGrok,
+    ManagedGemini,
     OpenAi,
     DeepSeek,
     Grok,
 }
 
 impl AiProvider {
+    pub const MANAGED_BASE: &'static str = "https://zibblu-api.openurain.com/v2/ai/";
+
+    pub fn family(self) -> Option<&'static str> {
+        match self {
+            Self::ManagedDeepseek => Some("deepseek"),
+            Self::ManagedGrok => Some("grok"),
+            Self::ManagedGemini => Some("gemini"),
+            Self::OpenAi | Self::Grok | Self::DeepSeek => None,
+        }
+    }
+
+    pub fn is_managed(self) -> bool {
+        self.family().is_some()
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::ManagedDeepseek => "managed_deepseek",
+            Self::ManagedGrok => "managed_grok",
+            Self::ManagedGemini => "managed_gemini",
             Self::OpenAi => "open_ai",
             Self::DeepSeek => "deep_seek",
             Self::Grok => "grok",
         }
     }
+}
+
+/// Explicit public projection. No rates, account token, provider or budget fields.
+#[derive(Serialize, Deserialize)]
+pub struct AiQuota {
+    pub used_percent: f64,
+    pub reserved_percent: f64,
+    pub product_percent: Option<f64>,
+    pub reset_at: String,
+    pub default_model: Option<String>,
+    pub models: Vec<PlatformModel>,
+    pub paused: bool,
+    pub exhausted: bool,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct PlatformModel {
+    pub family: String,
+    pub id: String,
+    pub name: String,
+    pub capabilities: Vec<String>,
+    pub max_output: u32,
 }
 
 #[derive(Serialize, Deserialize)]

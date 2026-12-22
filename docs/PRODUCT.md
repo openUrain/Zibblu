@@ -123,9 +123,14 @@ Rules:
 - Remote-provider use must disclose that selected content and attachments are sent outside Zibblu. Keep credentials in secure local storage rather than source control.
 - Private mode excludes cloud AI. A future on-device AI option needs a separate privacy review.
 - Context is capped at 60 messages and bounded sequential chunking within the single authorized request when large documents require splitting. The scope selector displays the exact outbound snapshot, attachments, and destination before sending.
-- Assistant mention names match case-insensitively and must be unique across configured providers.
+- Assistant mention names keep their original capitalization in settings, suggestions, and chat. Matching and uniqueness checks ignore case across configured providers. For a name saved in lowercase by an earlier version, adjust the capitalization once and save the name again.
 - Submitted `@name` prompts appear beside the sender's avatar, marked **Only visible to you**. Prompts and completed replies reappear in the account's local timeline after restart. The in-chat generation placeholder can be cancelled. **Visible to** shares the selected reply with chosen members. Local prompts and replies can be deleted separately. A shared reply is an ordinary message that its sender can recall within the existing time window.
-- Settings supports testing the API key and listing model IDs through the provider's HTTPS API. Enter a model ID manually when model discovery is unavailable. An advanced base URL can point to a compatible HTTPS Responses API.
+- On Zibblu Online, sign in with openUrain Account and accept the current AI terms. Select an enabled model in Zibblu Assistant. The catalog groups choices under DeepSeek, Grok and Gemini. The platform controls which models appear and marks the default. The same account shares weekly usage across products, with reset time shown in Beijing time.
+- In AI settings choose a family, load the available models and weekly usage, then save a mention name for ordinary chats. The built-in model picker works independently of these mentions. When a model is disabled, refresh the list and explicitly select another. A failed request or expired session cannot switch to a personal key.
+- Replies using shared quota stay on the current device. Web search remains restricted to supported personal connections. Selected or authorized ordinary-chat attachments can include WAV or MP3 audio with a compatible model. The local text picker keeps its existing restrictions.
+- Existing personal connections and self-hosted servers keep their own settings. For a personal connection, Settings supports testing the API key and listing model IDs through the provider's HTTPS API. Enter a model ID manually when model discovery is unavailable. An advanced base URL can point to a compatible HTTPS Responses API.
+
+The [Google Gemini icon](https://github.com/simple-icons/simple-icons/blob/develop/icons/googlegemini.svg) in the model list comes from Simple Icons. Its [license](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md) and the brand owner's applicable terms apply.
 
 ## Brand
 

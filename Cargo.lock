@@ -6952,6 +6952,7 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
+ "zeroize",
  "zibblu-core",
 ]
 

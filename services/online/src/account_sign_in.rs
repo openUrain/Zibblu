@@ -24,6 +24,7 @@ const MAX_GRANTS: usize = 1024;
 
 #[derive(Clone)]
 pub(crate) struct AccountSignIn {
+    pub(crate) ai: Option<crate::ai_gateway::Relay>,
     desktop_client: Option<String>,
     desktop_project: Option<String>,
     ios_client: Option<String>,
@@ -37,6 +38,7 @@ pub(crate) struct AccountSignIn {
 }
 
 struct Grant {
+    access: Option<crate::ai_gateway::Access>,
     user: User,
     challenge: String,
     platform: ClientPlatform,
@@ -103,6 +105,8 @@ impl AccountSignIn {
         }
         let desktop_client = id_env("ZIBBLU_ACCOUNT_OIDC_CLIENT_ID")?;
         let desktop_project = id_env("ZIBBLU_ACCOUNT_OIDC_DESKTOP_PROJECT_ID")?;
+        let ai_project = id_env("ZIBBLU_AI_PROJECT_ID")?;
+        let ai = crate::ai_gateway::Relay::from_env(ai_project.as_deref())?;
         let ios_client = id_env("ZIBBLU_ACCOUNT_OIDC_IOS_CLIENT_ID")?;
         let android_client = id_env("ZIBBLU_ACCOUNT_OIDC_ANDROID_CLIENT_ID")?;
         anyhow::ensure!(
@@ -119,8 +123,13 @@ impl AccountSignIn {
         .flatten()
         .collect();
         if configured.is_empty() {
+            anyhow::ensure!(ai.is_none(), "AI service requires Account sign-in");
             return Ok(None);
         }
+        anyhow::ensure!(
+            ai_project.as_ref().is_none_or(|p| !configured.contains(&p)),
+            "AI and Account client/project IDs must be distinct"
+        );
         anyhow::ensure!(
             configured
                 .iter()
@@ -134,6 +143,7 @@ impl AccountSignIn {
             .timeout(Duration::from_secs(8))
             .build()?;
         Ok(Some(Self {
+            ai,
             desktop_client,
             desktop_project,
             ios_client,
@@ -204,11 +214,15 @@ pub(crate) async fn start(
     let state = random_value();
     let nonce = random_value();
     let mut url = reqwest::Url::parse(AUTH_URL).map_err(|_| Error::internal())?;
+    let scope = config.ai.as_ref().map_or_else(
+        || "openid email".to_owned(),
+        |ai| format!("openid email urn:zitadel:iam:org:project:id:{}:aud", ai.project),
+    );
     url.query_pairs_mut().extend_pairs([
         ("client_id", client_id),
         ("redirect_uri", input.platform.account_callback()),
         ("response_type", "code"),
-        ("scope", "openid email"),
+        ("scope", &scope),
         ("state", &state),
         ("nonce", &nonce),
         ("code_challenge", &input.challenge),
@@ -241,6 +255,8 @@ pub(crate) async fn start(
 #[derive(Deserialize)]
 struct TokenResponse {
     id_token: String,
+    access_token: Option<String>,
+    expires_in: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -539,6 +555,11 @@ pub(crate) async fn finish(
     grants.insert(
         grant.clone(),
         Grant {
+            access: config.ai.as_ref().and_then(|_| {
+                crate::ai_gateway::Access::new(
+                    token.access_token?, token.expires_in?, claims.sub, user.id,
+                )
+            }),
             user: user.clone(),
             challenge,
             platform: pending.platform,
@@ -616,6 +637,9 @@ pub(crate) async fn redeem(
         Err(error) => return Err(error),
     };
     tx.commit().await?;
+    if let (Some(ai), Some(access)) = (config.ai.as_ref(), grant.access) {
+        ai.bind(Sha256::digest(session.token.as_bytes()).to_vec(), access);
+    }
     Ok(Json(session))
 }
 
@@ -633,6 +657,7 @@ mod tests {
         let db = sqlx::PgPool::connect(&std::env::var("ZIBBLU_TEST_DATABASE_URL")?).await?;
         sqlx::migrate!().run(&db).await?;
         let config = AccountSignIn {
+            ai: None,
             desktop_client: Some("retired-device-fixture".into()),
             desktop_project: None,
             ios_client: None,
@@ -686,6 +711,7 @@ mod tests {
         config.grants.lock().unwrap().insert(
             grant.clone(),
             Grant {
+                access: None,
                 user,
                 challenge: URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
                 platform: ClientPlatform::Windows,
@@ -824,3 +850,7 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(test, unix))]
+#[path = "ai_roundtrip.rs"]
+mod ai_roundtrip;

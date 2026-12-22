@@ -5,12 +5,11 @@ import { PreviewWait } from "./preview-wait";
 import { MessageCircle, X } from "./icons";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { ai, builtinAssistantId } from "./ai-api";
-import type { Assistant } from "./ai-api";
 import { useChatAiHistory } from "./chat-ai-history";
 import { api, errorMessage, isExpired } from "./api";
 import type { AddDraftsResult, Directory, Draft, DropOffer, Profile, SyncUpdate, Transfer, User } from "./api";
 import { ChatView } from "./chat";
-import { builtinAssistantName, useBuiltinRemark } from "./ai";
+import { builtinAssistantName, useAssistantDirectory, useBuiltinRemark } from "./ai";
 import { BuiltinAssistant } from "./builtin-assistant";
 import { ChatHistoryCache } from "./chat-history-cache";
 import { Blank, People, ServerClockOffset, chatName } from "./common";
@@ -44,7 +43,8 @@ export function ChatWindow() {
     avatars: {},
     read_receipts: false,
   });
-  const [assistants, setAssistants] = useState<Assistant[]>([]);
+  const aiDirectory = useAssistantDirectory();
+  const { assistants } = aiDirectory;
   const aiHistory = useChatAiHistory(session?.conversation_id);
   const [recalled, setRecalled] = useState<ReadonlySet<number>>(new Set());
   const [hidden, setHidden] = useState<ReadonlySet<number>>(new Set());
@@ -74,19 +74,6 @@ export function ChatWindow() {
       });
     return () => {
       active = false;
-    };
-  }, []);
-
-  useEffect(() => {
-    let active = true;
-    const refreshSettings = () => void ai.assistants().then(value => {
-      if (active) setAssistants(value);
-    }).catch(() => {});
-    refreshSettings();
-    const unlisten = listen("zibblu-assistant-settings", refreshSettings);
-    return () => {
-      active = false;
-      void unlisten.then(stop => stop());
     };
   }, []);
 
@@ -403,7 +390,7 @@ export function ChatWindow() {
                 <PreviewWait label={t("Loading chat", "正在加载聊天")} />
               </section>
             ) : conversationId === builtinAssistantId ? (
-              <BuiltinAssistant own={session.user} hidden={hidden} recalled={recalled} assistants={assistants} chats={directory.conversations}
+              <BuiltinAssistant server={session.server} own={session.user} hidden={hidden} recalled={recalled} assistants={assistants} chats={directory.conversations}
                 {...aiHistory.history} refresh={refresh}
                 back={() => void appWindow.close()} settings={() => void ai.openBuiltinSettings().catch(error => setFailure(errorMessage(error)))} />
             ) : active ? (
@@ -425,6 +412,8 @@ export function ChatWindow() {
                 openPrivate={() => setFailure(t("Open private chats in the main window.", "请在主窗口打开私密聊天。"))}
                 aiChat={{
                   assistants,
+                  loadingAssistants: aiDirectory.loading,
+                  retryAssistants: aiDirectory.failure ? aiDirectory.retry : undefined,
                   settings: () => setFailure(t("Manage assistants in Settings in the main window.", "请从主窗口的设置管理 AI 助理。")),
                   ...aiHistory.history,
                   cancelJob: id => {

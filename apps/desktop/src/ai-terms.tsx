@@ -8,21 +8,21 @@ import { actions, appLanguage, t } from "./locale";
 export const aiTermsLabel = () => t("AI terms and privacy", "AI 条款与隐私说明");
 
 export function useAiTerms(onDecline?: () => void) {
-  const [reviewing, setReviewing] = useState(false);
+  const [reviewing, setReviewing] = useState<{ showModels?: () => void }>();
   return {
-    async requireAcceptance(isCurrent?: () => boolean) {
+    async requireAcceptance(isCurrent?: () => boolean, showModels?: () => void) {
       const { accepted } = await ai.terms(appLanguage());
       if (isCurrent && !isCurrent()) return false;
       if (accepted) return true;
-      setReviewing(true);
+      setReviewing({ showModels });
       return false;
     },
-    review: () => setReviewing(true),
-    dialog: reviewing ? <AiTermsDialog close={() => setReviewing(false)} onDecline={onDecline} /> : null,
+    review: () => setReviewing({}),
+    dialog: reviewing ? <AiTermsDialog close={() => setReviewing(undefined)} showModels={reviewing.showModels} onDecline={onDecline} /> : null,
   };
 }
 
-export function AiTermsDialog({ close, onDecline }: { close: () => void; onDecline?: () => void }) {
+export function AiTermsDialog({ close, onDecline, showModels }: { close: () => void; onDecline?: () => void; showModels?: () => void }) {
   const language = appLanguage();
   const [terms, setTerms] = useState<AiTerms>();
   const [busy, setBusy] = useState(false);
@@ -38,7 +38,12 @@ export function AiTermsDialog({ close, onDecline }: { close: () => void; onDecli
     if (!terms || terms.accepted || busy) return;
     setBusy(true);
     setFailure("");
-    try { await ai.acceptTerms(terms.text); close(); }
+    try {
+      await ai.acceptTerms(terms.text);
+      close();
+      // Only resume a read of the catalog. Sending and saving need their own action.
+      showModels?.();
+    }
     catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(false); }
   }
