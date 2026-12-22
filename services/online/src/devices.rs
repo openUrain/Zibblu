@@ -104,11 +104,25 @@ pub(crate) async fn enroll(
 }
 
 pub(crate) async fn identity(State(app): State<App>, auth: Auth) -> Result<Json<DeviceSession>> {
-    let mut connection = app.db.acquire().await?;
-    renew_mobile_session(&mut connection, &auth).await?;
+    let mut connection = app.db.begin().await?;
+    // A successful restore counts as device activity even without a sync page.
+    let active = sqlx::query(
+        "UPDATE m1_devices SET last_seen_at = clock_timestamp(),
+             active_until = clock_timestamp() + make_interval(secs => $2::int)
+         WHERE id = $1 AND retired_at IS NULL AND coalesce(active_until > clock_timestamp(), true)",
+    )
+    .bind(auth.device_id)
+    .bind(app.retention.device_idle_secs)
+    .execute(&mut *connection)
+    .await?;
+    if active.rows_affected() == 0 {
+        return Err(Error::unauthorized());
+    }
+    renew_session(&mut connection, &auth).await?;
     let (handle, cursor) = sqlx::query_as(
         "SELECT a.handle, d.cursor FROM accounts a JOIN m1_devices d ON d.account_id = a.id WHERE d.id = $1",
     ).bind(auth.device_id).fetch_one(&mut *connection).await?;
+    connection.commit().await?;
     Ok(Json(DeviceSession {
         user: zibblu_core::User {
             id: auth.user_id,
@@ -119,12 +133,18 @@ pub(crate) async fn identity(State(app): State<App>, auth: Auth) -> Result<Json<
     }))
 }
 
-pub(crate) async fn renew_mobile_session(db: &mut PgConnection, auth: &Auth) -> Result<()> {
-    if matches!(auth.platform.as_str(), "android" | "ios") {
-        sqlx::query("UPDATE sessions SET expires_at = clock_timestamp() + interval '90 days'
-            WHERE token_hash = $1 AND expires_at > clock_timestamp() AND expires_at < clock_timestamp() + interval '89 days'")
-            .bind(&auth.token_hash).execute(db).await?;
-    }
+pub(crate) async fn renew_session(db: &mut PgConnection, auth: &Auth) -> Result<()> {
+    auth.require(&mut *db).await?;
+    sqlx::query(
+        "UPDATE sessions
+            SET expires_at = least(statement_timestamp() + interval '720 hours', absolute_expires_at)
+          WHERE token_hash = $1 AND expires_at > clock_timestamp()
+            AND absolute_expires_at > clock_timestamp()
+            AND expires_at < least(statement_timestamp() + interval '720 hours', absolute_expires_at)",
+    )
+    .bind(&auth.token_hash)
+    .execute(db)
+    .await?;
     Ok(())
 }
 

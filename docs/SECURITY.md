@@ -64,7 +64,7 @@ The desktop resolves and verifies the destination before each hop, pins the veri
 - Bound file sizes/resources, validate transfers, apply integrity checks and avoid overwriting unrelated destination files.
 - Clearly distinguish privacy expectations of normal server-assisted traffic and LAN-only temporary traffic.
 
-M1 使用 Argon2id 保存密码摘要。服务端保存会话令牌和安装设备凭据的摘要，并将会话绑定至账号、平台、有效设备及当前 feed epoch。Windows 和 Linux 会话有效期为七天。Android 和 iOS 会话有效期为 90 天，在恢复或同步确认时续期，并受服务端设备闲置与退役策略约束。同平台重新登录会撤销前一个令牌。旧客户端缺省平台按 Windows 处理。迁移保留每个账号最近的有效旧会话及所有设备和投递记录。
+M1 使用 Argon2id 保存密码摘要。服务端保存会话令牌和安装设备凭据的摘要，并将会话绑定至账号、平台、有效设备及当前 feed epoch。Windows、Linux、Android 和 iOS 的会话在连续闲置 30 天后失效，打开恢复或同步确认时自动续期。自签发起满 365 天必须重新登录，设备退役和账号撤销仍立即生效。旧会话缺少签发时间，桌面端按原有效期推算签发时间，移动端以最近一次签发或续期为基准，已失效的会话不会恢复。同平台重新登录会撤销前一个令牌。旧客户端缺省平台按 Windows 处理。迁移保留每个账号最近的有效旧会话及所有设备和投递记录。
 
 Windows 通过用户范围 DPAPI 保存凭据，Linux 使用桌面 Secret Service，Android 使用 Android Keystore，iOS 使用 Keychain。WebView 只收到账号卡片字段。客户端恢复会话时先向原服务校验身份和设备，再打开本地资料。桌面端在同一用户的受保护存储中按服务源、账号 ID 保存多份登录凭据。选头像或确认已保存身份均须向对应服务验证。输入建议只读当前服务器的已存身份，不另存密码。切换账号保留原凭据。退出登录移除当前凭据并尝试撤销在线会话，忘记账号只移除该条本机快捷登录。退役会撤销该设备的会话和投递任务。
 

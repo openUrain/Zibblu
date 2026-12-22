@@ -283,7 +283,7 @@ pub(crate) async fn ack(
     .bind(app.retention.device_idle_secs)
     .execute(&mut *tx)
     .await?;
-    crate::devices::renew_mobile_session(&mut tx, &auth).await?;
+    crate::devices::renew_session(&mut tx, &auth).await?;
     tx.commit().await?;
     Ok(Json(SyncPosition { cursor: page }))
 }

@@ -196,10 +196,11 @@ struct Auth {
 }
 
 const ACTIVE_SESSION: &str =
-    "SELECT s.account_id, floor(extract(epoch FROM s.expires_at))::BIGINT, s.device_id, s.platform
+    "SELECT s.account_id, floor(extract(epoch FROM least(s.expires_at, s.absolute_expires_at)))::BIGINT, s.device_id, s.platform
      FROM sessions s JOIN accounts a ON a.id = s.account_id
      JOIN m1_devices d ON d.id = s.device_id JOIN m1_feed f ON f.epoch = d.epoch
      WHERE s.token_hash = $1 AND s.expires_at > clock_timestamp()
+       AND s.absolute_expires_at > clock_timestamp()
        AND a.revoked_at IS NULL AND d.retired_at IS NULL AND coalesce(d.active_until > clock_timestamp(), true)";
 
 impl Auth {

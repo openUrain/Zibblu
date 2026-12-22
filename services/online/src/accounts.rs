@@ -157,8 +157,8 @@ pub(crate) async fn issue_session(
         .execute(&mut *db)
         .await?;
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    sqlx::query("INSERT INTO sessions (token_hash, account_id, device_id, platform, expires_at)
-        VALUES ($1,$2,$3,$4,clock_timestamp() + CASE WHEN $4 IN ('android', 'ios') THEN interval '90 days' ELSE interval '7 days' END)")
+    sqlx::query("INSERT INTO sessions (token_hash, account_id, device_id, platform)
+        VALUES ($1,$2,$3,$4)")
         .bind(Sha256::digest(token.as_bytes()).as_slice())
         .bind(user.id)
         .bind(device_id)
