@@ -6,7 +6,7 @@ import {
 } from "./icons";
 import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
-import { ai, builtinAssistantId } from "./ai-api";
+import { ai, assistantMention, builtinAssistantId, managed } from "./ai-api";
 import { useAiTerms } from "./ai-terms";
 import type { AiReply, Assistant } from "./ai-api";
 import type { ChatAiHistory } from "./chat-ai-history";
@@ -183,6 +183,7 @@ export function ChatList({ chats, drafts, own, selected, open, newChat, addConta
 
 type ChatAssistants = ChatAiHistory & {
   assistants: Assistant[]; settings: () => void;
+  loadingAssistants: boolean; retryAssistants?: () => void;
   cancelJob: (jobId: string) => void;
   dismissJob: (jobId: string) => void;
   dismiss: (id: string) => void;
@@ -966,8 +967,8 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, transfers, v
                     && <small>{t("Delivery period ended without confirmation.", "发送期限已过，未确认送达。")}</small>}
                   {reply && <>
                     <small className="ai-only-you-badge"><LockKeyhole size={12} aria-hidden="true" />{t("Only visible to you", "仅自己可见")}</small>
-                    <button type="button" className="icon-button" title={shareLabel} aria-label={shareLabel} aria-haspopup="dialog"
-                      onClick={() => setSharingReply(reply)}><Share size={17} aria-hidden="true" /></button>
+                    {!managed(reply.provider) && <button type="button" className="icon-button" title={shareLabel} aria-label={shareLabel} aria-haspopup="dialog"
+                      onClick={() => setSharingReply(reply)}><Share size={17} aria-hidden="true" /></button>}
                     {!fullClient && <button type="button" className="icon-button ai-reply-remove" aria-label={removeLabel} title={removeLabel}
                       aria-haspopup="dialog" onClick={() => setRemoveReply(reply.id)}><Trash2 size={16} aria-hidden="true" /></button>}
                   </>}
@@ -1097,9 +1098,10 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
   const textarea = useRef<HTMLTextAreaElement>(null);
   const clipboardFileCheck = useRef<Promise<boolean> | undefined>(undefined);
   const menuId = useId();
-  const mention = /^\s*@([\p{L}\p{N}_-]*)(?=\s|$)/u.exec(draft);
-  const prefix = mention?.[1].toLowerCase() ?? "";
-  const prompt = mention ? draft.slice(mention[0].length).trim() : draft.trim();
+  const mention = assistantMention(draft);
+  const prefix = mention?.prefix ?? "";
+  const prompt = mention?.prompt ?? draft.trim();
+  const waitingForAssistants = !quote && !!mention && (aiChat.loadingAssistants || !!aiChat.retryAssistants);
   const matches = aiChat.assistants.filter(entry => entry.name.toLowerCase() === prefix);
   const assistant = !quote && matches.length === 1 ? matches[0] : undefined;
   const ambiguous = !quote && matches.length > 1;
@@ -1168,7 +1170,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
     event.preventDefault();
     const text = draft.trim();
     const pendingAttachments = attachments;
-    if (oversized || sending || checkingImage || request || ambiguous || quoteUnavailable || (!text && pendingAttachments.length === 0)) return;
+    if (oversized || sending || checkingImage || request || waitingForAssistants || ambiguous || quoteUnavailable || (!text && pendingAttachments.length === 0)) return;
     if (desktop) textarea.current?.focus({ preventScroll: true });
     if (assistant) {
       if (pendingAttachments.length > 0) {
@@ -1291,8 +1293,14 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
     }}>
       {(failure || oversized) && <div className="inline-error" role="alert">{oversized
         ? t("Text too long. Shorten it and try again.", "内容太长，请缩短后再发。") : failure}</div>}
+      {waitingForAssistants && <div className="ai-history-notice" role="status">
+        {aiChat.loadingAssistants ? t("Loading assistants…", "正在读取助理…") : <>
+          {t("Can't load assistants.", "暂时无法读取助理。")}
+          <button type="button" className="text-button" onClick={aiChat.retryAssistants}>{t("Retry", "重试")}</button>
+        </>}
+      </div>}
       {ambiguous && <p className="inline-error" role="alert">{t("Two or more assistants share this name. Rename one in Settings.", "助理重名了，请在设置中修改名称。")}</p>}
-      {menu && <AssistantMenu id={menuId} assistants={suggestions} active={menuIndex}
+      {menu && !waitingForAssistants && <AssistantMenu id={menuId} assistants={suggestions} active={menuIndex}
         choose={choose} settings={aiChat.settings} />}
       <div className="composer-box">
         {attachments.length > 0 && <div className="composer-drafts" role="list" aria-label={t("Unsent attachments", "待发附件")}>
@@ -1314,7 +1322,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
         <ComposerInput inputRef={textarea} id={menuId + "-message"}
           label={chooseContext ? t("Ask AI", "问 AI") : t("Message", "消息")}
           sendLabel={sendLabel} sending={sending}
-          sendDisabled={(!draft.trim() && attachments.length === 0) || ambiguous || quoteUnavailable || oversized || checkingImage || (!!assistant && (!view || !prompt))}
+          sendDisabled={(!draft.trim() && attachments.length === 0) || waitingForAssistants || ambiguous || quoteUnavailable || oversized || checkingImage || (!!assistant && (!view || !prompt))}
           {...(chooseContext ? { variant: "scope" } : { variant: "chat", attach: {
             label: attachLabel, disabled: preparing || sending,
             expanded: mobile ? undefined : toolsAnchor?.classList.contains("composer-plus") ?? false,
@@ -1331,7 +1339,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
             setDraft(previous => ({ ...previous, text: value, nonce: undefined }));
             const input = event.nativeEvent as InputEvent;
             const typedAt = input.inputType === "insertText" && input.data === "@";
-            setMenu((menu || typedAt) && /^\s*@[\p{L}\p{N}_-]*$/u.test(value));
+            setMenu((menu || typedAt) && !!assistantMention(value)?.editing);
             setMenuIndex(0);
           }}
           onPaste={event => {

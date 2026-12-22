@@ -104,11 +104,24 @@ pub(crate) async fn enroll(
 }
 
 pub(crate) async fn identity(State(app): State<App>, auth: Auth) -> Result<Json<DeviceSession>> {
-    let mut connection = app.db.acquire().await?;
-    renew_mobile_session(&mut connection, &auth).await?;
+    let mut connection = app.db.begin().await?;
+    // A successful restore counts as device activity even without a sync page.
+    let active = sqlx::query(
+        "UPDATE m1_devices SET last_seen_at = clock_timestamp(),
+             active_until = NULL
+         WHERE id = $1 AND retired_at IS NULL AND coalesce(active_until > clock_timestamp(), true)",
+    )
+    .bind(auth.device_id)
+    .execute(&mut *connection)
+    .await?;
+    if active.rows_affected() == 0 {
+        return Err(Error::unauthorized());
+    }
+    auth.require(&mut connection).await?;
     let (handle, cursor) = sqlx::query_as(
         "SELECT a.handle, d.cursor FROM accounts a JOIN m1_devices d ON d.account_id = a.id WHERE d.id = $1",
     ).bind(auth.device_id).fetch_one(&mut *connection).await?;
+    connection.commit().await?;
     Ok(Json(DeviceSession {
         user: zibblu_core::User {
             id: auth.user_id,
@@ -119,12 +132,20 @@ pub(crate) async fn identity(State(app): State<App>, auth: Auth) -> Result<Json<
     }))
 }
 
-pub(crate) async fn renew_mobile_session(db: &mut PgConnection, auth: &Auth) -> Result<()> {
-    if matches!(auth.platform.as_str(), "android" | "ios") {
-        sqlx::query("UPDATE sessions SET expires_at = clock_timestamp() + interval '90 days'
-            WHERE token_hash = $1 AND expires_at > clock_timestamp() AND expires_at < clock_timestamp() + interval '89 days'")
-            .bind(&auth.token_hash).execute(db).await?;
-    }
+/// Upgrade only live devices. Never revive an expired session, retired
+/// device or revoked account. The expiry columns remain explicit kill switches.
+pub(crate) async fn persist_active_sessions(db:&sqlx::PgPool) -> anyhow::Result<()> {
+    sqlx::query(
+        "WITH active AS (
+            UPDATE sessions s SET expires_at='infinity',absolute_expires_at='infinity'
+            FROM m1_devices d JOIN accounts a ON d.account_id=a.id
+            WHERE d.id=s.device_id AND s.account_id=a.id AND a.revoked_at IS NULL
+              AND d.retired_at IS NULL AND coalesce(d.active_until>clock_timestamp(),true)
+              AND s.expires_at>clock_timestamp() AND s.absolute_expires_at>clock_timestamp()
+              AND isfinite(s.absolute_expires_at) AND isfinite(s.expires_at)
+            RETURNING s.device_id
+         ) UPDATE m1_devices SET active_until=NULL WHERE id IN (SELECT device_id FROM active)"
+    ).execute(db).await?;
     Ok(())
 }
 

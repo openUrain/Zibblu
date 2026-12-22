@@ -1,18 +1,19 @@
 import { listen } from "@tauri-apps/api/event";
-import { ArrowLeft, ChevronDown, MessageSquare, Pencil, RefreshCw, Settings, X } from "./icons";
+import { ArrowLeft, ChevronDown, MessageSquare, RefreshCw, Settings, X } from "./icons";
 import { Fragment, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { AiHistoryNotice, AiJobBubble, AiPromptBubble, AiSources, builtinAssistantName, ProviderLogo, ShareAiReply, useAiMessageMenu } from "./ai";
-import { ai, aiProviders, builtinAssistantId } from "./ai-api";
+import { ai, aiProviders, builtinAssistantId, familyModels, hasCatalog, managed, managedProviders, providerLabel } from "./ai-api";
+import { PlatformQuotaView, limitMessage, modelLabel } from "./platform-quota";
+import type { PlatformQuota } from "./ai-api";
 import { useAiTerms } from "./ai-terms";
 import type { AiReply, Assistant, BuiltinModel, BuiltinSelection } from "./ai-api";
 import type { ChatAiHistory } from "./chat-ai-history";
 import { errorMessage } from "./api";
 import type { Conversation, Directory, User } from "./api";
-import { Blank, Brand, chatName, Dialog, displayName, ChatTime, People, startsTimeGroup } from "./common";
+import { Blank, Brand, chatName, displayName, ChatTime, People, startsTimeGroup } from "./common";
 import { clearMessageSelectionOnBlank, menuItemName, useEditMenu, useMenu, useMenuAnchor } from "./context-menu";
 import type { MenuItem } from "./context-menu";
-import { FloatingField } from "./floating-field";
 import { ComposerInput } from "./composer-input";
 import { usePopupDismiss } from "./use-popup-dismiss";
 import { WebSearchButton, WebSources } from "./assistant-web";
@@ -87,24 +88,25 @@ export function AttachedChat({ chat, busy, remove }: { chat: ChatChoice; busy: b
   </span>;
 }
 
-export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, prompts, replies, jobs, ready, retryHistory, settings, refresh, back }: ChatAiHistory & {
-  own: User; assistants: Assistant[]; chats: Conversation[]; hidden: ReadonlySet<number>; recalled: ReadonlySet<number>;
+export function BuiltinAssistant({ server, own, hidden, recalled, assistants, chats, prompts, replies, jobs, ready, retryHistory, settings, refresh, back }: ChatAiHistory & {
+  server: string; own: User; assistants: Assistant[]; chats: Conversation[]; hidden: ReadonlySet<number>; recalled: ReadonlySet<number>;
   settings: () => void; refresh: () => Promise<void>; back: () => void;
 }) {
   const { remarks } = useContext(People);
+  const official = hasCatalog(server);
   const [openedAt] = useState(Date.now);
   const [model, setModel] = useState<BuiltinModel | null>(null);
   const selection = model?.selection;
-  const provider = assistants.find(entry => entry.provider === selection?.provider);
-  const [models, setModels] = useState<string[]>([]);
-  const [manual, setManual] = useState<string>();
+  const provider: Assistant | undefined = selection && managed(selection.provider)
+    ? { provider: selection.provider, model: selection.model, name: "" } : undefined;
   const [pickerOpen, setPickerOpen] = useState(false);
+  const [quota, setQuota] = useState<PlatformQuota>();
   const [discovering, setDiscovering] = useState(false);
   const [attachedIds, setAttachedIds] = useState<string[]>([]);
   const [question, setQuestion] = useState("");
   const [searchTarget, setSearchTarget] = useState<string>();
-  const destination = selection && provider && model?.web_search
-    ? JSON.stringify([own.id, selection.provider, selection.model, provider.base_url]) : undefined;
+  const destination = selection && provider && model?.web_search && !quota?.paused && !quota?.exhausted && familyModels(quota, selection.provider).some(m => m.id === selection.model && m.capabilities.includes("web_search"))
+    ? JSON.stringify([own.id, selection.provider, selection.model]) : undefined;
   const searchEnabled = !!destination && searchTarget === destination && !attachedIds.length;
 
   // A one-shot choice cannot survive a provider/model change or an attachment.
@@ -123,8 +125,8 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
   const pickerButton = useRef<HTMLButtonElement>(null);
   const atBottom = useRef(true);
   const discoverOrder = useRef(0);
-  const activeTarget = useRef<{ provider: string; baseUrl: string } | undefined>(undefined);
-  activeTarget.current = provider ? { provider: provider.provider, baseUrl: provider.base_url ?? "" } : undefined;
+  const activeTarget = useRef<{ provider: string } | undefined>(undefined);
+  activeTarget.current = provider ? { provider: provider.provider } : undefined;
   const pickerId = useId();
   const failed = (error: unknown) => setFailure(errorMessage(error));
   const menu = useAiMessageMenu(failed);
@@ -139,7 +141,7 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
   const requestScope = useRef(0);
   useLayoutEffect(() => () => {
     requestScope.current += 1;
-  }, [own.id, selection?.provider, selection?.model, selection?.effort, provider?.base_url,
+  }, [own.id, server, selection?.provider, selection?.model, selection?.effort,
     destination, attachedIds, attachedChats.length]);
 
   useEffect(() => {
@@ -161,9 +163,25 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
 
   useEffect(() => {
     discoverOrder.current += 1;
-    setModels([]);
     setDiscovering(false);
-  }, [provider?.provider, provider?.base_url]);
+  }, [own.id, provider?.provider]);
+
+  useEffect(() => { setQuota(undefined); }, [own.id, server]);
+
+  // A saved selection can be reopened without opening the picker. Only load
+  // the account catalog after consent, and never replace a newer manual refresh.
+  useEffect(() => {
+    if (!official || !provider || quota) return;
+    const ticket = ++discoverOrder.current;
+    let active = true;
+    const current = () => active && discoverOrder.current === ticket;
+    void ai.terms(language).then(async terms => {
+      if (!terms.accepted || !current()) return;
+      const live = await ai.quota();
+      if (current()) setQuota(live);
+    }).catch(error => { if (current()) failed(error); });
+    return () => { active = false; };
+  }, [official, own.id, server, language, provider?.provider, selection?.model, quota]);
 
   useEffect(() => {
     const valid = new Set(chats.filter(chat => chat.id !== builtinAssistantId).map(chat => chat.id));
@@ -194,31 +212,36 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
     setFailure("");
     try {
       setModel(await ai.builtinModel(next));
-      setManual(undefined);
     } catch (error) { failed(error); }
     finally { setPending(undefined); }
   }
 
   async function discover() {
-    if (!provider || discovering) return;
-    const targetProvider = provider.provider;
-    const targetBase = provider.base_url ?? "";
+    if (discovering || !official) return;
+    const targetProvider = provider?.provider;
     const ticket = ++discoverOrder.current;
     const scope = requestScope.current;
     const isCurrent = () =>
       requestScope.current === scope && discoverOrder.current === ticket
-      && activeTarget.current?.provider === targetProvider
-      && activeTarget.current?.baseUrl === targetBase;
+      && activeTarget.current?.provider === targetProvider;
     setDiscovering(true);
     setFailure("");
     try {
-      if (!await terms.requireAcceptance(isCurrent) || !isCurrent()) return;
-      const available = (await ai.testConnection(targetProvider, targetBase)).models;
+      const resumeCatalog = () => {
+        if (!isCurrent()) return;
+        setPickerOpen(true);
+        void discover();
+      };
+      if (!await terms.requireAcceptance(isCurrent, resumeCatalog) || !isCurrent()) return;
+      const live = await ai.quota();
       if (!isCurrent()) return;
-      setModels(available);
-      if (!available.length) setFailure(t("No models listed. Enter a model name.", "暂无可选模型，可直接填写模型名。"));
+      setQuota(live);
+      if (!live.models.length) setFailure(limitMessage(live) || t("No models available.", "暂无可用模型。"));
     } catch (error) {
-      if (isCurrent()) failed(error);
+      if (isCurrent()) {
+        setQuota(undefined);
+        failed(error);
+      }
     } finally {
       if (discoverOrder.current === ticket) setDiscovering(false);
     }
@@ -236,7 +259,7 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
   async function submit(event?: FormEvent) {
     event?.preventDefault();
     const trimmed = question.trim();
-    if (!selection || !provider || !trimmed || oversized || busy) return;
+    if (!selection || !provider || !trimmed || oversized || busy || unavailable) return;
     const scope = requestScope.current;
     const isCurrent = () => requestScope.current === scope;
     setFailure("");
@@ -244,7 +267,7 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
     try {
       if (!await terms.requireAcceptance(isCurrent) || !isCurrent()) return;
       setSearchTarget(undefined);
-      await ai.startBuiltin(selection, provider.base_url ?? null, trimmed,
+      await ai.startBuiltin(selection, trimmed,
         searchEnabled ? [] : attachedChats.map(chat => chat.id), searchEnabled);
       setQuestion("");
       setAttachedIds([]);
@@ -273,15 +296,28 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
     if (log.current && atBottom.current) log.current.scrollTop = log.current.scrollHeight;
   }, [prompts, replies, jobs]);
 
-  const modelChoices = selection
-    ? [...new Set([selection.model, provider?.model ?? selection.model, ...models])]
-    : [];
   const hasEfforts = !!model?.efforts.length;
   const name = builtinAssistantName(remarks[builtinAssistantId]);
   const oversized = new TextEncoder().encode(question.trim()).length > 8192;
-  const needsSetup = !retryHistory && assistants.length === 0 && timeline.length === 0;
+  const needsSetup = !retryHistory && !selection && timeline.length === 0;
+  const active = selection && managed(selection.provider)
+    ? familyModels(quota, selection.provider).find(item => item.id === selection.model) : undefined;
+  const currentQuota = selection && managed(selection.provider) ? quota : undefined;
+  const unavailable = !!(selection && managed(selection.provider) &&
+    (!official || (currentQuota && (!active || currentQuota.paused || currentQuota.exhausted))));
+  const label = selection
+    ? active?.name ?? providerLabel(assistants, selection.provider)
+    : t("Select model", "选择模型");
+
+  function togglePicker() {
+    if (!official) { settings(); return; }
+    if (!pickerOpen) {
+      setFailure("");
+      void discover();
+    }
+    setPickerOpen(open => !open);
+  }
   const feedback = failure && <p className="inline-error" role="alert">{failure}</p>;
-  const closeManual = () => { setManual(undefined); setFailure(""); };
 
   return <section className="chat-view builtin-assistant" aria-label={name}>
     <header className="chat-header">
@@ -291,76 +327,61 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
       <div className="chat-heading builtin-heading">
         <Brand avatar />
         <h2><span className="chat-title" title={name}>{name}</span></h2>
-        {selection && provider && <div className="builtin-model-picker" ref={pickerRef}>
+        <div className="builtin-model-picker" ref={pickerRef}>
           <button ref={pickerButton} type="button" className="builtin-model-trigger"
             aria-haspopup="dialog" aria-expanded={pickerOpen} aria-controls={pickerOpen ? pickerId : undefined}
-            disabled={busy} title={`${aiProviders[selection.provider].label} · ${selection.model}`}
-            onClick={() => setPickerOpen(open => !open)}>
-            <ProviderLogo provider={selection.provider} />
-            <span className="builtin-model-label">{selection.model}</span>
+            disabled={busy} title={label} onClick={togglePicker}>
+            {selection && <ProviderLogo provider={selection.provider} />}
+            <span className="builtin-model-label">{unavailable ? currentQuota?.exhausted || currentQuota?.paused
+              ? limitMessage(currentQuota) : t("Model unavailable", "模型暂不可用") : label}</span>
             <ChevronDown size={14} aria-hidden="true" />
           </button>
           {pickerOpen && <div id={pickerId} className="builtin-model-popover" role="dialog" aria-label={t("Model selection", "模型选择")}>
             <div className="builtin-popover-section">
-              <div className="builtin-popover-title">{t("AI service", "AI 服务")}</div>
-              <div className="builtin-popover-list">
-                {assistants.map(entry => {
-                  const selected = entry.provider === selection.provider;
-                  return <button key={entry.provider} type="button" className="builtin-popover-item"
-                    aria-pressed={selected} disabled={busy}
-                    onClick={() => {
-                      if (!selected) void save({ provider: entry.provider, model: entry.model, effort: null });
-                    }}>
-                    <ProviderLogo provider={entry.provider} decorative />
-                    <span className="builtin-popover-copy">
-                      <strong>{aiProviders[entry.provider].label}</strong>
-                      <small>{selected ? selection.model : entry.model}</small>
-                    </span>
-                  </button>;
-                })}
-              </div>
-            </div>
-            <div className="builtin-popover-divider" role="separator" />
-            <div className="builtin-popover-section">
               <div className="builtin-popover-header">
-                <span className="builtin-popover-title">{t("Model", "模型")}</span>
+                <span className="builtin-popover-title">{t("Available models", "可用模型")}</span>
                 <div className="builtin-popover-inline-actions">
                   <button type="button" className="text-button" disabled={busy || discovering}
                     onClick={() => void discover()}>
                     <RefreshCw size={12} className={discovering ? "preview-spinner" : undefined} aria-hidden="true" />
                     {discovering ? t("Loading…", "加载中…") : t("Refresh models", "刷新模型")}
                   </button>
-                  <button type="button" className="text-button" disabled={busy}
-                    onClick={() => { setPickerOpen(false); setFailure(""); setManual(selection.model); }}>
-                    <Pencil size={12} aria-hidden="true" />
-                    {t("Enter manually", "手动输入")}
-                  </button>
                 </div>
               </div>
-              <div className="builtin-popover-list builtin-popover-models">
-                {modelChoices.map(id => {
-                  const selected = id === selection.model;
-                  return <button key={id} type="button" className="builtin-popover-item"
-                    aria-pressed={selected} disabled={busy}
-                    onClick={() => {
-                      setPickerOpen(false);
-                      pickerButton.current?.focus({ preventScroll: true });
-                      if (!selected) void save({ ...selection, model: id, effort: null });
-                    }}>
-                    <span className="builtin-popover-model-id" title={id}>{id}</span>
-                  </button>;
-                })}
-              </div>
-              {!hasEfforts && <p className="builtin-popover-note">{t("Thinking effort can’t be changed here.", "此模型无法手动调节思考强度。")}</p>}
+              {quota && <>
+                <PlatformQuotaView quota={quota}/>
+                <div className="builtin-popover-list">
+                  {managedProviders.map(id => {
+                    const choices = familyModels(quota, id);
+                    if (!choices.length) return null;
+                    const label = providerLabel(assistants, id);
+                    return <div key={id} className="builtin-family" role="group" aria-label={label}>
+                      <div className="builtin-family-name"><ProviderLogo provider={id} decorative />{label}</div>
+                      <div className="builtin-family-models">{choices.map(item => {
+                        const selected = selection?.provider === id && selection.model === item.id;
+                        return <button key={item.id} type="button" className="builtin-popover-item"
+                          aria-pressed={selected} disabled={busy || discovering}
+                          onClick={() => {
+                            setPickerOpen(false);
+                            pickerButton.current?.focus({ preventScroll: true });
+                            if (!selected) void save({ provider: id, model: item.id, effort: null });
+                          }}>
+                          <span className="builtin-popover-model-id" title={item.name}>{modelLabel(item, quota.default_model)}</span>
+                        </button>;
+                      })}</div>
+                    </div>;
+                  })}
+                </div>
+              </>}
             </div>
             {feedback}
           </div>}
-        </div>}
+        </div>
       </div>
-      {!needsSetup && <button type="button" className="icon-button" aria-label={t("AI assistant settings", "AI 助手设置")}
+      <button type="button" className="icon-button" aria-label={t("AI assistant settings", "AI 助手设置")}
         title={t("AI assistant settings", "AI 助手设置")} onClick={settings}>
         <Settings size={20} />
-      </button>}
+      </button>
     </header>
     <div className="chat-content">
       <div className="chat-messages">
@@ -370,10 +391,10 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
             const element = event.currentTarget;
             atBottom.current = element.scrollHeight - element.scrollTop - element.clientHeight < 100;
           }}>
-            {ready && !retryHistory && !timeline.length && <Blank icon={<Brand avatar />} title={needsSetup
-              ? t("Assistant not set up", "尚未设置助手") : t("Ask Zibblu Assistant", "向 Zibblu 助手提问")}>
-              {needsSetup && <button type="button" className="button primary" onClick={settings}>
-                {t("Set up AI service", "设置 AI 服务")}
+            {ready && !retryHistory && !timeline.length && !pickerOpen && <Blank icon={<Brand avatar />} title={needsSetup
+              ? t("Choose a model to start", "选择模型后即可提问") : t("Ask Zibblu Assistant", "向 Zibblu 助手提问")}>
+              {needsSetup && <button type="button" className="button primary" onClick={togglePicker}>
+                {official ? t("View available models", "查看可用模型") : t("Choose model", "选择模型")}
               </button>}
             </Blank>}
             <div className="messages" role="log" aria-busy={!ready} aria-label={t("Assistant messages", "助手消息")}>
@@ -387,7 +408,7 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
                     : type === "job" ? <AiJobBubble job={item} onCancel={id => void ai.cancelJob(id).catch(failed)}
                         onDismiss={id => remove(id, "job")} menu={menu(undefined, () => remove(item.id, type))} />
                     : <div className={time >= openedAt ? "message-row message-arrival" : "message-row"} tabIndex={0} aria-haspopup="menu"
-                        {...menu(item.text, () => remove(item.id, type), () => setSharing(item))}>
+                        {...menu(item.text, () => remove(item.id, type), managed(item.provider) ? undefined : () => setSharing(item))}>
                         <ProviderLogo provider={item.provider} />
                         <div className="message-body">
                           <div className="message-content"><RichMessage text={item.text} cacheKey={item} webSources={item.web_sources} /></div>
@@ -403,7 +424,7 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
           </div>
         </div>
         <form className="composer" onSubmit={event => void submit(event)}>
-          {!pickerOpen && manual === undefined && feedback}
+          {!pickerOpen && feedback}
           {oversized && <div className="inline-error" role="alert">{t("Question too long. Shorten it and try again.", "问题太长，请缩短后再发。")}</div>}
           <div className="composer-box">
             {attachedChats.length > 0 && <div className="builtin-attached-chats" role="list"
@@ -416,7 +437,7 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
               shortLabel={searchEnabled ? t("Search", "搜索") : t("Ask", "提问")}
               value={question} onChange={event => setQuestion(event.currentTarget.value)}
               onContextMenu={windows ? event => openEditMenu(event, async () => {}) : undefined}
-              sendLabel={sendLabel} sending={pending === "send"} sendDisabled={!provider || !question.trim() || oversized || busy}
+              sendLabel={sendLabel} sending={pending === "send"} sendDisabled={!provider || !question.trim() || oversized || busy || unavailable}
               attach={{
                 label: t("Attach ordinary chat", "关联普通聊天"),
                 title: searchEnabled ? t("Turn off web search to attach chats", "关闭联网搜索后可关联聊天")
@@ -455,16 +476,6 @@ export function BuiltinAssistant({ own, hidden, recalled, assistants, chats, pro
         </form>
       </div>
     </div>
-    {manual !== undefined && selection && <Dialog title={t("Choose model", "选择模型")} close={closeManual} closeDisabled={busy}>
-      <form onSubmit={event => { event.preventDefault(); void save({ ...selection, model: manual, effort: null }); }}>
-        <FloatingField label={t("Model name", "模型名")} value={manual} onChange={event => setManual(event.currentTarget.value)} maxLength={256} required autoFocus readOnly={busy} />
-        {feedback}
-        <div className="dialog-actions">
-          <button type="button" className="button subtle" disabled={busy} onClick={closeManual}>{t("Cancel", "取消")}</button>
-          <button type="submit" className="button primary" disabled={busy || !manual.trim()}>{busy ? t("Saving…", "保存中…") : t("Save", "保存")}</button>
-        </div>
-      </form>
-    </Dialog>}
     {terms.dialog}
     {sharing && <ShareAiReply reply={sharing} members={[]} own={own.id} destinations={chats} close={() => setSharing(undefined)} published={async () => {
       await refresh(); setSharing(undefined);

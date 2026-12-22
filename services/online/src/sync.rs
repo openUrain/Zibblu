@@ -274,16 +274,15 @@ pub(crate) async fn ack(
     sqlx::query(
         "UPDATE m1_devices SET cursor = $2, acked_after = $3, page_id = NULL, page_next = NULL,
             page_offered = NULL, page_more = NULL, last_seen_at = clock_timestamp(),
-            active_until = clock_timestamp() + make_interval(secs => $4::int)
+            active_until = NULL
          WHERE id = $1",
     )
     .bind(auth.device_id)
     .bind(page)
     .bind(next)
-    .bind(app.retention.device_idle_secs)
     .execute(&mut *tx)
     .await?;
-    crate::devices::renew_mobile_session(&mut tx, &auth).await?;
+    auth.require(&mut tx).await?;
     tx.commit().await?;
     Ok(Json(SyncPosition { cursor: page }))
 }

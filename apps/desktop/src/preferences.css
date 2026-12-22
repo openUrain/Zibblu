@@ -266,3 +266,7 @@
   .ai-provider-tabs strong { font-size: 12px; }
   .ai-provider-tabs .segmented-item { padding-inline: 2px; gap: 3px; min-height: 90px; }
 }
+
+@media (max-width: 359px) {
+  .ai-provider-tabs .segmented-item strong { font-size: 11.5px; }
+}

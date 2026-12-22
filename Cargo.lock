@@ -6943,6 +6943,7 @@ dependencies = [
  "png",
  "rcgen",
  "reqwest 0.12.28",
+ "ring",
  "rsa",
  "serde",
  "serde_json",
@@ -6952,6 +6953,7 @@ dependencies = [
  "time",
  "tokio",
  "uuid",
+ "zeroize",
  "zibblu-core",
 ]
 

@@ -1,3 +1,26 @@
+/* GameLedger menu surfaces. Keep system selection and keyboard handling. */
+:root {
+  --menu-panel: #eef1f6;
+  --menu-border: #dce3eb;
+  --menu-text: #1b2530;
+  --menu-muted: #52647c;
+  --menu-hover: #dfe9f5;
+  --menu-selected: #d9eaff;
+  --menu-selected-text: #284e78;
+  --menu-shadow: 0 6px 18px rgb(15 23 42 / 8%);
+}
+
+.private-chat, .private-invite-modal, .private-invite.compact, .rich-preview-private {
+  --menu-panel: #202734;
+  --menu-border: #2a3342;
+  --menu-text: #e7ecf3;
+  --menu-muted: #a2afc3;
+  --menu-hover: #334053;
+  --menu-selected: #30465e;
+  --menu-selected-text: #c9e6ff;
+  --menu-shadow: 0 6px 24px rgb(0 0 0 / 35%);
+}
+
 .zibblu-selector {
   min-inline-size: 0;
   max-inline-size: 100%;
@@ -35,76 +58,87 @@
     gap: 10px;
     white-space: nowrap;
     overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
 
     &::picker-icon {
       content: "";
       flex: none;
-      inline-size: 7px;
-      block-size: 7px;
-      margin-block-start: -3px;
-      margin-inline: auto 3px;
-      color: var(--muted);
-      border-right: 1.5px solid;
-      border-bottom: 1.5px solid;
-      rotate: 45deg;
+      inline-size: 0;
+      block-size: 0;
+      margin-inline-start: auto;
+      border: 3px solid transparent;
+      border-block-end: 0;
+      border-block-start: 4px solid currentColor;
+      opacity: .85;
     }
-
-    &:open::picker-icon { color: var(--ink); rotate: 225deg; translate: 0 3px; }
 
     &::picker(select) {
       box-sizing: border-box;
-      margin-block: 4px;
-      padding: 4px;
-      min-inline-size: min(anchor-size(width), calc(100dvi - 16px));
-      max-inline-size: min(32rem, calc(100dvi - 16px));
-      max-block-size: min(20rem, 100%, calc(100dvb - 16px));
+      margin-block: 6px;
+      padding: 6px;
+      min-width: min(172px, calc(100vw - 24px));
+      min-width: min(max(172px, anchor-size(width, 0px)), calc(100vw - 24px));
+      width: max-content;
+      max-width: min(402px, calc(100vw - 24px));
+      max-height: min(340px, 65dvh);
       overflow: auto;
       overscroll-behavior: contain;
-      scroll-padding-block: 4px;
-      border: 1px solid var(--line);
-      border-radius: var(--surface-radius);
-      background-color: var(--soft);
-      color: var(--ink);
-      box-shadow: var(--popover-shadow);
+      scrollbar-width: thin;
+      scroll-padding-block: 6px;
+      border: 1px solid var(--menu-border);
+      border-radius: 10px;
+      background-color: var(--menu-panel);
+      color: var(--menu-text);
+      box-shadow: var(--menu-shadow);
+    }
+
+    &[aria-label] { --menu-title: attr(aria-label); }
+    &[aria-label]::picker(select)::before {
+      content: var(--menu-title);
+      display: block;
+      color: var(--menu-muted);
+      padding: 6px 12px 8px;
+      font-size: 12px;
+      line-height: 16px;
+      border-block-end: 1px solid var(--menu-border);
+      margin-block-end: 4px;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
 
     & option {
+      display: flex;
       align-items: center;
-      min-block-size: 36px;
-      padding: 7px 12px;
-      border-radius: var(--control-radius);
+      padding: 9px 12px;
+      gap: 6px;
+      border: 0;
+      border-radius: 7px;
       background-color: transparent;
-      color: var(--muted);
-      font-weight: 400;
-      line-height: 1.4;
+      color: var(--menu-text);
+      font: 13px/18px "Microsoft YaHei UI", "Segoe UI", sans-serif;
       white-space: normal;
       overflow-wrap: anywhere;
       text-align: start;
+      cursor: pointer;
     }
 
-    & option::checkmark { content: none; display: none; }
-
-    & option:enabled:not(:checked):hover { background-color: var(--hover); color: var(--body); }
-    & option:enabled:not(:checked):active { background-color: var(--line); color: var(--ink); }
+    & option::checkmark { order: 1; margin-inline-start: auto; }
+    & option:enabled:not(:checked):hover { background-color: var(--menu-hover); }
     & option:checked {
-      background-color: var(--panel);
-      color: var(--ink);
-      font-weight: 600;
-      box-shadow: var(--shadow);
+      background-color: var(--menu-selected);
+      color: var(--menu-selected-text);
     }
-    & option:checked:enabled:active { background-color: var(--bg); box-shadow: none; }
-    & option:disabled { color: var(--muted); cursor: default; opacity: .64; }
-    & option:disabled:checked { box-shadow: none; }
-    & option:enabled:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+    & option:disabled { color: var(--menu-muted); cursor: default; opacity: .64; }
+    :where(html[data-tab-focus]) & option:enabled:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 
     @media (pointer: coarse) {
       &, & option { min-block-size: 44px; }
     }
 
     @media (prefers-reduced-motion: no-preference) {
-      &::picker-icon { transition: rotate 160ms var(--ease-out), translate var(--feedback); }
       & option { transition: background-color 100ms ease-out, color 100ms ease-out; }
-      &:open::picker(select) { animation: select-in 140ms var(--ease-out); }
+      &:open::picker(select) { animation: select-in 140ms ease-out; }
     }
 
     @media (forced-colors: active) {
@@ -115,8 +149,8 @@
         color: HighlightText;
         box-shadow: none;
       }
-      & option:enabled:focus-visible { outline-color: Highlight; }
-      & option:checked:enabled:focus-visible { outline-color: HighlightText; }
+      :where(html[data-tab-focus]) & option:enabled:focus-visible { outline-color: Highlight; }
+      :where(html[data-tab-focus]) & option:checked:enabled:focus-visible { outline-color: HighlightText; }
       & option:disabled { color: GrayText; opacity: 1; }
     }
   }

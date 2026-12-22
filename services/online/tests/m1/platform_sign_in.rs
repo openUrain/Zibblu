@@ -34,8 +34,17 @@ async fn platform_sign_in_isolated_and_qr_is_one_use() -> Result<()> {
             .bearer_auth(client.session_token())
             .send()
     };
+    let initial: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM sessions WHERE account_id = $1
+         AND NOT isfinite(expires_at) AND NOT isfinite(absolute_expires_at)
+         AND device_id IN (SELECT id FROM m1_devices WHERE active_until IS NULL)",
+    )
+    .bind(windows.user.id)
+    .fetch_one(&db)
+    .await?;
+    assert_eq!(initial, 3);
     let token_hash = Sha256::digest(android.session_token().as_bytes()).to_vec();
-    sqlx::query("UPDATE sessions SET expires_at = clock_timestamp() + interval '1 day' WHERE token_hash = $1")
+    sqlx::query("UPDATE m1_devices SET last_seen_at=now()-interval '800 days' WHERE id IN (SELECT device_id FROM sessions WHERE token_hash=$1)")
         .bind(&token_hash).execute(&db).await?;
     let phone_id = android.user.id;
     let phone_token = android.session_token().to_owned();
@@ -47,9 +56,9 @@ async fn platform_sign_in_isolated_and_qr_is_one_use() -> Result<()> {
         &phone_token,
     )
     .await?;
-    let renewed: bool = sqlx::query_scalar("SELECT expires_at > clock_timestamp() + interval '89 days' FROM sessions WHERE token_hash = $1")
+    let persistent: bool = sqlx::query_scalar("SELECT NOT isfinite(expires_at) AND NOT isfinite(absolute_expires_at) FROM sessions WHERE token_hash = $1")
         .bind(token_hash).fetch_one(&db).await?;
-    assert!(renewed);
+    assert!(persistent);
 
     let (_, qr) = Client::start_qr_sign_in(&address, ClientPlatform::Linux).await?;
     assert!(
@@ -139,6 +148,22 @@ async fn platform_sign_in_isolated_and_qr_is_one_use() -> Result<()> {
             .is_err()
     );
     assert_eq!(identity(&entered).await?.status(), StatusCode::OK);
+    let desktop = Sha256::digest(windows.session_token().as_bytes()).to_vec();
+    // Explicit expiry and revocation are still authoritative.
+    assert_eq!(identity(&windows).await?.status(), StatusCode::OK);
+    sqlx::query("UPDATE sessions SET absolute_expires_at = now() WHERE token_hash = $1")
+        .bind(&desktop)
+        .execute(&db)
+        .await?;
+    assert_eq!(identity(&windows).await?.status(), StatusCode::UNAUTHORIZED);
+    sqlx::query("UPDATE sessions SET expires_at = now() WHERE account_id = $1")
+        .bind(phone_id)
+        .execute(&db)
+        .await?;
+    assert_eq!(
+        identity(&replacement).await?.status(),
+        StatusCode::UNAUTHORIZED
+    );
     service.abort();
     Ok(())
 }

@@ -150,15 +150,19 @@ pub(crate) async fn issue_session(
         .bind(device_id)
         .fetch_one(&mut *db)
         .await?;
-    sqlx::query("DELETE FROM sessions WHERE account_id = $1 AND (platform = $2 OR device_id = $3)")
-        .bind(user.id)
-        .bind(platform)
-        .bind(device_id)
-        .execute(&mut *db)
-        .await?;
+    sqlx::query(
+        "WITH previous AS (
+            DELETE FROM sessions WHERE account_id=$1 AND (platform=$2 OR device_id=$3)
+            RETURNING device_id
+         )
+         UPDATE m1_devices SET active_until=CASE WHEN id=$3 THEN NULL
+            ELSE clock_timestamp()+make_interval(secs=>$4::int) END
+         WHERE id=$3 OR id IN (SELECT device_id FROM previous)"
+    ).bind(user.id).bind(platform).bind(device_id).bind(app.retention.device_idle_secs)
+        .execute(&mut *db).await?;
     let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    sqlx::query("INSERT INTO sessions (token_hash, account_id, device_id, platform, expires_at)
-        VALUES ($1,$2,$3,$4,clock_timestamp() + CASE WHEN $4 IN ('android', 'ios') THEN interval '90 days' ELSE interval '7 days' END)")
+    sqlx::query("INSERT INTO sessions (token_hash, account_id, device_id, platform, expires_at, absolute_expires_at)
+        VALUES ($1,$2,$3,$4,'infinity','infinity')")
         .bind(Sha256::digest(token.as_bytes()).as_slice())
         .bind(user.id)
         .bind(device_id)
@@ -174,10 +178,16 @@ pub(crate) async fn issue_session(
 }
 
 pub(crate) async fn logout(State(app): State<App>, auth: Auth) -> Result<StatusCode> {
-    sqlx::query("DELETE FROM sessions WHERE token_hash = $1")
-        .bind(auth.token_hash)
+    sqlx::query("WITH retired AS (
+            DELETE FROM sessions WHERE token_hash=$1 RETURNING device_id
+         ) UPDATE m1_devices SET active_until=clock_timestamp()+make_interval(secs=>$2::int)
+           WHERE id IN (SELECT device_id FROM retired)")
+        .bind(&auth.token_hash).bind(app.retention.device_idle_secs)
         .execute(&app.db)
         .await?;
+    if let Some(relay) = app.account_sign_in.as_ref().and_then(|c| c.ai.as_ref()) {
+        relay.forget(&auth.token_hash);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -1718,6 +1718,38 @@ async fn viewer_edited_media_batch_3_and_9_targets_and_offline_restart() -> Resu
     Ok(())
 }
 
+// A monotonic sleep alone does not imply the persisted wall-clock deadline has
+// passed (especially in a VM). Exercise the same deadline used by resume_queued.
+async fn await_forward_deadline(root: &Path, server: &str, client: &Client, id: Uuid) -> Result<()> {
+    let db = sqlite(root, server, client.user.id).await?;
+    let delay: i64 = sqlx::query_scalar(
+        "SELECT json_extract(payload, '$.retry_at') - CAST(unixepoch('subsec') * 1000 AS INTEGER)
+         FROM transfers WHERE id = ? AND direction = 'upload'",
+    )
+    .bind(id.to_string())
+    .fetch_one(&db)
+    .await?;
+    assert!(delay <= 3_000, "forward retry was delayed by {delay} ms");
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let ready: bool = sqlx::query_scalar(
+                "SELECT json_extract(payload, '$.retry_at') <= unixepoch('subsec') * 1000
+                 FROM transfers WHERE id = ? AND direction = 'upload'",
+            )
+            .bind(id.to_string())
+            .fetch_one(&db)
+            .await?;
+            if ready {
+                return Ok::<_, sqlx::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await??;
+    db.close().await;
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn viewer_direct_forward_fixed_batch_retry_revocation_and_tombstones() -> Result<()> {
     let db = test_db().await?;
@@ -1743,7 +1775,15 @@ async fn viewer_direct_forward_fixed_batch_retry_revocation_and_tombstones() -> 
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
             }
             let forward = request.uri().path().ends_with("/forward");
+            // Retention follows the server clock. Local retry deadlines must not.
+            let sync = request.uri().path() == "/v2/sync";
             let response = next.run(request).await;
+            if sync && response.status() == StatusCode::OK {
+                let raw = axum::body::to_bytes(response.into_body(), 4 << 20).await.unwrap();
+                let mut page: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+                page["server_time"] = (page["server_time"].as_i64().unwrap() + 60_000).into();
+                return axum::Json(page).into_response();
+            }
             if forward
                 && response.status() == StatusCode::OK
                 && gate
@@ -1842,7 +1882,7 @@ async fn viewer_direct_forward_fixed_batch_retry_revocation_and_tombstones() -> 
             .is_err(),
         "unconfirmed forward must fail closed on discard"
     );
-    tokio::time::sleep(Duration::from_millis(2200)).await;
+    await_forward_deadline(dir_b.path(), &server, &bob, req_loss.targets[0].attachment_id).await?;
     bob.resume_queued().await?;
     for t in &req_loss.targets {
         wait_transfer(&bob, t.attachment_id, Direction::Upload, |job| {
@@ -1869,9 +1909,20 @@ async fn viewer_direct_forward_fixed_batch_retry_revocation_and_tombstones() -> 
 
     offline.store(false, Ordering::SeqCst);
     alice.recall_message(source_chat, source_seq).await?;
-    tokio::time::sleep(Duration::from_millis(2200)).await;
+    await_forward_deadline(dir_a.path(), &server, &alice, req_revoked.targets[0].attachment_id).await?;
     alice.resume_queued().await?;
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if alice.transfers().await?.iter().any(|job| {
+                job.attachment.id == req_revoked.targets[0].attachment_id
+                    && job.status == TransferStatus::Failed
+            }) {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
 
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM messages WHERE forward_batch = $1")
@@ -1978,7 +2029,8 @@ async fn viewer_discarded_batch_target_not_republished_on_sibling_retry() -> Res
     wait_transfer(&alice, source_id, Direction::Upload, |job| {
         job.status == TransferStatus::Complete
     })
-    .await?;
+    .await
+    .context("source upload")?;
     bob.sync().await?;
 
     // 1. DirectForward batch: both Carol and Dave DMs fail, Carol is discarded, permissions are
@@ -2016,7 +2068,8 @@ async fn viewer_discarded_batch_target_not_republished_on_sibling_retry() -> Res
     wait_transfer(&bob, dave_direct_id, Direction::Upload, |job| {
         job.status == TransferStatus::Complete
     })
-    .await?;
+    .await
+    .context("direct forward retry")?;
 
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM messages WHERE attachment_id = $1")
@@ -2095,7 +2148,8 @@ async fn viewer_discarded_batch_target_not_republished_on_sibling_retry() -> Res
     wait_transfer(&bob, edited_leader_id, Direction::Upload, |job| {
         job.status == TransferStatus::Complete
     })
-    .await?;
+    .await
+    .context("edited leader")?;
     for expected_failed_id in [edited_carol_id, edited_dave_id] {
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
@@ -2120,19 +2174,22 @@ async fn viewer_discarded_batch_target_not_republished_on_sibling_retry() -> Res
     wait_transfer(&bob, edited_dave_id, Direction::Upload, |job| {
         job.status == TransferStatus::Queued
     })
-    .await?;
+    .await
+    .context("lost edited response")?;
     assert!(
         bob.discard(edited_dave_id, Direction::Upload)
             .await
             .is_err(),
         "unconfirmed ForwardGroup follower must fail closed on discard"
     );
-    tokio::time::sleep(Duration::from_millis(2200)).await;
+    assert_eq!(lose_response.load(Ordering::SeqCst), 0);
+    await_forward_deadline(dir_b.path(), &server, &bob, edited_dave_id).await?;
     bob.resume_queued().await?;
     wait_transfer(&bob, edited_dave_id, Direction::Upload, |job| {
         job.status == TransferStatus::Complete
     })
-    .await?;
+    .await
+    .context("edited follower retry")?;
 
     assert_eq!(
         sqlx::query_scalar::<_, i64>("SELECT count(*) FROM messages WHERE attachment_id = $1")

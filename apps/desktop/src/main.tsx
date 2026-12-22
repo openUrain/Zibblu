@@ -31,9 +31,11 @@ import "./media-forward-picker.css";
 import "./video-trimmer.css";
 import "./image-viewer.css";
 import "./style.css";
+import "./keyboard-focus";
 import "./ios.css";
 import "./sign-in.css";
 import "./preferences.css";
+import "./menus.css";
 
 const openUrainMark = new URL("./art/openurain-mark.webp", import.meta.url).href;
 const QrSignIn = lazy(() => import("./qr-sign-in").then(module => ({ default: module.QrSignIn })));
@@ -116,14 +118,16 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
   const [failure, setFailure] = useState(notice);
   const [busy, setBusy] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
-  const [accountAvailable, setAccountAvailable] = useState(false);
+  const [accountAvailable, setAccountAvailable] = useState<boolean>();
+  const [legacy, setLegacy] = useState(false);
+  const official = origin(server) === origin(officialServer);
   const [browserSignIn, setBrowserSignIn] = useState(false);
   useEffect(() => {
     let active = true;
-    setAccountAvailable(false);
-    if (desktop && origin(server) === origin(officialServer)) void api.accountSignInAvailable(server)
+    setAccountAvailable(undefined);
+    if (official) void api.accountSignInAvailable(server)
       .then(available => { if (active) setAccountAvailable(available); })
-      .catch(() => {});
+      .catch(() => { if (active) setAccountAvailable(false); });
     return () => { active = false; };
   }, [server, officialServer]);
 
@@ -167,6 +171,7 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
     nextFocus.current = undefined;
     retryAccount.current = undefined;
     setServer(address);
+    setLegacy(false);
     setUseSaved(true);
     setRegister(false);
     setHandle("");
@@ -244,11 +249,14 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
     resetPassword();
   };
 
-  const accountProvider = !register && accountAvailable && origin(server) === origin(officialServer) && <div className="signin-account-provider">
-    <button className="button subtle" type="button" disabled={busy} onClick={() => void signInWithOpenUrain()}>
+  const accountProvider = official && <div className="signin-account-provider">
+    <button className="button primary signin-submit" type="button" disabled={busy || !accountAvailable} onClick={() => void signInWithOpenUrain()}>
       {windows && <img className="signin-account-mark" src={openUrainMark} alt="" />}
-      <span>{t("Sign in with openUrain", "使用 openUrain 账号登录")}</span>
+      <span>{t("Continue with openUrain Account", "使用 openUrain 账号登录")}</span>
     </button>
+    {browserSignIn && !desktop && <button className="text-button" type="button" onClick={() => void api.cancelOpenUrainSignIn().catch(() => {})}>
+      {t("Cancel", "取消")}
+    </button>}
     {browserSignIn && <p className="muted" role="status">{t("Continue in your browser, then return to Zibblu.", "请在浏览器完成登录，然后返回 Zibblu。")}</p>}
   </div>;
 
@@ -290,8 +298,17 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
           }} />
         {busy && <p className="muted" role="status">{t("Connecting…", "正在连接…")}</p>}
         {failure && <div className="inline-error" role="alert">{failure}</div>}
+      </div> : official && !legacy && !identity ? <div className="signin-unified">
+        <p className="muted">{accountAvailable === false
+          ? t("Account sign-in is temporarily unavailable on this device.", "此设备暂时无法使用 openUrain 账号登录。")
+          : t("Use your openUrain Account. You can sign up or reset your password in the browser.", "使用 openUrain 账号。注册和找回密码均在浏览器中完成。")}</p>
+        {accountProvider}
+        <button type="button" className="text-button" disabled={busy} onClick={() => { setLegacy(true); setFailure(""); }}>
+          {t("Use a legacy Zibblu account", "使用旧版 Zibblu 账号")}
+        </button>
       </div> : <>
         <form onSubmit={submit}>
+          {official && <p className="muted">{t("For legacy Zibblu accounts only. To reset your openUrain password, return to Account sign-in.", "仅供旧版 Zibblu 账号登录。找回 openUrain 密码请返回账号登录页。")}</p>}
           <UsernameField key={origin(server) + String(register)} inputRef={usernameInput} value={handle}
             accounts={localAccounts} disabled={busy}
             onEdit={value => { setHandle(value); setCredential(undefined); }}
@@ -322,19 +339,20 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
           <button className="button primary signin-submit" disabled={busy} type="submit">
             {busy ? t("Connecting…", "正在连接…") : register ? t("Create account", "创建账号") : t("Sign in", "登录")}
           </button>
-          {windows && accountProvider}
         </form>
         <div className="signin-footer-links">
+          {official ? <button className="text-button" type="button" disabled={busy} onClick={() => {
+            resetPassword(); setHandle(""); setLegacy(false); setRegister(false); setFailure("");
+          }}>{t("Return to openUrain Account", "返回 openUrain 账号登录")}</button> :
           <button className="text-button" type="button" onClick={() => { setRegister(!register); resetPassword(); }} disabled={busy}>
             {register ? t("Back to sign in", "返回登录") : t("Create an account", "创建账号")}
-          </button>
-          {!register && <button className="text-button" type="button" disabled={busy} onClick={() => setResetOpen(true)}>
+          </button>}
+          {!official && !register && <button className="text-button" type="button" disabled={busy} onClick={() => setResetOpen(true)}>
             {t("Forgot password?", "忘记密码？")}
           </button>}
         </div>
-        {!windows && accountProvider}
       </>}
-      {resetOpen && <PasswordResetDialog server={server} initialIdentifier={handle}
+      {!official && resetOpen && <PasswordResetDialog server={server} initialIdentifier={handle}
         close={identifier => {
           setResetOpen(false);
           if (identifier === undefined) return;
@@ -347,14 +365,6 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
     </section>}
   </main>;
 }
-
-const tabFocus = "data-tab-focus";
-document.addEventListener("keydown", event => {
-  if (event.key === "Tab" && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey) {
-    document.documentElement.setAttribute(tabFocus, "");
-  }
-});
-document.addEventListener("pointerdown", () => document.documentElement.removeAttribute(tabFocus), true);
 
 // Scroll events don't bubble. One passive listener also covers dialogs,
 // virtual lists and independent windows without reading their layout.

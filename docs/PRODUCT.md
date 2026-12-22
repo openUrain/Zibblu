@@ -37,7 +37,7 @@ The [current cross-platform design system](DESIGN_SYSTEM.md) preserves Zibblu-sp
 
 On Windows, the standalone client defaults to **Zibblu Online** on a fresh profile. Sign in or create an account directly. Use **+** beside the server icons to add another server. The middle icon identifies the current server. Choose a neighboring icon to switch. Changing servers clears the form. Local-First clients require a v2 service and use a profile separate from pre-v2 clients. The client uses local SQLite. PostgreSQL runs with the server.
 
-On desktop, a server with no saved accounts shows the password form and a QR code option. Once accounts are saved, their portraits replace the form on that server. Select a portrait to restore it, or choose **Add account** below the server row for a new sign-in. In that form, choosing a suggested username selects a saved identity. Press Enter again or click **Sign in** to confirm. Every restore checks the original server. Network errors allow retry. Expired credentials require a password.
+On the official server, Windows offers openUrain Account first. Existing password accounts have a separate sign-in option. Use Account for password recovery. Self-hosted servers retain their own sign-in flow. The account picker always verifies a saved identity against its original server. A network failure allows retry. A revoked session requires a new sign-in.
 
 **Switch account** keeps quick sign-in on this computer. **Sign out** removes the current credential and requests revocation. **Forget account** removes one local sign-in without clearing chat history. Settings lists the account’s active devices and can retire another installation.
 
@@ -108,24 +108,29 @@ Rules:
 
 ## 03 — AI Assistants (explicit read-only)
 
-**Windows flow:** review and accept the current AI terms in setup, AI settings or About Zibblu. Configure a provider and custom assistant name, then submit an `@name` question in an ordinary chat. Relevant messages and attachments from the current ordinary conversation are available for read-only retrieval by default. A named other conversation requires explicit approval in a local card for that task. The timeline shows a local prompt, cancellable progress and the response with links to eligible sources.
+**Windows flow:** review and accept the current AI terms in setup, AI settings or About Zibblu. Select an authorized model and a personal provider name, then submit an `@name` question in an ordinary chat. Relevant messages and attachments from the current ordinary conversation are available for read-only retrieval by default. A named other conversation requires explicit approval in a local card for that task. The timeline shows a local prompt, cancellable progress and the response with links to eligible sources.
 
 **Zibblu Assistant on Windows:** open it from Chats or Contacts and write a question directly. In Contacts, edit the assistant’s private remark. Its display name follows the same alphabetical or pinyin grouping as other contacts. The assistant keeps one conversation per server and account, sharing the ordinary chat layout and composer. For models with adjustable thinking effort, the arc button beside Send shows the current setting. Open it to choose a level supported by the selected model. Its model and effort are independent of in-chat mentions. After accepting the current AI terms version, actively submitting a question runs that single request directly without repeating confirmation cards. When the user explicitly attaches ordinary chats to a question, retrieval for that task is restricted to relevant messages and attachments from those chats. The local timeline retains previous replies for review.
 
 **Web search on Windows.** With a supported model selected and no chats attached, turn on the magnifying glass to search with this question. Zibblu excludes earlier questions, answers, files and chat history. The provider may charge for search. Web search turns off after the request. Follow an inline citation or expand **Sources** to inspect page titles and domains.
 
-The reviewed selection flow authorizes prompt-only, chosen messages, a bounded recent range, or selected files as disclosed before sending. Review the current AI terms in AI settings or About Zibblu on all clients, or in Windows Setup. Each installation records its own acceptance. A new version requires acceptance before testing the provider connection or sending an AI request. On iOS, use the reviewed selection flow for each request.
+The reviewed selection flow authorizes prompt-only, chosen messages, a bounded recent range, or selected files as disclosed before sending. Review the current AI terms in AI settings or About Zibblu on all clients, or in Windows Setup. Each installation records its own acceptance. A new version requires acceptance before loading the catalog or sending an AI request. On iOS, use the reviewed selection flow for each request.
 
 Rules:
 - No background access. Each request has a **fresh, one-time** authorization; it never inherits prior scopes.
 - Read only the chosen message snapshot (with bound supported attachments: JPG/PNG/WebP, PDF, DOCX, TXT/Markdown, XLSX/CSV) and any individually selected files. Never give the provider arbitrary filesystem paths, and never expand scope to adjacent unselected messages.
 - Assistant responses cannot overwrite message history or modify/delete local files. No execution, plugin actions, continuous agents or write tools.
-- Remote-provider use must disclose that selected content and attachments are sent outside Zibblu. Keep credentials in secure local storage rather than source control.
+- Remote-provider use must disclose that selected content and attachments are sent outside Zibblu. Vendor credentials are managed centrally by the Gateway.
 - Private mode excludes cloud AI. A future on-device AI option needs a separate privacy review.
 - Context is capped at 60 messages and bounded sequential chunking within the single authorized request when large documents require splitting. The scope selector displays the exact outbound snapshot, attachments, and destination before sending.
-- Assistant mention names match case-insensitively and must be unique across configured providers.
+- Assistant mention names keep their original capitalization in settings, suggestions, and chat. Matching and uniqueness checks ignore case across configured providers. For a name saved in lowercase by an earlier version, adjust the capitalization once and save the name again.
 - Submitted `@name` prompts appear beside the sender's avatar, marked **Only visible to you**. Prompts and completed replies reappear in the account's local timeline after restart. The in-chat generation placeholder can be cancelled. **Visible to** shares the selected reply with chosen members. Local prompts and replies can be deleted separately. A shared reply is an ordinary message that its sender can recall within the existing time window.
-- Settings supports testing the API key and listing model IDs through the provider's HTTPS API. Enter a model ID manually when model discovery is unavailable. An advanced base URL can point to a compatible HTTPS Responses API.
+- On Zibblu Online, sign in with openUrain Account and accept the current AI terms. AI access requires administrator approval. Models come from the Gateway catalog. Each provider lists the newest dated models first and uses natural version ordering where dates are unavailable. Weekly usage is shared with Stratide, with reset time shown in Beijing time.
+- In AI settings choose a vendor and set a personal mention name, for example Lumi for OpenAI. The name applies to that vendor on the current account, preserves model names and does not rename history. When a model is disabled, refresh and select another explicitly.
+- Only approved models with a configured search charge offer one-question search. It uses the same weekly allowance. Selected ordinary-chat attachments can include WAV or MP3 audio with a compatible model. The local text picker keeps its existing restrictions.
+- The current client has no direct model key, custom endpoint or personal fallback. Historical conversations remain local. Self-hosted chat does not automatically grant access to managed AI.
+
+The [Google Gemini icon](https://github.com/simple-icons/simple-icons/blob/develop/icons/googlegemini.svg) in the model list comes from Simple Icons. Its [license](https://github.com/simple-icons/simple-icons/blob/develop/LICENSE.md) and the brand owner's applicable terms apply.
 
 ## Brand
 

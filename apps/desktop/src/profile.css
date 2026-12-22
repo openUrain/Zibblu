@@ -106,7 +106,7 @@
   outline: 3px solid var(--panel); outline-offset: 0;
   box-shadow: 0 0 0 4px var(--control-line), 0 4px 12px rgb(24 43 70 / .16);
 }
-.profile-swatch:has(input:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
+:where(html[data-tab-focus]) .profile-swatch:has(input:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
 @media (forced-colors: active) {
   .profile-swatch:has(input:checked) { outline: 3px solid Highlight; outline-offset: 1px; }
 }
@@ -122,6 +122,6 @@
   .profile-swatch:hover:has(input:enabled) { transform: translateY(-2px); }
 }
 @media (forced-colors: active) {
-  .profile-swatch:has(input:checked), .profile-swatch:has(input:focus-visible) { outline-color: Highlight; }
+  .profile-swatch:has(input:checked), :where(html[data-tab-focus]) .profile-swatch:has(input:focus-visible) { outline-color: Highlight; }
   .profile-camera, .profile-swatch span { border: 1px solid ButtonText; }
 }

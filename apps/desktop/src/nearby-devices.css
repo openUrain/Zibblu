@@ -30,7 +30,7 @@ dialog.nearby-devices[open] {
 .nearby-tile:has(input:checked) .nearby-symbol {
   background: var(--panel); color: var(--accent); box-shadow: 0 0 0 2px var(--tint), 0 4px 12px rgb(20 65 116 / .13);
 }
-.nearby-tile:has(input:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
+:where(html[data-tab-focus]) .nearby-tile:has(input:focus-visible) { outline: 2px solid var(--ink); outline-offset: 2px; }
 .nearby-tile:has(input:disabled) { cursor: default; }
 .nearby-content .nearby-info { text-align: center; align-self: center; font-size: 13px; line-height: 1.45; color: var(--body); overflow-wrap: anywhere; }
 .nearby-content .nearby-help { margin: 2px 0; }
@@ -59,5 +59,5 @@ dialog.nearby-devices[open] {
 }
 @media (forced-colors: active) {
   .nearby-tile:has(input:checked) .nearby-symbol { outline: 3px solid Highlight; }
-  .nearby-tile:has(input:focus-visible) { outline-color: ButtonText; }
+  :where(html[data-tab-focus]) .nearby-tile:has(input:focus-visible) { outline-color: ButtonText; }
 }

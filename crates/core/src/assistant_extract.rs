@@ -22,6 +22,7 @@ pub const MAX_AI_IMAGE_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_AI_NATIVE_PDF_BYTES: u64 = 10 * 1024 * 1024;
 pub const MAX_AI_DOC_BYTES: u64 = 32 * 1024 * 1024;
 pub const MAX_AI_CHUNKS: usize = 8;
+const MAX_PLATFORM_MEDIA_BYTES: u64 = 8 * 1024 * 1024;
 const MAX_XML_ENTRY_BYTES: u64 = 16 * 1024 * 1024;
 const MAX_PDF_STREAM_BYTES: usize = 16 * 1024 * 1024;
 const MAX_CHUNK_TEXT_BYTES: usize = 160 * 1024;
@@ -73,6 +74,8 @@ pub enum SupportedAttachmentKind {
     ImageJpeg,
     ImagePng,
     ImageWebp,
+    Wav,
+    Mp3,
     Pdf,
     Docx,
     Txt,
@@ -87,6 +90,8 @@ impl SupportedAttachmentKind {
             Self::ImageJpeg => "JPEG",
             Self::ImagePng => "PNG",
             Self::ImageWebp => "WebP",
+            Self::Wav => "WAV",
+            Self::Mp3 => "MP3",
             Self::Pdf => "PDF",
             Self::Docx => "DOCX",
             Self::Txt => "TXT",
@@ -101,6 +106,8 @@ impl SupportedAttachmentKind {
             Self::ImageJpeg => "image/jpeg",
             Self::ImagePng => "image/png",
             Self::ImageWebp => "image/webp",
+            Self::Wav => "audio/wav",
+            Self::Mp3 => "audio/mpeg",
             Self::Pdf => "application/pdf",
             Self::Docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             Self::Txt => "text/plain",
@@ -127,6 +134,8 @@ pub fn classify_attachment(attachment: &Attachment) -> Result<SupportedAttachmen
         "jpg" | "jpeg" => Ok(SupportedAttachmentKind::ImageJpeg),
         "png" => Ok(SupportedAttachmentKind::ImagePng),
         "webp" => Ok(SupportedAttachmentKind::ImageWebp),
+        "wav" => Ok(SupportedAttachmentKind::Wav),
+        "mp3" => Ok(SupportedAttachmentKind::Mp3),
         "pdf" => Ok(SupportedAttachmentKind::Pdf),
         "docx" => Ok(SupportedAttachmentKind::Docx),
         "txt" => Ok(SupportedAttachmentKind::Txt),
@@ -183,6 +192,15 @@ pub fn check_supported_attachment_for_provider(
 ) -> Result<(), ExtractError> {
     check_supported_attachment(attachment)?;
     let kind = classify_attachment(attachment)?;
+    let audio = matches!(kind, SupportedAttachmentKind::Mp3 | SupportedAttachmentKind::Wav);
+    if audio && !provider.is_managed() {
+        return Err(ExtractError::UnsupportedFileFormat(attachment.name.clone()));
+    }
+    if provider.is_managed()
+        && (audio || kind.mime().starts_with("image/"))
+        && attachment.size > MAX_PLATFORM_MEDIA_BYTES {
+        return Err(ExtractError::Other(anyhow::anyhow!("openUrain AI accepts images and audio up to 8 MiB.")));
+    }
     if matches!(
         kind,
         SupportedAttachmentKind::ImageJpeg
@@ -200,6 +218,10 @@ pub enum ExtractedAttachment {
     Image {
         name: String,
         image_url: String,
+    },
+    Audio {
+        format: String,
+        data: String,
     },
     NativePdf {
         name: String,
@@ -233,10 +255,21 @@ pub fn extract_attachment(
     }
 
     match kind {
+        SupportedAttachmentKind::Wav | SupportedAttachmentKind::Mp3 => {
+            let bytes = read_bounded(file, MAX_PLATFORM_MEDIA_BYTES, &attachment.name)?;
+            let format = match kind {
+                SupportedAttachmentKind::Wav if bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WAVE") => "wav",
+                SupportedAttachmentKind::Mp3 if bytes.starts_with(b"ID3")
+                    || matches!(bytes.get(..2), Some([0xff, 0xfb | 0xf3 | 0xf2])) => "mp3",
+                _ => return Err(ExtractError::UnsupportedFileFormat(attachment.name.clone())),
+            };
+            Ok(ExtractedAttachment::Audio { format: format.to_owned(), data: STANDARD.encode(&bytes) })
+        }
         SupportedAttachmentKind::ImageJpeg
         | SupportedAttachmentKind::ImagePng
         | SupportedAttachmentKind::ImageWebp => {
-            let bytes = read_bounded(file, MAX_AI_IMAGE_BYTES, &attachment.name)?;
+            let max = if provider.is_managed() { MAX_PLATFORM_MEDIA_BYTES } else { MAX_AI_IMAGE_BYTES };
+            let bytes = read_bounded(file, max, &attachment.name)?;
             validate_image_magic(kind, &bytes, &attachment.name)?;
             let mime = kind.mime();
             Ok(ExtractedAttachment::Image {
@@ -284,7 +317,8 @@ pub fn extract_attachment(
             if !bytes.starts_with(b"%PDF-") {
                 return Err(ExtractError::UnsupportedFileFormat(attachment.name.clone()));
             }
-            if provider.supports_native_pdf_input() && bytes.len() as u64 <= MAX_AI_NATIVE_PDF_BYTES {
+            let pdf_limit = if provider.is_managed() { MAX_PLATFORM_MEDIA_BYTES } else { MAX_AI_NATIVE_PDF_BYTES };
+            if provider.supports_native_pdf_input() && bytes.len() as u64 <= pdf_limit {
                 return Ok(ExtractedAttachment::NativePdf {
                     name: attachment.name.clone(),
                     file_data: format!("data:application/pdf;base64,{}", STANDARD.encode(&bytes)),
@@ -314,6 +348,9 @@ pub fn build_chunked_requests(
                 media_parts.push(AiInputPart::InputImage {
                     image_url: image_url.clone(),
                 });
+            }
+            ExtractedAttachment::Audio { format, data } => {
+                media_parts.push(AiInputPart::InputAudio { format: format.clone(), data: data.clone() });
             }
             ExtractedAttachment::NativePdf { name, file_data } => {
                 media_parts.push(AiInputPart::InputFile {
@@ -2254,6 +2291,29 @@ mod tests {
             size,
             sha256: "a".repeat(64),
         }
+    }
+
+    #[test]
+    fn reviewed_audio_is_bounded_and_platform_only() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        for (name, bytes, expected) in [
+            ("item.wav", b"RIFF\x00\x00\x00\x00WAVE".as_slice(), "wav"),
+            ("item.mp3", b"ID3audio".as_slice(), "mp3"),
+        ] {
+            let file = fixture_attachment(name, bytes.len() as u64);
+            let path = dir.path().join(name);
+            std::fs::write(&path, bytes)?;
+            let extracted = extract_attachment(&path, &file, AiProvider::ManagedGemini)?;
+            let requests = build_chunked_requests("question", &[], &[], &[extracted])?;
+            assert!(matches!(&requests.requests[0][1], AiInputPart::InputAudio { format,data }
+                if format == expected && STANDARD.decode(data).unwrap() == bytes));
+            assert!(extract_attachment(&path, &file, AiProvider::OpenAi).is_err());
+            std::fs::write(&path, b"\x89PNG\r\n\x1a\n")?;
+            assert!(extract_attachment(&path, &file, AiProvider::ManagedGemini).is_err());
+            let too_big = fixture_attachment(name, MAX_PLATFORM_MEDIA_BYTES + 1);
+            assert!(check_supported_attachment_for_provider(&too_big,AiProvider::ManagedGemini).is_err());
+        }
+        Ok(())
     }
 
     #[test]

@@ -8,7 +8,7 @@ import {
 } from "./icons";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { ai, builtinAssistantId } from "./ai-api";
+import { ai, builtinAssistantId, hasCatalog } from "./ai-api";
 import { useChatAiHistory } from "./chat-ai-history";
 import { AssistantSettings, builtinAssistantName, useAssistantDirectory, useBuiltinRemark } from "./ai";
 import { AiTermsDialog, aiTermsLabel } from "./ai-terms";
@@ -857,7 +857,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
             setDraft={change => setDraft("private/" + privateId, previous => ({ text: change(previous.text) }))}
             back={backFromChat} showCode={showPrivateCode} onClosed={invalidated => privateClosed(privateId, viewSelection, invalidated)}
             switchMode={pairedPrivate && !exclusiveRoom ? returnToNormal : undefined} />
-          : builtinActive ? <BuiltinAssistant own={session.user} hidden={hidden} recalled={recalled} assistants={assistants} chats={directory.conversations}
+          : builtinActive ? <BuiltinAssistant server={session.server} own={session.user} hidden={hidden} recalled={recalled} assistants={assistants} chats={directory.conversations}
             {...aiHistory.history}
             settings={() => navigate("Settings", true)} refresh={refresh} back={() => setMobileChat(false)} />
           : active ? <ChatView key={active.id + ":" + (active.joined_after ?? "")} chat={active}
@@ -875,6 +875,8 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
             pickAttachments={kind => pickAttachments(active.id, kind)} openPrivate={() => void invitePrivate(active)}
             aiChat={{
               assistants, settings: () => navigate("Settings", true),
+              loadingAssistants: aiDirectory.loading,
+              retryAssistants: aiDirectory.failure ? aiDirectory.retry : undefined,
               ...aiHistory.history,
               cancelJob: id => void ai.cancelJob(id).catch(error => setFailure(errorMessage(error))),
               dismissJob: id => void ai.dismissJob(id).catch(error => setFailure(errorMessage(error))),
@@ -927,7 +929,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
             return report;
           }}
         />}
-        assistantSettings={<AssistantSettings {...aiDirectory} onNotice={notify} />} />}
+        assistantSettings={<AssistantSettings server={session.server} {...aiDirectory} onNotice={notify} />} />}
       {!chatProfile && profilePage}
       {desktop && directoryContact && <ProfileView key={directoryContact.id} active={desktopContacts}
         cache={profiles} directoryVersion={profileVersion(directoryContact.id)}
@@ -1401,7 +1403,9 @@ export function SettingsView({ standalone = false, session, cover, privateQuiet,
               <bdi dir="ltr">{session.server}</bdi>
             </div>
           </div>
-          <RecoveryEmailSettings />
+          {hasCatalog(session.server)
+            ? <p className="muted">{t("For openUrain Account, manage passwords and recovery on the Account sign-in page.", "openUrain 账号的密码管理和找回请使用 openUrain 账号登录页。")}</p>
+            : <RecoveryEmailSettings />}
         </section>
         <section className="settings-group">
           <div className="settings-group-head">

@@ -25,100 +25,25 @@ pub struct AiWebAnswer {
 }
 
 impl AiProvider {
-    // Model discovery only supplies names. Never infer hosted-tool support from
-    // a custom endpoint, a substring in a model name, or a model's own answer.
-    pub fn supports_web_search(self, model: &str, base: Option<&str>) -> bool {
-        if !self
-            .base_url(base)
-            .is_ok_and(|url| url.as_str() == self.default_base())
-        {
-            return false;
-        }
-        match self {
-            Self::DeepSeek => model == "deepseek-v4-pro",
-            Self::Grok => matches!(model, "grok-4.7" | "grok-4.7-latest"),
-            Self::OpenAi => matches!(
-                model,
-                "gpt-5.4"
-                    | "gpt-5.4-2026-03-05"
-                    | "gpt-5.4-pro"
-                    | "gpt-5.4-pro-2026-03-05"
-                    | "gpt-5.4-mini"
-                    | "gpt-5.4-mini-2026-03-17"
-                    | "gpt-5.4-nano"
-                    | "gpt-5.4-nano-2026-03-17"
-                    | "gpt-5.5"
-                    | "gpt-5.5-2026-04-23"
-                    | "gpt-5.5-pro"
-                    | "gpt-5.5-pro-2026-04-23"
-                    | "gpt-5.6"
-                    | "gpt-5.6-sol"
-                    | "gpt-6.2-astra"
-                    | "gpt-6.2-sol"
-                    | "gpt-6.3-astra"
-            ),
-        }
+    pub fn supports_web_search(self) -> bool {
+        matches!(self,Self::ManagedOpenai | Self::ManagedGrok | Self::ManagedDeepseek)
     }
 
-    // This is a single, isolated Responses request. Its input cannot accept
-    // transcripts, files, retrieval definitions, previous IDs or replay items.
-    pub async fn web_search(
-        self,
-        base: Option<&str>,
-        model: &str,
-        key: &str,
-        prompt: &str,
-        effort: Option<&str>,
-    ) -> Result<AiWebAnswer> {
-        let http = provider_client(Duration::from_secs(120))?;
-        let request = self.web_request(&http, base, model, key, prompt, effort)?;
-        let response = http
-            .execute(request)
-            .await
-            .map_err(|_| anyhow::anyhow!("Could not reach the AI provider"))?;
+    pub async fn web_search(self,model:&str,session:&str,prompt:&str) -> Result<AiWebAnswer> {
+        let http=provider_client(Duration::from_secs(120))?;
+        let request=self.web_request(&http,model,session,prompt)?;
+        let response=http.execute(request).await.map_err(|_|anyhow::anyhow!("Could not reach openUrain AI"))?;
         self.web_answer(&response_body(response).await?)
     }
 
-    fn web_request(
-        self,
-        http: &Client,
-        base: Option<&str>,
-        model: &str,
-        key: &str,
-        prompt: &str,
-        effort: Option<&str>,
-    ) -> Result<Request> {
-        ensure!(self.supports_web_search(model, base), UNSUPPORTED);
-        ensure!(
-            !prompt.trim().is_empty() && prompt.len() <= crate::MAX_AI_PROMPT_BYTES,
-            "Enter a question within the AI prompt size limit."
-        );
-        let mut body = json!({
-            "model": model,
-            "input": prompt,
-            "tools": [{"type":"web_search"}],
-            "tool_choice": "required",
-            "max_output_tokens": 4096,
-        });
-        if let Some(effort) = effort {
-            body["reasoning"] = json!({ "effort": effort });
-        }
-        match self {
-            Self::OpenAi => {
-                body["store"] = json!(false);
-                body["max_tool_calls"] = json!(1);
-            }
-            Self::Grok => {
-                body["store"] = json!(false);
-                body["parallel_tool_calls"] = json!(false);
-                // A provider turn may contain more than one server-side query.
-                body["max_turns"] = json!(1);
-            }
-            // DeepSeek Responses always has store=false and ignores max_tool_calls.
-            Self::DeepSeek => {}
-        }
-        let url = self.base_url(base)?.join("responses")?;
-        Ok(http.post(url).bearer_auth(key).json(&body).build()?)
+    fn web_request(self,http:&Client,model:&str,session:&str,prompt:&str)->Result<Request>{
+        ensure!(self.supports_web_search(),UNSUPPORTED);
+        ensure!(!prompt.trim().is_empty() && prompt.len()<=crate::MAX_AI_PROMPT_BYTES,"Invalid search prompt");
+        let base=self.gateway_url()?;
+        super::gateway::validate(&base,session)?;
+        Ok(http.post(base.join("web-search")?).bearer_auth(session)
+            .header("Idempotency-Key",uuid::Uuid::new_v4().simple().to_string())
+            .json(&json!({"model":model,"prompt":prompt})).build()?)
     }
 
     fn web_answer(self, body: &[u8]) -> Result<AiWebAnswer> {
@@ -129,11 +54,12 @@ impl AiProvider {
             "The model did not complete the requested response."
         );
         let usage = match self {
-            Self::DeepSeek => response["usage"]["server_tool_use"]["tool_search"].as_u64(),
-            Self::Grok => {
+            Self::ManagedDeepseek => response["usage"]["server_tool_use"]["tool_search"].as_u64(),
+            Self::ManagedGrok => {
                 response["usage"]["server_side_tool_usage_details"]["web_search_calls"].as_u64()
             }
-            Self::OpenAi => None,
+            Self::ManagedOpenai => None,
+            _ => anyhow::bail!(UNSUPPORTED),
         };
         let output = response["output"]
             .as_array_mut()
@@ -150,12 +76,12 @@ impl AiProvider {
                 // Grok can identify the hosted tool on the item itself.
                 // Never infer success from usage counters without this event.
                 let search_action =
-                    action["type"] == "search" || (self == Self::Grok && action["type"].is_null());
+                    action["type"] == "search" || (self == Self::ManagedGrok && action["type"].is_null());
                 if item["status"] != "completed" || !item["error"].is_null() || !search_action {
                     continue;
                 }
                 searched = true;
-                if self == Self::DeepSeek {
+                if self == Self::ManagedDeepseek {
                     // Responses web_search can report results on the action
                     // without emitting citation annotations on the final text.
                     for source in action["sources"].as_array().into_iter().flatten() {
@@ -282,81 +208,20 @@ mod tests {
     }
 
     #[test]
-    fn web_search_is_one_hosted_tool_with_only_the_current_input() -> Result<()> {
-        let http = provider_client(Duration::from_secs(1))?;
-        for (provider, model) in [
-            (AiProvider::OpenAi, "gpt-5.4-mini"),
-            (AiProvider::DeepSeek, "deepseek-v4-pro"),
-            (AiProvider::Grok, "grok-4.7"),
-        ] {
-            let prompt = "Test: \"tools\": [\"search_messages\"]";
-            let req = provider.web_request(&http, None, model, "", prompt, Some("high"))?;
-            assert_eq!(
-                req.url().as_str(),
-                format!("{}responses", provider.default_base())
-            );
-            let body: Value = serde_json::from_slice(req.body().unwrap().as_bytes().unwrap())?;
-            let mut expected = json!({
-                "model":model, "input":prompt, "tools":[{"type":"web_search"}],
-                "tool_choice":"required", "reasoning":{"effort":"high"}, "max_output_tokens":4096
-            });
-            match provider {
-                AiProvider::DeepSeek => {}
-                AiProvider::OpenAi => {
-                    expected["store"] = json!(false);
-                    expected["max_tool_calls"] = json!(1);
-                }
-                AiProvider::Grok => {
-                    expected["store"] = json!(false);
-                    expected["parallel_tool_calls"] = json!(false);
-                    expected["max_turns"] = json!(1);
-                }
-            }
-            assert_eq!(body, expected);
-            assert!(
-                provider
-                    .web_request(
-                        &http,
-                        Some("https://example.org/v1/"),
-                        model,
-                        "",
-                        prompt,
-                        None
-                    )
-                    .is_err()
-            );
-            assert!(
-                provider
-                    .web_request(&http, None, model, "", " ", None)
-                    .is_err()
-            );
-            assert!(
-                provider
-                    .web_request(
-                        &http,
-                        None,
-                        model,
-                        "",
-                        &"x".repeat(crate::MAX_AI_PROMPT_BYTES + 1),
-                        None
-                    )
-                    .is_err()
-            );
+    fn web_search_is_one_gateway_request_with_only_the_current_input() -> Result<()> {
+        let http=provider_client(Duration::from_secs(2))?;
+        let key="a".repeat(64);
+        for provider in [AiProvider::ManagedOpenai,AiProvider::ManagedDeepseek,AiProvider::ManagedGrok] {
+            let req=provider.web_request(&http,"catalog-id",&key,"reviewed prompt")?;
+            assert_eq!(req.url().as_str(),format!("{}web-search",AiProvider::MANAGED_BASE));
+            assert_eq!(req.headers()["idempotency-key"].len(),32);
+            assert_eq!(serde_json::from_slice::<Value>(req.body().unwrap().as_bytes().unwrap())?,
+                json!({"model":"catalog-id","prompt":"reviewed prompt"}));
+            assert!(provider.web_request(&http,"catalog-id",&key," ").is_err());
+            assert!(provider.web_request(&http,"catalog-id","invalid","query").is_err());
         }
-        for (provider, model) in [
-            (AiProvider::DeepSeek, "deepseek-flash"),
-            (AiProvider::DeepSeek, "deepseek-v4-pro-custom"),
-            (AiProvider::OpenAi, "gpt-5.4-mini-fake"),
-            (AiProvider::Grok, "grok-4.5"),
-            (AiProvider::Grok, "grok-4.6"),
-            (AiProvider::Grok, "gpt-5.4-mini"),
-        ] {
-            assert!(!provider.supports_web_search(model, None));
-            assert!(
-                provider
-                    .web_request(&http, None, model, "", "Test", None)
-                    .is_err()
-            );
+        for legacy in [AiProvider::OpenAi,AiProvider::Grok,AiProvider::DeepSeek] {
+            assert!(legacy.web_request(&http,"model",&key,"query").is_err());
         }
         Ok(())
     }
@@ -381,8 +246,8 @@ mod tests {
         annotations
             .push(json!({"type":"url_citation","url":"https://example.com/page","title":"2"}));
         let encoded = serde_json::to_vec(&answer)?;
-        assert!(super::super::read_reply(&encoded).is_err());
-        let result = AiProvider::OpenAi.web_answer(&encoded)?;
+        assert!(super::super::gateway::answer(&encoded).is_err());
+        let result = AiProvider::ManagedOpenai.web_answer(&encoded)?;
         assert_eq!(result.text, "Result [link](https://example.org/)");
         assert_eq!(result.sources.len(), 2);
         assert_eq!(result.sources[0].title, "Source");
@@ -391,7 +256,7 @@ mod tests {
         grok["usage"] = json!({"server_side_tool_usage_details":{"web_search_calls":1}});
         grok["output"][0]["action"] = Value::Null;
         assert_eq!(
-            AiProvider::Grok
+            AiProvider::ManagedGrok
                 .web_answer(&serde_json::to_vec(&grok)?)?
                 .sources,
             result.sources
@@ -401,7 +266,7 @@ mod tests {
             .unwrap()
             .push(json!({"type":"function_call","name":"search_messages"}));
         assert!(
-            AiProvider::OpenAi
+            AiProvider::ManagedOpenai
                 .web_answer(&serde_json::to_vec(&answer)?)
                 .is_err()
         );
@@ -410,9 +275,9 @@ mod tests {
 
     #[test]
     fn web_search_completed_with_citations_does_not_depend_on_optional_usage() -> Result<()> {
-        for provider in [AiProvider::OpenAi, AiProvider::DeepSeek, AiProvider::Grok] {
+        for provider in [AiProvider::ManagedOpenai, AiProvider::ManagedDeepseek, AiProvider::ManagedGrok] {
             let mut sample = reply();
-            if provider == AiProvider::Grok {
+            if provider == AiProvider::ManagedGrok {
                 sample["output"][0]["action"] = Value::Null;
             }
             assert_eq!(
@@ -449,7 +314,7 @@ mod tests {
             {"type":"output_text","text":"补充[2]","annotations":[mark,
                 {"type":"url_citation","url":"https://example.org/","start_index":8,"end_index":10}]}
         ]);
-        let reply = AiProvider::OpenAi.web_answer(&serde_json::to_vec(&sample)?)?;
+        let reply = AiProvider::ManagedOpenai.web_answer(&serde_json::to_vec(&sample)?)?;
         assert_eq!(reply.text, "山🌅[1]\n短句\n补充[2]");
         assert_eq!(reply.sources.len(), 1);
         assert_eq!(reply.sources[0].marks, [(2, 5), (11, 14)]);
@@ -463,7 +328,7 @@ mod tests {
     #[test]
     fn web_search_distinguishes_no_search_no_sources_and_incomplete_answers() -> Result<()> {
         let parse =
-            |response: &Value| AiProvider::OpenAi.web_answer(&response.to_string().into_bytes());
+            |response: &Value| AiProvider::ManagedOpenai.web_answer(&response.to_string().into_bytes());
         let mut answer = reply();
         answer["output"].as_array_mut().unwrap().remove(0);
         assert_eq!(parse(&answer).unwrap_err().to_string(), NO_SEARCH);
@@ -482,7 +347,7 @@ mod tests {
         answer["output"][0]["action"]["sources"] =
             json!([{"title":"", "url":"https://example.org/"}]);
         answer["usage"] = json!({"server_tool_use":{"tool_search":1}});
-        let result = AiProvider::DeepSeek.web_answer(&serde_json::to_vec(&answer)?)?;
+        let result = AiProvider::ManagedDeepseek.web_answer(&serde_json::to_vec(&answer)?)?;
         assert_eq!(
             result.sources,
             vec![AiWebSource {
@@ -493,7 +358,7 @@ mod tests {
         );
         answer["usage"]["server_tool_use"]["tool_search"] = json!(0);
         assert_eq!(
-            AiProvider::DeepSeek
+            AiProvider::ManagedDeepseek
                 .web_answer(&serde_json::to_vec(&answer)?)
                 .unwrap_err()
                 .to_string(),

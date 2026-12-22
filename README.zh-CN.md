@@ -11,13 +11,13 @@
 <p><strong>让日常聊天、断点续传文件与局域网私密交流，都回归从容与清晰。</strong></p>
 
 <p>
-  <a href="https://github.com/openUrain/Zibblu/releases/tag/v0.1.16"><img src="https://img.shields.io/badge/Release-v0.1.16-076ede?style=flat-square" alt="版本 v0.1.16"></a>
+  <a href="https://github.com/openUrain/Zibblu/releases/tag/v0.1.18"><img src="https://img.shields.io/badge/Release-v0.1.18-076ede?style=flat-square" alt="版本 v0.1.18"></a>
   <img src="https://img.shields.io/badge/Platform-Windows%20%C2%B7%20Linux%20%C2%B7%20Android%20%C2%B7%20iOS-241b3d?style=flat-square" alt="Windows、Linux、Android 与 iOS">
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-Apache--2.0-4e4663?style=flat-square" alt="Apache-2.0 许可证"></a>
 </p>
 
 <p>
-  <a href="#下载安装包"><strong>下载 v0.1.16</strong></a>
+  <a href="#下载安装包"><strong>Windows v0.1.18</strong></a>
   &nbsp;·&nbsp;
   <a href="https://zibblu.openurain.com/">产品官网</a>
   &nbsp;·&nbsp;
@@ -72,7 +72,7 @@
 - **Local-First 本地历史**：接收过的普通消息保存在设备本机 SQLite 资料中，离线时依然可以翻阅已有记录。
 - **可靠文件分享**：支持文件与文件夹传输、中断恢复以及下载完成后的 SHA-256 完整性校验。
 - **局域网私密聊天**：在允许的局域网内，经双方明确同意并与已验证设备建立加密文字直连；不经公网服务器中转，也不做隐式互联网回退。
-- **按次授权的只读 AI 助手**　在 Windows 普通聊天里输入 `@名称`，可以就当前聊天提问。读取其他聊天需要你单独同意。在 Zibblu 助手里，可以附上聊天，也可以在支持的模型上点亮放大镜，仅用本次问题搜索网页。服务商可能收费。云端 AI 无法读取局域网私密聊天。
+- **按次授权的只读 AI 助手**　在 Windows 官方服务中用 openUrain 账号登录。获授权后，可在 AI 设置里把 OpenAI 等厂商命名为 Lumi，模型保留原名。同一厂商下优先展示新型号。普通聊天里输入 `@名称` 可就当前聊天提问，读取其他聊天须单独同意。在支持的模型上点亮放大镜可搜索一次，只发送本次问题。搜索与对话共用 AI Gateway 周额度。局域网私密聊天不参与 AI。
 
 <p align="center">
   <a href="assets/showcase/preview-assistant-slider-zh.png"><img src="assets/showcase/preview-assistant-slider-zh.png" width="420" alt="Zibblu 助手的思考强度滑块、放大镜和网页来源"></a>
@@ -103,14 +103,14 @@
 
 ## 下载安装包
 
-| 适用平台 | 架构与说明 | 安装包直链（**v0.1.16**） | 校验文件 | 发布说明 |
+| 适用平台 | 架构与说明 | 安装包直链 | 校验文件 | 发布说明 |
 | --- | --- | --- | --- | --- |
-| **Windows** | Windows 10 / 11 · x64（未签名） | [Zibblu_0.1.16_windows-x64_Setup.exe](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/Zibblu_0.1.16_windows-x64_Setup.exe) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.16) |
+| **Windows** | Windows 10 / 11 · x64（未签名） | [Zibblu_0.1.18_windows-x64_Setup.exe](https://github.com/openUrain/Zibblu/releases/download/v0.1.18/Zibblu_0.1.18_windows-x64_Setup.exe) | [SHA256SUMS.windows](https://github.com/openUrain/Zibblu/releases/download/v0.1.18/SHA256SUMS.windows) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.18) |
 | **Linux** | Debian / Ubuntu · amd64（`.deb`） | [Zibblu_0.1.16_linux-amd64.deb](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/Zibblu_0.1.16_linux-amd64.deb) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.16) |
 | **Android** | arm64-v8a（测试签名 APK） | [Zibblu_0.1.16_android-arm64-v8a-debug.apk](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/Zibblu_0.1.16_android-arm64-v8a-debug.apk) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.16) |
 | **iOS** | iOS 16.4+ · arm64（未签名 IPA） | [Zibblu_0.1.16_ios-arm64-unsigned.ipa](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/Zibblu_0.1.16_ios-arm64-unsigned.ipa) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.16) |
 
-可在 **Zibblu Online** 登录或注册。连接自建服务器时，点登录页服务器图标右侧的 **＋**，输入 HTTPS 地址。下载后请对照 [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/SHA256SUMS) 校验文件完整性：
+此表只列已经发布的安装包。Windows 0.1.18 和其他平台 0.1.16 的功能可能与当前源码不同。请按对应行校验下载。当前 Windows 客户端优先使用 **openUrain 账号**，旧账号可选密码登录。自建服务器可通过服务器列表中的 **＋** 添加。
 
 - **Windows**：安装程序尚未代码签名；如设备缺少 Microsoft WebView2，安装程序会按需引导安装。
 - **Linux**：在 Debian / Ubuntu amd64 上执行 `sudo apt install ./Zibblu_0.1.16_linux-amd64.deb` 安装。

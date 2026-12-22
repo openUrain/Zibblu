@@ -1,13 +1,17 @@
+import { ModelCapabilities, PlatformQuotaView, modelLabel } from "./platform-quota";
+import type { PlatformQuota } from "./ai-api";
 import { FloatingField } from "./floating-field";
 import { Selector } from "./selector";
 import {
   AtSign, Bot, ChevronRight, CircleAlert, Clock3, FileText, ListChecks,
   Copy, LockKeyhole, MessageSquare, Paperclip, RotateCcw, Send, Trash2, X,
 } from "./icons";
-import { useCallback, useContext, useEffect, useId, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { FormEvent } from "react";
-import { ai, aiProviders, builtinAssistantId } from "./ai-api";
+import {
+  ai, aiProviders, builtinAssistantId, familyModel, familyModels, hasCatalog, managedProviders, providerBrand, providerLabel,
+} from "./ai-api";
 import { aiTermsLabel, useAiTerms } from "./ai-terms";
 import type {
   AiFile, AiJob, AiPreview, AiPrompt, AiProvider, AiReply, AiScope, AiSource, Assistant,
@@ -50,7 +54,7 @@ function FileLabel({ name }: { name: string }) {
 }
 
 export function ProviderLogo({ provider, decorative }: { provider: AiProvider; decorative?: boolean }) {
-  const { label, icon } = aiProviders[provider];
+  const { label, icon } = providerBrand(provider);
   return <span className="ai-provider-icon" title={label}><img src={"/providers/" + icon} alt={decorative ? "" : label} /></span>;
 }
 
@@ -85,15 +89,19 @@ export function useAssistantDirectory() {
 }
 
 type EditOperation = "test" | "save" | "remove";
-const providers = Object.keys(aiProviders) as AiProvider[];
 
-export function AssistantSettings({ assistants, loading, failure, retry, changed, onNotice }: ReturnType<typeof useAssistantDirectory> & {
-  onNotice?: (text: string) => void;
+export function AssistantSettings({ server, assistants, loading, failure, retry, changed, onNotice }: ReturnType<typeof useAssistantDirectory> & {
+  server: string; onNotice?: (text: string) => void;
 }) {
   const [selected, setSelected] = useState<AiProvider>();
   const [busy, setBusy] = useState<EditOperation>();
+  const [quota, setQuota] = useState<PlatformQuota>();
   const terms = useAiTerms();
-  const provider = selected ?? assistants[0]?.provider ?? providers[0];
+  const official = hasCatalog(server);
+  const preferred = managedProviders.find(id => familyModels(quota, id).some(m => m.id === quota?.default_model));
+  const provider = selected ?? assistants[0]?.provider ?? preferred ?? managedProviders[0];
+  const providers = managedProviders;
+  if (!official) return <p className="muted">{t("Sign in to Zibblu Online with openUrain Account to use AI.", "使用 openUrain 账号登录 Zibblu 在线服务后即可查看 AI 模型。")}</p>;
   const assistant = assistants.find(entry => entry.provider === provider);
   return <>
     <button type="button" className="text-button ai-terms-link" onClick={terms.review}>{aiTermsLabel()}</button>
@@ -107,16 +115,18 @@ export function AssistantSettings({ assistants, loading, failure, retry, changed
           onChange={setSelected} disabled={!!busy}
           options={providers.map(id => {
             const configured = assistants.find(entry => entry.provider === id);
+            const count = familyModels(quota, id).length;
+            const hint = quota ? count ? t(String(count)+" available",String(count)+" 个可用") : t("Unavailable", "暂不可用") : "";
             return {
               value: id, icon: <ProviderLogo provider={id} decorative />,
               label: <>
                 <strong>{aiProviders[id].label}</strong>
-                <small title={configured?.model} dir="auto">{configured ? "@" + configured.name : t("Not set", "未配置")}</small>
+                {(hint || configured) && <small dir="auto">{configured && (!quota || count) ? "@" + configured.name : hint}</small>}
               </>,
             };
           })} />
-        <AssistantEditor key={provider} provider={provider} assistant={assistant} busy={busy} setBusy={setBusy}
-          requireTerms={terms.requireAcceptance} saved={(next, removed) => {
+        <AssistantEditor key={provider} provider={provider} quota={quota} setQuota={setQuota} assistant={assistant} busy={busy} setBusy={setBusy}
+          requireTerms={showModels => terms.requireAcceptance(undefined, showModels)} saved={(next, removed) => {
             changed(next);
             onNotice?.(removed ? t("Assistant removed", "已移除助理") : actions.saved);
           }} />
@@ -126,39 +136,31 @@ export function AssistantSettings({ assistants, loading, failure, retry, changed
   </>;
 }
 
-function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBusy }: {
+function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBusy, quota, setQuota }: {
+  quota?: PlatformQuota; setQuota: (quota?: PlatformQuota) => void;
   provider: AiProvider; assistant?: Assistant; saved: (assistants: Assistant[], removed?: boolean) => void;
-  requireTerms: () => Promise<boolean>; busy?: EditOperation; setBusy: (operation?: EditOperation) => void;
+  requireTerms: (showModels?: () => void) => Promise<boolean>; busy?: EditOperation; setBusy: (operation?: EditOperation) => void;
 }) {
+  const options = familyModels(quota, provider);
   const [name, setName] = useState(assistant?.name ?? aiProviders[provider].name);
-  const [model, setModel] = useState(assistant?.model ?? aiProviders[provider].model);
-  const [baseUrl, setBaseUrl] = useState(assistant?.base_url ?? "");
-  const [models, setModels] = useState<string[]>([]);
-  const [connection, setConnection] = useState("");
-  const key = useRef<HTMLInputElement>(null);
-  const modelList = useId();
+  const [model, setModel] = useState(assistant?.model ?? familyModel(quota, provider)?.id ?? aiProviders[provider].model);
+  const offered = !!familyModel(quota, provider, model) && !!model;
   const [failure, setFailure] = useState("");
   const [confirmRemove, setConfirmRemove] = useState(false);
   const cancelRemove = () => { setConfirmRemove(false); setFailure(""); };
 
-  function resetTest() {
-    setModels([]);
-    setConnection("");
-    setFailure("");
-  }
-
   async function test() {
     setBusy("test");
-    resetTest();
+    setFailure("");
     try {
-      if (!await requireTerms()) return;
-      const result = await ai.testConnection(provider, baseUrl, key.current?.value.trim() || undefined);
-      setModels(result.models);
-      setConnection(result.authenticated
-        ? result.models.length ? t("Connected", "已连接") : t("Connected. No models returned.", "已连接，未返回模型列表。")
-        : t("Server responded. Models unavailable.", "服务有响应，模型列表暂不可用。"));
-    } catch (error) { setFailure(errorMessage(error)); }
-    finally { setBusy(undefined); }
+      if (!await requireTerms(() => void test())) return;
+      const live = await ai.quota();
+      setQuota(live);
+      setModel(previous => previous || familyModel(live, provider)?.id || "");
+    } catch (error) {
+      setQuota(undefined);
+      setFailure(errorMessage(error));
+    } finally { setBusy(undefined); }
   }
 
   async function save(event: FormEvent) {
@@ -167,10 +169,8 @@ function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBu
     setBusy("save");
     setFailure("");
     try {
-      saved(await ai.saveAssistant(provider, name, model, baseUrl, key.current?.value.trim() || undefined));
-      // A failed validation must not turn the next save into a reuse of the old key.
-      if (key.current) key.current.value = "";
-      resetTest();
+      if (!offered || !await requireTerms()) return;
+      saved(await ai.saveAssistant(provider, name, model));
     } catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(undefined); }
   }
@@ -181,11 +181,8 @@ function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBu
     try {
       saved(await ai.removeAssistant(provider), true);
       setName(aiProviders[provider].name);
-      setModel(aiProviders[provider].model);
-      setBaseUrl("");
-      if (key.current) key.current.value = "";
+      setModel(familyModel(quota, provider)?.id ?? aiProviders[provider].model);
       setConfirmRemove(false);
-      resetTest();
     }
     catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(undefined); }
@@ -193,35 +190,31 @@ function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBu
 
   return <form className="ai-settings-form" onSubmit={save} autoComplete="off">
     <fieldset className="ai-editor-fields" disabled={!!busy}>
+    {quota && <PlatformQuotaView quota={quota} />}
     <div className="ai-settings-fields">
-      <FloatingField label={t("Assistant name", "助理名称")} prefixIcon={<AtSign size={16} />} value={name} onChange={event => setName(event.target.value)} maxLength={32} required />
-      <FloatingField label={t("Model", "模型")} value={model} onChange={event => setModel(event.target.value)} maxLength={128} required
-        list={models.length ? modelList : undefined} />
-      {models.length > 0 && <datalist id={modelList}>{models.map(id => <option key={id} value={id} />)}</datalist>}
+      <FloatingField label={t("Provider nickname", "厂商别名")} prefixIcon={<AtSign size={16} />} value={name} onChange={event => setName(event.target.value)} maxLength={32} required />
+      <Selector value={quota && !offered ? "" : model} aria-label={t("Model", "模型")} disabled={!options.length} required
+        onChange={event => setModel(event.target.value)}>
+        {!quota && <option value={model}>{assistant?.model_name || t("Select a model", "选择模型")}</option>}
+        {quota && !offered && <option disabled value="">{options.length
+          ? t("Choose a model again", "请重新选择模型") : t("No models available", "暂无可用模型")}</option>}
+        {quota && options.map(entry => <option value={entry.id} key={entry.id}>{modelLabel(entry, quota.default_model)}</option>)}
+      </Selector>
     </div>
-    <FloatingField label={assistant ? t("Replace API key", "更换 API 密钥") : t("API key", "API 密钥")} ref={key} type="password" autoComplete="off" spellCheck={false} maxLength={512} required={!assistant}
-        onChange={resetTest} />
-    <details className="ai-advanced" open={assistant?.base_url ? true : undefined}>
-      <summary>{t("Connection settings", "连接设置")}</summary>
-      <FloatingField label={t("Service address", "服务地址")} type="url" value={baseUrl} placeholder={aiProviders[provider].base} maxLength={2048}
-        onChange={event => { setBaseUrl(event.target.value); resetTest(); }} />
-      <p className="muted">{t("Testing or asking sends the key to this address.", "测试连接或提问时，密钥会发往此地址。")}</p>
-    </details>
+    <ModelCapabilities model={options.find(entry => entry.id === model)} />
     </fieldset>
-    {connection && <p className="muted" role="status">{connection}</p>}
     {!confirmRemove && failure && <p className="inline-error" role="alert">{failure}</p>}
     <div className="ai-settings-actions">
       {assistant && <button className="icon-button ai-remove danger" type="button" disabled={!!busy}
         aria-label={t("Remove assistant", "移除助理")} title={t("Remove assistant", "移除助理")}
         onClick={() => { setFailure(""); setConfirmRemove(true); }}><Trash2 size={18} /></button>}
-      {assistant && <span className="muted"><LockKeyhole size={14} /> {t("Key stored on this device", "密钥已保存在本机")}</span>}
       <button className="button subtle" type="button" disabled={!!busy} onClick={() => void test()}>
-        {busy === "test" ? t("Testing…", "测试中…") : t("Test connection", "测试连接")}
+        {busy === "test" ? t("Loading…", "读取中…") : quota ? t("Refresh", "刷新") : t("View models", "查看模型")}
       </button>
-      <button className="button primary" type="submit" disabled={!!busy}>{busy === "save" ? actions.saving : actions.save}</button>
+      <button className="button primary" type="submit" disabled={!!busy || !offered}>{busy === "save" ? actions.saving : actions.save}</button>
     </div>
     {confirmRemove && assistant && <Dialog title={t("Remove assistant", "移除助理")} close={cancelRemove} closeDisabled={!!busy}>
-      <p>{t(`Remove @${assistant.name} and its saved API key from this device?`, `从本机移除 @${assistant.name} 及其保存的 API 密钥？`)}</p>
+      <p>{t(`Remove @${assistant.name} from this device?`, `从本机移除 @${assistant.name}？`)}</p>
       {failure && <p className="inline-error" role="alert">{failure}</p>}
       <div className="dialog-actions">
         <button className="button subtle" type="button" disabled={!!busy} onClick={cancelRemove}>{actions.cancel}</button>
@@ -258,7 +251,7 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
   const [spent, setSpent] = useState(false);
   const { remarks } = useContext(People);
   const chosenAssistant = preview?.assistant ?? assistant;
-  const provider = aiProviders[chosenAssistant.provider].label;
+  const provider = providerLabel([chosenAssistant], chosenAssistant.provider);
   const selectableMessages = useMemo(
     () => messages.filter(message => message.seq > 0 && !message.recalled && !message.expired && (message.text !== null || message.attachment !== null)),
     [messages],
@@ -337,11 +330,10 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
       <div className="ai-destination-info">
         <div className="ai-destination-title">
           <strong>{provider}</strong>
-          <span className="ai-model-tag">{chosenAssistant.model}</span>
+          {chosenAssistant.model_name &&
+            <span className="ai-model-tag">{chosenAssistant.model_name ?? chosenAssistant.model}</span>}
         </div>
-        <small title={preview?.endpoint ?? chosenAssistant.base_url ?? aiProviders[chosenAssistant.provider].base}>
-          {t("Send to", "发送至")} {preview?.endpoint ?? chosenAssistant.base_url ?? aiProviders[chosenAssistant.provider].base}
-        </small>
+        <small>{t("Only you can see the reply", "回复仅你可见")}</small>
       </div>
     </div>
       <div className="ai-section">
@@ -520,7 +512,7 @@ export function AiSources({ sources, hidden, recalled, open, failed }: {
 export function AiPromptBubble({ prompt, assistantName, sender, menu, builtin = false }: {
   prompt: AiPrompt; assistantName?: string; sender: User; builtin?: boolean; menu?: React.HTMLAttributes<HTMLDivElement>;
 }) {
-  const target = `@${assistantName || aiProviders[prompt.provider].label}`;
+  const target = `@${assistantName || providerBrand(prompt.provider).label}`;
   return <div className="message-row mine ai-prompt-row" tabIndex={menu ? 0 : -1} aria-haspopup={menu ? "menu" : undefined} {...menu}>
     <div className="message-body">
       <div className="message-content">
@@ -581,7 +573,7 @@ export function AiJobBubble({ job, onCancel, onDismiss, menu }: {
         </div> : job.access ? <div className="bubble ai-access-card">
           <strong>{t(`Allow access to “${job.access.name}”?`, `允许读取「${job.access.name}」的聊天记录？`)}</strong>
           <p>{t("The assistant may send related messages and attachments from that chat to ", "助手可能将这段聊天中的相关消息和附件发送至 ")}
-            <bdi>{job.access.endpoint}</bdi>{t(".", "。")}</p>
+            <bdi>{providerBrand(job.provider).label}</bdi>{t(".", "。")}</p>
           <small>{t("Read only, just this once. Only you see this prompt.", "仅本次可读，只有你能看到此提示。")}</small>
           {accessError && <p className="inline-error" role="alert">{accessError}</p>}
           <div className="dialog-actions">
@@ -699,7 +691,7 @@ export function AssistantMenu({ id, assistants, active, choose, settings }: {
         key={assistant.provider} type="button" role="option" aria-selected={active === index}
         onClick={() => choose(assistant)}>
         <ProviderLogo provider={assistant.provider} decorative />
-        <span><strong>@{assistant.name}</strong><small>{aiProviders[assistant.provider].label} · {assistant.model}</small></span>
+        <span><strong>@{assistant.name}</strong><small>{aiProviders[assistant.provider].label}{assistant.model_name ? " · " + assistant.model_name : ""}</small></span>
       </button>)}
     </div>
     {assistants.length === 0 && <button className="ai-mention-option" type="button" onClick={settings}>

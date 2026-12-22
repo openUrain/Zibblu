@@ -309,7 +309,7 @@ svg { vertical-align: middle; }
   .field-outline { transition: border-color var(--feedback); }
   .floating-field { transition: box-shadow var(--feedback); }
 }
-.floating-field:has(> :is(input, textarea):focus) {
+:where(html[data-tab-focus]) .floating-field:has(> :is(input, textarea):focus) {
   --field-border: var(--accent); box-shadow: var(--shadow);
 }
 .floating-field:has(> :is(input, textarea):focus) :is(.field-icon, .field-label) { color: var(--accent); }
@@ -339,7 +339,7 @@ svg { vertical-align: middle; }
   .floating-field, .floating-field .field-label { transition: none; }
 }
 @media (forced-colors: active) {
-  .floating-field:focus-within { outline: 2px solid Highlight; }
+  :where(html[data-tab-focus]) .floating-field:focus-within { outline: 2px solid Highlight; }
 }
 .password-field input::-ms-reveal { display: none; }
 .password-field .icon-button { height: 36px; }
@@ -444,7 +444,7 @@ svg[fill="currentColor"] :is(path, circle).symbol-inset { stroke: white; }
 .chat-list-head .icon-button { width: 36px; min-width: 36px; height: 36px; }
 .chat-list h1, .workspace-heading h1 { font-size: 15px; letter-spacing: -.01em; line-height: 1.2; font-weight: 600; }
 .floating-field.search { --field-surface: var(--soft); --field-border: transparent; }
-.floating-field.search:focus-within { --field-surface: var(--panel); --field-border: var(--accent); }
+:where(html[data-tab-focus]) .floating-field.search:focus-within { --field-surface: var(--panel); --field-border: var(--accent); }
 .chat-list-head .new-conversation, .chat-list-title .new-conversation {
   color: var(--body); background: var(--soft); border-radius: var(--control-radius);
 }
@@ -466,7 +466,7 @@ svg[fill="currentColor"] :is(path, circle).symbol-inset { stroke: white; }
 .chat-row.selected :is(small, time) { color: var(--body); }
 .chat-row:has(.unread-count) strong { font-weight: 700; }
 .chat-row.conversation-private .chat-row-badges { color: var(--accent); }
-.chat-list .chat-row:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+:where(html[data-tab-focus]) .chat-list .chat-row:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 @media (forced-colors: active) {
   .chat-list .chat-row:focus-visible { outline-color: Highlight; }
   .chat-list .chat-row.selected:focus-visible { outline-color: HighlightText; }
@@ -755,29 +755,21 @@ svg[fill="currentColor"] :is(path, circle).symbol-inset { stroke: white; }
 .chat-search-results mark { border-radius: 3px; background: var(--tint); color: var(--accent); }
 .chat-search-results article p { margin-top: 3px; overflow-wrap: anywhere; white-space: pre-wrap; }
 .app-menu {
-  position: fixed; z-index: 30; min-width: min(160px, 100dvw - 16px); max-width: min(24rem, 100dvw - 16px);
+  position: fixed; z-index: 30; min-width: min(172px, 100dvw - 16px); max-width: min(402px, 100dvw - 16px);
   max-height: calc(100dvh - 16px); overflow: auto; overscroll-behavior: contain;
-  padding: 4px; border: 1px solid var(--line);
-  border-radius: var(--surface-radius); background: var(--glass-panel); box-shadow: var(--glass-edge), var(--popover-shadow);
-  -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
 }
 .app-menu button {
   position: relative; isolation: isolate;
-  display: flex; align-items: center; gap: 8px; width: 100%; min-height: 32px; padding: 4px 10px; border: 0;
-  background: transparent; text-align: left; font-size: 13px; font-weight: 500; color: var(--ink); overflow-wrap: anywhere;
+  display: flex; align-items: center; width: 100%; border: 0;
+  background: transparent; text-align: start;
 }
 .app-menu-detail { display: grid; min-width: 0; gap: 2px; }
 .app-menu-detail small { color: var(--muted); font-size: 12px; font-weight: 400; text-align: left; }
 .app-menu button::before {
-  content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 6px; pointer-events: none;
+  content: ""; position: absolute; inset: 0; z-index: -1; border-radius: 7px; pointer-events: none;
   background: var(--menu-row-highlight, transparent);
 }
 .app-menu button:focus-visible { outline: none; }
-.app-menu button[aria-checked=true] { --menu-row-highlight: var(--tint); color: var(--ink); font-weight: 650; }
-.app-menu:not([data-navigation="keyboard"]) button[aria-checked=true]:hover:enabled,
-.app-menu[data-navigation="keyboard"] button[aria-checked=true]:enabled:focus {
-  --menu-row-highlight: color-mix(in srgb, var(--tint) 90%, var(--primary)); color: var(--ink);
-}
 .app-menu[data-navigation="keyboard"] button:enabled:focus::before {
   outline: 2px solid currentColor; outline-offset: -2px;
 }
@@ -790,8 +782,8 @@ svg[fill="currentColor"] :is(path, circle).symbol-inset { stroke: white; }
 .app-menu:not([data-navigation="keyboard"]) button:enabled:hover,
 .app-menu[data-navigation="keyboard"] button:enabled:focus,
 :where(html[data-tab-focus]) .app-menu:not([data-navigation="pointer"]) button:enabled:focus-visible {
-  --menu-row-highlight: var(--tint);
-  color: var(--accent);
+  --menu-row-highlight: var(--menu-hover);
+  color: var(--menu-text);
 }
 
 .private-ghost { flex: none; color: var(--accent); }
@@ -1589,7 +1581,7 @@ body.windows :is(button, a[href], summary, .choice, .segmented-item, .zibblu-sel
 :is(.windows, .mobile) .chat-view .composer-input:not(:has(.composer-plus)) .floating-field {
   --label-start: 12px;
 }
-:is(.windows, .mobile) .chat-view .composer-input:has(.composer-text:focus) {
+:where(html[data-tab-focus]) :is(.windows, .mobile) .chat-view .composer-input:has(.composer-text:focus) {
   --field-border: color-mix(in srgb, var(--sky) 60%, var(--control-line));
   box-shadow: var(--glass-edge), var(--shadow);
 }
@@ -1623,7 +1615,7 @@ body.windows :is(button, a[href], summary, .choice, .segmented-item, .zibblu-sel
   inset-block-end: 0; background: linear-gradient(transparent, var(--field-surface));
 }
 @media (forced-colors: active) {
-  :is(.windows, .mobile) .chat-view .composer-input:has(.composer-text:focus) { outline: 2px solid Highlight; }
+  :where(html[data-tab-focus]) :is(.windows, .mobile) .chat-view .composer-input:has(.composer-text:focus) { outline: 2px solid Highlight; }
 }
 .media-viewer-stage { margin-inline: auto; }
 .media-viewer-stage:has(.media-viewer-image) { background: var(--panel); }
@@ -1774,7 +1766,7 @@ body.windows :is(button, a[href], summary, .choice, .segmented-item, .zibblu-sel
 .menu-separator {
   height: 1px;
   margin: 4px 8px;
-  background: var(--line);
+  background: var(--menu-border);
 }
 .app-menu button.danger {
   color: var(--danger);

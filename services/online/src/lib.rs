@@ -1,5 +1,6 @@
 mod account_sign_in;
 mod accounts;
+mod ai_gateway;
 mod chats;
 mod devices;
 mod files;
@@ -58,6 +59,10 @@ async fn build_router(
     account_sign_in: Option<account_sign_in::AccountSignIn>,
 ) -> anyhow::Result<Router> {
     sqlx::migrate!().run(&db).await?;
+    devices::persist_active_sessions(&db).await?;
+    if let Some(relay) = account_sign_in.as_ref().and_then(|config| config.ai.as_ref()) {
+        relay.initialize(&db).await?;
+    }
     let lan_authority = Arc::new(lan_credentials::Authority::load(&db).await?);
     let json_routes = Router::new()
         .route("/v1/register", post(upgrade_required))
@@ -66,6 +71,7 @@ async fn build_router(
         .route("/v2/register", post(accounts::register))
         .route("/v2/login", post(accounts::login))
         .route("/v2/openurain", get(account_sign_in::availability))
+        .route("/v2/openurain/availability", get(account_sign_in::mobile_availability))
         .route("/v2/openurain/start", post(account_sign_in::start))
         .route("/v2/openurain/finish", post(account_sign_in::finish))
         .route("/v2/openurain/redeem", post(account_sign_in::redeem))
@@ -140,7 +146,13 @@ async fn build_router(
     let profile_upload = Router::new()
         .route("/v1/profiles/me/images/{kind}", put(profiles::set_image))
         .layer(DefaultBodyLimit::max(MAX_PROFILE_IMAGE_BYTES));
+    let ai = Router::new()
+        .route("/v2/ai/me", get(ai_gateway::quota))
+        .route("/v2/ai/chat/completions", post(ai_gateway::complete))
+        .route("/v2/ai/web-search", post(ai_gateway::search).layer(DefaultBodyLimit::max(64*1024)))
+        .layer(DefaultBodyLimit::max(ai_gateway::MAX_BODY));
     Ok(json_routes
+        .merge(ai)
         .merge(text_publish)
         .merge(chunks)
         .merge(profile_upload)
@@ -190,10 +202,11 @@ struct Auth {
 }
 
 const ACTIVE_SESSION: &str =
-    "SELECT s.account_id, floor(extract(epoch FROM s.expires_at))::BIGINT, s.device_id, s.platform
+    "SELECT s.account_id, floor(extract(epoch FROM least(s.expires_at, s.absolute_expires_at, clock_timestamp() + interval '2 hours')))::BIGINT, s.device_id, s.platform
      FROM sessions s JOIN accounts a ON a.id = s.account_id
      JOIN m1_devices d ON d.id = s.device_id JOIN m1_feed f ON f.epoch = d.epoch
      WHERE s.token_hash = $1 AND s.expires_at > clock_timestamp()
+       AND s.absolute_expires_at > clock_timestamp()
        AND a.revoked_at IS NULL AND d.retired_at IS NULL AND coalesce(d.active_until > clock_timestamp(), true)";
 
 impl Auth {
