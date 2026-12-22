@@ -172,7 +172,7 @@ body:has(.video-trimmer) > .app-menu {
   text-align: center;
   box-shadow: none;
 }
-.video-trimmer .trim-time-input:focus {
+:where(html[data-tab-focus]) .video-trimmer .trim-time-input:focus {
   background: #13171f;
   border-color: var(--cut-blue);
   outline: none;
@@ -433,7 +433,7 @@ body:has(.video-trimmer) > .app-menu {
 }
 @media (forced-colors: active) {
   .trim-fade-grip::before { background: CanvasText; }
-  .trim-fade-grip:focus-visible { outline: 2px solid Highlight; }
+  :where(html[data-tab-focus]) .trim-fade-grip:focus-visible { outline: 2px solid Highlight; }
   .trim-fade-curve { stroke: Highlight; }
 }
 .video-trimmer-handle {
@@ -489,8 +489,8 @@ body:has(.video-trimmer) > .app-menu {
   cursor: ew-resize;
   pointer-events: auto;
 }
-.video-trimmer :is(.video-trimmer-icon-btn, .trim-clip, .media-split-button button):focus-visible,
-.trim-preview-controls button:focus-visible,
+:where(html[data-tab-focus]) .video-trimmer :is(.video-trimmer-icon-btn, .trim-clip, .media-split-button button):focus-visible,
+:where(html[data-tab-focus]) .trim-preview-controls button:focus-visible,
 :where(html[data-tab-focus]) .video-trimmer :is(.video-trimmer-handle, .video-trimmer-playhead):focus-visible {
   outline: 2px solid white;
   outline-offset: -2px;
@@ -724,7 +724,7 @@ body:has(.video-trimmer) > .app-menu {
   .video-trimmer-handle, .video-trimmer-playhead, .video-export-fill { background: Highlight; }
   .video-trimmer-handle-grip { background: HighlightText; }
   .video-trimmer .trim-time-input { border-color: ButtonBorder; }
-  .video-trimmer :is(.video-trimmer-handle, .video-trimmer-playhead, .video-trimmer-icon-btn):focus-visible {
+  :where(html[data-tab-focus]) .video-trimmer :is(.video-trimmer-handle, .video-trimmer-playhead, .video-trimmer-icon-btn):focus-visible {
     outline: 2px solid Highlight;
   }
 }

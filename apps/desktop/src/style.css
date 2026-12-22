@@ -309,7 +309,7 @@ svg { vertical-align: middle; }
   .field-outline { transition: border-color var(--feedback); }
   .floating-field { transition: box-shadow var(--feedback); }
 }
-.floating-field:has(> :is(input, textarea):focus) {
+:where(html[data-tab-focus]) .floating-field:has(> :is(input, textarea):focus) {
   --field-border: var(--accent); box-shadow: var(--shadow);
 }
 .floating-field:has(> :is(input, textarea):focus) :is(.field-icon, .field-label) { color: var(--accent); }
@@ -339,7 +339,7 @@ svg { vertical-align: middle; }
   .floating-field, .floating-field .field-label { transition: none; }
 }
 @media (forced-colors: active) {
-  .floating-field:focus-within { outline: 2px solid Highlight; }
+  :where(html[data-tab-focus]) .floating-field:focus-within { outline: 2px solid Highlight; }
 }
 .password-field input::-ms-reveal { display: none; }
 .password-field .icon-button { height: 36px; }
@@ -444,7 +444,7 @@ svg[fill="currentColor"] :is(path, circle).symbol-inset { stroke: white; }
 .chat-list-head .icon-button { width: 36px; min-width: 36px; height: 36px; }
 .chat-list h1, .workspace-heading h1 { font-size: 15px; letter-spacing: -.01em; line-height: 1.2; font-weight: 600; }
 .floating-field.search { --field-surface: var(--soft); --field-border: transparent; }
-.floating-field.search:focus-within { --field-surface: var(--panel); --field-border: var(--accent); }
+:where(html[data-tab-focus]) .floating-field.search:focus-within { --field-surface: var(--panel); --field-border: var(--accent); }
 .chat-list-head .new-conversation, .chat-list-title .new-conversation {
   color: var(--body); background: var(--soft); border-radius: var(--control-radius);
 }
@@ -466,7 +466,7 @@ svg[fill="currentColor"] :is(path, circle).symbol-inset { stroke: white; }
 .chat-row.selected :is(small, time) { color: var(--body); }
 .chat-row:has(.unread-count) strong { font-weight: 700; }
 .chat-row.conversation-private .chat-row-badges { color: var(--accent); }
-.chat-list .chat-row:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+:where(html[data-tab-focus]) .chat-list .chat-row:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
 @media (forced-colors: active) {
   .chat-list .chat-row:focus-visible { outline-color: Highlight; }
   .chat-list .chat-row.selected:focus-visible { outline-color: HighlightText; }
@@ -1581,7 +1581,7 @@ body.windows :is(button, a[href], summary, .choice, .segmented-item, .zibblu-sel
 :is(.windows, .mobile) .chat-view .composer-input:not(:has(.composer-plus)) .floating-field {
   --label-start: 12px;
 }
-:is(.windows, .mobile) .chat-view .composer-input:has(.composer-text:focus) {
+:where(html[data-tab-focus]) :is(.windows, .mobile) .chat-view .composer-input:has(.composer-text:focus) {
   --field-border: color-mix(in srgb, var(--sky) 60%, var(--control-line));
   box-shadow: var(--glass-edge), var(--shadow);
 }
@@ -1615,7 +1615,7 @@ body.windows :is(button, a[href], summary, .choice, .segmented-item, .zibblu-sel
   inset-block-end: 0; background: linear-gradient(transparent, var(--field-surface));
 }
 @media (forced-colors: active) {
-  :is(.windows, .mobile) .chat-view .composer-input:has(.composer-text:focus) { outline: 2px solid Highlight; }
+  :where(html[data-tab-focus]) :is(.windows, .mobile) .chat-view .composer-input:has(.composer-text:focus) { outline: 2px solid Highlight; }
 }
 .media-viewer-stage { margin-inline: auto; }
 .media-viewer-stage:has(.media-viewer-image) { background: var(--panel); }

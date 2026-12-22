@@ -31,6 +31,7 @@ import "./media-forward-picker.css";
 import "./video-trimmer.css";
 import "./image-viewer.css";
 import "./style.css";
+import "./keyboard-focus";
 import "./ios.css";
 import "./sign-in.css";
 import "./preferences.css";
@@ -364,14 +365,6 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
     </section>}
   </main>;
 }
-
-const tabFocus = "data-tab-focus";
-document.addEventListener("keydown", event => {
-  if (event.key === "Tab" && !event.defaultPrevented && !event.altKey && !event.ctrlKey && !event.metaKey) {
-    document.documentElement.setAttribute(tabFocus, "");
-  }
-});
-document.addEventListener("pointerdown", () => document.documentElement.removeAttribute(tabFocus), true);
 
 // Scroll events don't bubble. One passive listener also covers dialogs,
 // virtual lists and independent windows without reading their layout.

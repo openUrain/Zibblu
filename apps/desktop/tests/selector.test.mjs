@@ -113,3 +113,31 @@ test("the GameLedger picker preserves native selection, checkmarks and keyboard 
   assert.match(code, /prefers-reduced-motion:\s*no-preference/);
   assert.match(code, /overflow-wrap:\s*anywhere/);
 });
+
+test("clicks and touch clear keyboard rings until the next Tab, even when a dialog traps Tab", async () => {
+  const events = new EventTarget();
+  const flags = new Set();
+  events.documentElement = {
+    setAttribute: name => flags.add(name),
+    removeAttribute: name => flags.delete(name),
+  };
+  const previous = globalThis.document;
+  try {
+    globalThis.document = events;
+    await vite.ssrLoadModule("/src/keyboard-focus.ts");
+    const tab = (options = {}) => events.dispatchEvent(Object.assign(new Event("keydown"), { key: "Tab" }, options));
+    tab();
+    assert.equal(flags.has("data-tab-focus"), true);
+    for (const pointerType of ["mouse", "touch", "pen"]) {
+      events.dispatchEvent(Object.assign(new Event("pointerdown"), { pointerType }));
+      events.dispatchEvent(Object.assign(new Event("keydown"), { key: "a" }));
+      tab({ ctrlKey: true });
+      assert.equal(flags.has("data-tab-focus"), false);
+      tab({ shiftKey: true });
+      assert.equal(flags.has("data-tab-focus"), true);
+    }
+  } finally {
+    if (previous === undefined) delete globalThis.document;
+    else globalThis.document = previous;
+  }
+});

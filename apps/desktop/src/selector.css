@@ -130,7 +130,7 @@
       color: var(--menu-selected-text);
     }
     & option:disabled { color: var(--menu-muted); cursor: default; opacity: .64; }
-    & option:enabled:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
+    :where(html[data-tab-focus]) & option:enabled:focus-visible { outline: 2px solid currentColor; outline-offset: -2px; }
 
     @media (pointer: coarse) {
       &, & option { min-block-size: 44px; }
@@ -149,8 +149,8 @@
         color: HighlightText;
         box-shadow: none;
       }
-      & option:enabled:focus-visible { outline-color: Highlight; }
-      & option:checked:enabled:focus-visible { outline-color: HighlightText; }
+      :where(html[data-tab-focus]) & option:enabled:focus-visible { outline-color: Highlight; }
+      :where(html[data-tab-focus]) & option:checked:enabled:focus-visible { outline-color: HighlightText; }
       & option:disabled { color: GrayText; opacity: 1; }
     }
   }
