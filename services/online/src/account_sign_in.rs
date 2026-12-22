@@ -1,5 +1,9 @@
 use crate::{App, Error, Result, accounts, chats::lock_message_feed, devices};
-use axum::{Json, extract::State, http::StatusCode};
+use axum::{
+    Json,
+    extract::{Query, State},
+    http::StatusCode,
+};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 use jsonwebtoken::{Algorithm, DecodingKey, Validation, decode, decode_header};
 use serde::{Deserialize, Serialize};
@@ -28,7 +32,9 @@ pub(crate) struct AccountSignIn {
     desktop_client: Option<String>,
     desktop_project: Option<String>,
     ios_client: Option<String>,
+    ios_project: Option<String>,
     android_client: Option<String>,
+    android_project: Option<String>,
     allow_approved_registration: bool,
     allow_public_registration: bool,
     http: reqwest::Client,
@@ -108,16 +114,22 @@ impl AccountSignIn {
         let ai_project = id_env("ZIBBLU_AI_PROJECT_ID")?;
         let ai = crate::ai_gateway::Relay::from_env(ai_project.as_deref())?;
         let ios_client = id_env("ZIBBLU_ACCOUNT_OIDC_IOS_CLIENT_ID")?;
+        let ios_project = id_env("ZIBBLU_ACCOUNT_OIDC_IOS_PROJECT_ID")?;
         let android_client = id_env("ZIBBLU_ACCOUNT_OIDC_ANDROID_CLIENT_ID")?;
+        let android_project = id_env("ZIBBLU_ACCOUNT_OIDC_ANDROID_PROJECT_ID")?;
         anyhow::ensure!(
-            desktop_project.is_none() || desktop_client.is_some(),
-            "Desktop Account project requires a desktop client ID"
+            (desktop_project.is_none() || desktop_client.is_some())
+                && (ios_project.is_none() || ios_client.is_some())
+                && (android_project.is_none() || android_client.is_some()),
+            "Each Account project requires its corresponding client ID"
         );
         let configured: Vec<_> = [
             &desktop_client,
             &ios_client,
             &android_client,
             &desktop_project,
+            &ios_project,
+            &android_project,
         ]
         .into_iter()
         .flatten()
@@ -139,6 +151,8 @@ impl AccountSignIn {
         );
         let http = reqwest::Client::builder()
             .https_only(true)
+            .no_proxy()
+            .retry(reqwest::retry::never())
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(8))
             .build()?;
@@ -147,7 +161,9 @@ impl AccountSignIn {
             desktop_client,
             desktop_project,
             ios_client,
+            ios_project,
             android_client,
+            android_project,
             allow_approved_registration: env::var("ZIBBLU_ACCOUNT_APPROVED_REGISTRATION")
                 .as_deref()
                 == Ok("1"),
@@ -170,10 +186,75 @@ impl AccountSignIn {
         .ok_or_else(Error::missing)
     }
 
+    pub(crate) fn renewal_client(&self, platform: &str) -> Result<&str> {
+        self.client(match platform {
+            "windows" => ClientPlatform::Windows,
+            "linux" => ClientPlatform::Linux,
+            "ios" => ClientPlatform::Ios,
+            "android" => ClientPlatform::Android,
+            _ => return Err(Error::unauthorized()),
+        })
+    }
+
+    pub(crate) async fn renew(
+        &self,
+        client: &str,
+        token: &str,
+        subject: String,
+        user: Uuid,
+    ) -> Result<crate::ai_gateway::Access> {
+        #[derive(Deserialize)]
+        struct Renewed {
+            access_token: String,
+            refresh_token: String,
+            expires_in: u64,
+        }
+        #[cfg(not(test))]
+        let url = TOKEN_URL;
+        #[cfg(test)]
+        let url = "http://account/oauth/v2/token";
+        let _permit = self
+            .upstream
+            .acquire()
+            .await
+            .map_err(|_| Error::internal())?;
+        let response = self
+            .http
+            .post(url)
+            .form(&[
+                ("client_id", client),
+                ("grant_type", "refresh_token"),
+                ("refresh_token", token),
+            ])
+            .send()
+            .await
+            .map_err(|_| Error(StatusCode::SERVICE_UNAVAILABLE, "Account is unavailable."))?;
+        let login = || {
+            Error(
+                StatusCode::FORBIDDEN,
+                "Sign in again with openUrain Account to use AI.",
+            )
+        };
+        if response.status().is_server_error() || response.status() == StatusCode::TOO_MANY_REQUESTS
+        {
+            return Err(Error(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "Account is unavailable.",
+            ));
+        }
+        let fresh: Renewed = bounded_json(response).await.map_err(|_| login())?;
+        let mut access =
+            crate::ai_gateway::Access::new(fresh.access_token, fresh.expires_in, subject, user)
+                .ok_or_else(login)?;
+        access.renewal = Some(zeroize::Zeroizing::new(fresh.refresh_token));
+        Ok(access)
+    }
+
     fn project(&self, platform: ClientPlatform) -> Option<&str> {
         match platform {
             ClientPlatform::Windows | ClientPlatform::Linux => self.desktop_project.as_deref(),
-            ClientPlatform::Ios | ClientPlatform::Android => None,
+            ClientPlatform::Ios => self.ios_project.as_deref(),
+            ClientPlatform::Android => self.android_project.as_deref(),
         }
     }
 }
@@ -189,12 +270,31 @@ fn random_value() -> String {
     format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple())
 }
 
-pub(crate) async fn availability(State(app): State<App>) -> Result<StatusCode> {
+#[derive(Deserialize)]
+pub(crate) struct Availability {
+    platform: ClientPlatform,
+}
+
+fn available(app: &App, platform: ClientPlatform) -> Result<StatusCode> {
     app.account_sign_in
         .as_ref()
         .ok_or_else(Error::missing)?
-        .client(ClientPlatform::Windows)?;
+        .client(platform)?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+pub(crate) async fn availability(State(app): State<App>) -> Result<StatusCode> {
+    available(&app, ClientPlatform::Windows)
+}
+
+pub(crate) async fn mobile_availability(
+    State(app): State<App>,
+    Query(input): Query<Availability>,
+) -> Result<StatusCode> {
+    if !input.platform.is_mobile() {
+        return Err(Error::missing());
+    }
+    available(&app, input.platform)
 }
 
 pub(crate) async fn start(
@@ -216,7 +316,13 @@ pub(crate) async fn start(
     let mut url = reqwest::Url::parse(AUTH_URL).map_err(|_| Error::internal())?;
     let scope = config.ai.as_ref().map_or_else(
         || "openid email".to_owned(),
-        |ai| format!("openid email urn:zitadel:iam:org:project:id:{}:aud", ai.project),
+        |ai| {
+            format!(
+                "openid email {}urn:zitadel:iam:org:project:id:{}:aud",
+                if ai.rotates() { "offline_access " } else { "" },
+                ai.project
+            )
+        },
     );
     url.query_pairs_mut().extend_pairs([
         ("client_id", client_id),
@@ -256,6 +362,7 @@ pub(crate) async fn start(
 struct TokenResponse {
     id_token: String,
     access_token: Option<String>,
+    refresh_token: Option<String>,
     expires_in: Option<u64>,
 }
 
@@ -294,11 +401,23 @@ struct Claims {
     email_verified: Option<bool>,
 }
 
+#[cfg(test)]
 fn validate_identity(
     id_token: &str,
     set: KeySet,
     client: &str,
     project: Option<&str>,
+    nonce: &str,
+) -> Result<Claims> {
+    validate_for_projects(id_token, set, client, project, None, nonce)
+}
+
+fn validate_for_projects(
+    id_token: &str,
+    set: KeySet,
+    client: &str,
+    project: Option<&str>,
+    gateway: Option<&str>,
     nonce: &str,
 ) -> Result<Claims> {
     let invalid = Error::unauthorized;
@@ -344,6 +463,16 @@ fn validate_identity(
     // A dedicated ZITADEL project adds its own ID to the ID token audience.
     // Never authorize other project clients or silently fall back to singleton mode.
     let valid_audience = match (project, audiences, claims.azp.as_deref()) {
+        // Only the configured extra audience may accompany this client's own project.
+        (Some(project), [_, _, _], Some(azp)) => gateway.is_some_and(|ai| {
+            client != project
+                && ai != client
+                && ai != project
+                && azp == client
+                && [client, project, ai]
+                    .iter()
+                    .all(|expected| audiences.iter().any(|value| value == *expected))
+        }),
         (Some(project), [a, b], Some(azp)) => {
             project != client
                 && azp == client
@@ -375,7 +504,7 @@ async fn bounded_json<T: serde::de::DeserializeOwned>(
     if !response.status().is_success() {
         return Err(Error::unauthorized());
     }
-    let mut raw = Vec::new();
+    let mut raw = zeroize::Zeroizing::new(Vec::new());
     while let Some(chunk) = response.chunk().await.map_err(|_| Error::unauthorized())? {
         if raw.len() + chunk.len() > 64 * 1024 {
             return Err(Error::unauthorized());
@@ -447,11 +576,12 @@ pub(crate) async fn finish(
             .map_err(|_| Error::unauthorized())?,
     )
     .await?;
-    let claims = validate_identity(
+    let claims = validate_for_projects(
         &token.id_token,
         keys,
         client_id,
         config.project(pending.platform),
+        config.ai.as_ref().map(|ai| ai.project.as_str()),
         &pending.nonce,
     )?;
     // Argon2 is intentionally outside the global message-feed transaction for public sign-ups.
@@ -556,9 +686,14 @@ pub(crate) async fn finish(
         grant.clone(),
         Grant {
             access: config.ai.as_ref().and_then(|_| {
-                crate::ai_gateway::Access::new(
-                    token.access_token?, token.expires_in?, claims.sub, user.id,
-                )
+                let mut access = crate::ai_gateway::Access::new(
+                    token.access_token?,
+                    token.expires_in?,
+                    claims.sub,
+                    user.id,
+                )?;
+                access.renewal = token.refresh_token.map(zeroize::Zeroizing::new);
+                Some(access)
             }),
             user: user.clone(),
             challenge,
@@ -636,9 +771,14 @@ pub(crate) async fn redeem(
         }
         Err(error) => return Err(error),
     };
+    let hash = Sha256::digest(session.token.as_bytes()).to_vec();
+    if let (Some(ai), Some(access)) = (config.ai.as_ref(), grant.access.as_mut()) {
+        ai.remember(&mut tx, &hash, access, config.client(grant.platform)?)
+            .await?;
+    }
     tx.commit().await?;
     if let (Some(ai), Some(access)) = (config.ai.as_ref(), grant.access) {
-        ai.bind(Sha256::digest(session.token.as_bytes()).to_vec(), access);
+        ai.bind(hash, access);
     }
     Ok(Json(session))
 }
@@ -661,7 +801,9 @@ mod tests {
             desktop_client: Some("retired-device-fixture".into()),
             desktop_project: None,
             ios_client: None,
+            ios_project: None,
             android_client: None,
+            android_project: None,
             allow_approved_registration: false,
             allow_public_registration: false,
             http: reqwest::Client::new(),
@@ -781,6 +923,83 @@ mod tests {
             validate_identity(&signed(&zitadel), keys(), "zibblu-test", None, "expected").is_err()
         );
         assert!(verify_project(&good).is_err());
+        let mut extra = zitadel.clone();
+        let gateway = |claims: &Value| {
+            validate_for_projects(
+                &signed(claims),
+                keys(),
+                "zibblu-test",
+                Some("dedicated-project"),
+                Some("gateway-project"),
+                "expected",
+            )
+        };
+        assert!(gateway(&zitadel).is_ok());
+        extra["aud"] = json!(["dedicated-project", "gateway-project", "zibblu-test"]);
+        assert!(gateway(&extra).is_ok());
+        assert!(verify_project(&extra).is_err());
+        for aud in [
+            json!(["gateway-project", "zibblu-test"]),
+            json!(["dedicated-project", "unrelated", "zibblu-test"]),
+            json!(["dedicated-project", "dedicated-project", "zibblu-test"]),
+            json!(["gateway-project", "zibblu-test", "gateway-project"]),
+            json!([
+                "dedicated-project",
+                "gateway-project",
+                "zibblu-test",
+                "other"
+            ]),
+        ] {
+            extra["aud"] = aud;
+            assert!(gateway(&extra).is_err());
+        }
+        extra["aud"] = json!(["gateway-project", "dedicated-project", "zibblu-test"]);
+        extra["azp"] = json!("gateway-project");
+        assert!(gateway(&extra).is_err());
+        let mobile = AccountSignIn {
+            ai: None,
+            allow_public_registration: false,
+            desktop_client: None,
+            desktop_project: None,
+            ios_client: Some("ios-application".into()),
+            ios_project: Some("ios-project".into()),
+            android_client: Some("android-application".into()),
+            android_project: Some("android-project".into()),
+            allow_approved_registration: false,
+            http: reqwest::Client::new(),
+            pending: Arc::default(),
+            upstream: Arc::new(tokio::sync::Semaphore::new(1)),
+            grants: Arc::default(),
+        };
+        for (platform, wrong_platform) in [
+            (ClientPlatform::Ios, ClientPlatform::Android),
+            (ClientPlatform::Android, ClientPlatform::Ios),
+        ] {
+            let client = mobile.client(platform).ok().unwrap();
+            let project = mobile.project(platform).unwrap();
+            let mut claims = good.clone();
+            claims["aud"] = json!([project, client]);
+            claims["azp"] = json!(client);
+            assert!(
+                validate_identity(&signed(&claims), keys(), client, Some(project), "expected")
+                    .is_ok()
+            );
+            assert!(
+                validate_identity(
+                    &signed(&claims),
+                    keys(),
+                    client,
+                    mobile.project(wrong_platform),
+                    "expected"
+                )
+                .is_err()
+            );
+            claims["aud"] = json!([project, client, mobile.client(wrong_platform).ok().unwrap()]);
+            assert!(
+                validate_identity(&signed(&claims), keys(), client, Some(project), "expected")
+                    .is_err()
+            );
+        }
         for invalid_audience in [
             json!(["dedicated-project"]),
             json!(["zibblu-test"]),

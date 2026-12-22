@@ -14,25 +14,9 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
     GetFinalPathNameByHandleW,
 };
-use zibblu_core::assistant::{AiFile, AiProvider};
+use zibblu_core::assistant::AiFile;
 
 use super::MAX_FILE_BYTES;
-
-pub(super) fn protect_key(provider: AiProvider, key: &[u8], encrypt: bool) -> Result<Vec<u8>> {
-    // Keep the original DPAPI entropy so existing credentials still decrypt.
-    let entropy = match provider {
-        AiProvider::ManagedDeepseek | AiProvider::ManagedGrok | AiProvider::ManagedGemini => anyhow::bail!("openUrain AI does not use a local provider key."),
-        AiProvider::OpenAi => b"https://api.openai.com/v1/responses".as_slice(),
-        AiProvider::DeepSeek => b"https://api.deepseek.com/responses".as_slice(),
-        AiProvider::Grok => b"https://api.x.ai/v1/responses".as_slice(),
-    };
-    crate::dpapi::transform(key, entropy, encrypt).with_context(|| {
-        format!(
-            "Windows could not {} the API key. Check the key in Settings.",
-            if encrypt { "protect" } else { "unlock" }
-        )
-    })
-}
 
 pub(super) fn read_text_file(path: &Path) -> Result<AiFile> {
     let mut components = path.components();
@@ -114,15 +98,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn ai_windows_credentials_and_read_only_file_selection() -> Result<()> {
-        let encrypted = protect_key(AiProvider::DeepSeek, b"fixture-key", true)?;
-        assert_ne!(encrypted, b"fixture-key");
-        assert_eq!(
-            protect_key(AiProvider::DeepSeek, &encrypted, false)?,
-            b"fixture-key"
-        );
-        assert!(protect_key(AiProvider::OpenAi, &encrypted, false).is_err());
-
+    fn ai_windows_read_only_file_selection() -> Result<()> {
         let folder = tempfile::tempdir()?;
         // TEMP can use a different spelling from the path returned by the handle.
         let file = folder.path().canonicalize()?.join("notes.txt");

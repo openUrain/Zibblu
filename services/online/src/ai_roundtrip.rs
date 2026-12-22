@@ -33,7 +33,22 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
     let db = sqlx::PgPool::connect(&std::env::var("ZIBBLU_TEST_DATABASE_URL")?).await?;
     let tmp = tempfile::tempdir()?;
     let socket = tmp.path().join("ai.sock");
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
     let ai=Router::new()
+        .route("/oauth/v2/token",post(move |axum::Form(form):axum::Form<HashMap<String,String>>|{
+            let count=count.clone();
+            async move{
+                let n=count.fetch_add(1,Ordering::SeqCst);
+                assert_eq!(form.len(),3);
+                assert_eq!(form["client_id"],"test-client");
+                assert_eq!(form["grant_type"],"refresh_token");
+                assert_eq!(form["refresh_token"],format!("synthetic-refresh-{n}"));
+                Json(json!({"access_token":"synthetic-ai-access","expires_in":120,
+                    "refresh_token":format!("synthetic-refresh-{}",n+1)}))
+            }
+        }))
         .route("/v1/session",get(fake_identity))
         .route("/v1/me",get(||async {Json(json!({
             "used_percent":13.5,"reserved_percent":0,"reset_at":"2026-12-21T00:00:00+08:00",
@@ -43,15 +58,22 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
         .route("/v1/chat/completions",post(fake_completion));
     let uds = tokio::net::UnixListener::bind(&socket)?;
     let fake = tokio::spawn(async move { axum::serve(uds, ai).await.unwrap() });
+    let mut relay = Relay::new("ai-audience", socket.clone())?;
+    relay.enable_test_rotation();
     let config = AccountSignIn {
         desktop_client: Some("test-client".into()),
         desktop_project: None,
         ios_client: None,
+        ios_project: None,
         android_client: None,
+        android_project: None,
         allow_approved_registration: false,
         allow_public_registration: false,
-        http: reqwest::Client::new(),
-        ai: Some(Relay::new("ai-audience", socket)?),
+        http: reqwest::Client::builder()
+            .unix_socket(socket)
+            .no_proxy()
+            .build()?,
+        ai: Some(relay),
         grants: Arc::default(),
         pending: Arc::default(),
         upstream: Arc::new(tokio::sync::Semaphore::new(1)),
@@ -74,13 +96,20 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
         .bind(&handle)
         .execute(&db)
         .await?;
+    sqlx::query("INSERT INTO openurain_account_identities(issuer,subject,account_id) VALUES ('https://openurain.com','sample-user',$1)")
+        .bind(id).execute(&db).await?;
     let grant = random_value();
     let verifier = random_value();
     config.grants.lock().unwrap().insert(
         grant.clone(),
         Grant {
             user: User { id, handle },
-            access: Access::new("synthetic-ai-access".into(), 120, "sample-user".into(), id),
+            access: Access::new("synthetic-ai-access".into(), 120, "sample-user".into(), id).map(
+                |mut access| {
+                    access.renewal = Some(zeroize::Zeroizing::new("synthetic-refresh-0".into()));
+                    access
+                },
+            ),
             challenge: URL_SAFE_NO_PAD.encode(Sha256::digest(verifier.as_bytes())),
             platform: ClientPlatform::Linux,
             started: Instant::now(),
@@ -97,6 +126,21 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
         .await?;
     assert!(!signin.contains("synthetic-ai-access"));
     let session: Session = serde_json::from_str(&signin)?;
+    // Simulate a service restart after the Account access token expires.
+    let token_hash = Sha256::digest(session.token.as_bytes()).to_vec();
+    config.ai.as_ref().unwrap().forget(&token_hash);
+    let cipher: Vec<u8> =
+        sqlx::query_scalar("SELECT ciphertext FROM ai_refresh_v1 WHERE token_hash=$1")
+            .bind(&token_hash)
+            .fetch_one(&db)
+            .await?;
+    assert!(!cipher.windows(9).any(|v| v == b"synthetic"));
+    let refresh = || http.get(&quota).bearer_auth(&session.token).send();
+    let (first, second) = tokio::join!(refresh(), refresh());
+    first?.error_for_status()?;
+    second?.error_for_status()?;
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    config.ai.as_ref().unwrap().forget(&token_hash);
     let me = http
         .get(&quota)
         .bearer_auth(&session.token)
@@ -106,6 +150,7 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
         .text()
         .await?;
     assert!(me.contains("13.5") && !me.contains("hidden") && !me.contains("input_rate"));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
     let route = format!("{origin}/v2/ai/chat/completions");
     let payload = json!({"model":"general","max_tokens":4096,"messages":[{"role":"user","content":"reviewed"}]});
     let res = http
@@ -132,6 +177,11 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
             .status(),
         StatusCode::UNAUTHORIZED
     );
+    let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM ai_refresh_v1 WHERE token_hash=$1")
+        .bind(&token_hash)
+        .fetch_one(&db)
+        .await?;
+    assert_eq!(rows, 0);
     fake.abort();
     server.abort();
     Ok(())

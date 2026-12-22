@@ -1,0 +1,63 @@
+/* Use the same menu tokens as the native <select> in selector.css. */
+.app-menu, .signin-suggestions, .media-split-options,
+.builtin-model-popover, .builtin-effort-popover, .ai-mention-menu {
+  color: var(--menu-text);
+  background: var(--menu-panel);
+  border: 1px solid var(--menu-border);
+  border-radius: 10px;
+  box-shadow: var(--menu-shadow);
+  scrollbar-width: thin;
+  overscroll-behavior: contain;
+}
+
+.app-menu, .signin-suggestions, .media-split-options, .builtin-model-popover, .ai-mention-menu {
+  padding: 6px;
+  scroll-padding-block: 6px;
+}
+
+.app-menu button, .signin-suggestions [role=option], .media-split-options button,
+.builtin-popover-item, .ai-mention-option {
+  padding: 9px 12px;
+  gap: 6px;
+  border-radius: 7px;
+  color: var(--menu-text);
+  font: 13px/18px "Microsoft YaHei UI", "Segoe UI", sans-serif;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.app-menu-detail small, .builtin-popover-copy small,
+.ai-mention-option small, .signin-suggestions small { color: var(--menu-muted); }
+
+.builtin-family + .builtin-family { border-color: var(--menu-border); }
+.builtin-popover-divider { background: var(--menu-border); }
+.builtin-popover-item:hover:enabled, .ai-mention-option:hover:enabled,
+.media-split-options button:is(:hover, :focus-visible):enabled { background: var(--menu-hover); }
+
+.app-menu button[aria-checked=true]:is(:enabled, :disabled) {
+  --menu-row-highlight: var(--menu-selected);
+  color: var(--menu-selected-text);
+}
+.builtin-popover-item[aria-pressed=true], .ai-mention-option[aria-selected=true],
+.media-split-options button[aria-current=true], .signin-suggestions [role=option][aria-selected=true] {
+  background-color: var(--menu-selected);
+  color: var(--menu-selected-text);
+}
+.app-menu [aria-checked=true]::after,
+.builtin-popover-item[aria-pressed=true]::after,
+.media-split-options [aria-current=true]::after,
+.ai-mention-option[aria-selected=true]::after {
+  content: "";
+  flex: none;
+  margin-inline-start: auto;
+  width: 6px;
+  height: 11px;
+  border: solid currentColor;
+  border-width: 0 2px 2px 0;
+  transform: translateY(-1px) rotate(45deg);
+}
+
+@media (pointer: coarse) {
+  .app-menu button, .signin-suggestions [role=option], .media-split-options button,
+  .builtin-popover-item, .ai-mention-option { min-height: 44px; }
+}

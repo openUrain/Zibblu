@@ -49,6 +49,7 @@ fn parse_ai_provider(value: &str) -> Result<AiProvider> {
     match value {
         "managed_deepseek" => Ok(AiProvider::ManagedDeepseek),
         "managed_grok" => Ok(AiProvider::ManagedGrok),
+        "managed_openai" => Ok(AiProvider::ManagedOpenai),
         "managed_gemini" => Ok(AiProvider::ManagedGemini),
         "open_ai" => Ok(AiProvider::OpenAi),
         "deep_seek" => Ok(AiProvider::DeepSeek),

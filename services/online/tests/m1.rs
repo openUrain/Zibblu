@@ -1619,6 +1619,7 @@ async fn wait_transfer(
     direction: Direction,
     ready: impl Fn(&Transfer) -> bool,
 ) -> Result<Transfer> {
+    let mut last = None;
     tokio::time::timeout(Duration::from_secs(40), async {
         loop {
             if let Some(transfer) =
@@ -1626,6 +1627,7 @@ async fn wait_transfer(
                     transfer.attachment.id == id && transfer.direction == direction
                 })
             {
+                last = Some(transfer.status.clone());
                 ensure!(
                     transfer.status != TransferStatus::Failed,
                     "Transfer failed: {:?}",
@@ -1643,5 +1645,5 @@ async fn wait_transfer(
         }
     })
     .await
-    .context("Transfer did not reach the expected state")?
+    .with_context(|| format!("Transfer did not reach the expected state (last: {last:?})"))?
 }

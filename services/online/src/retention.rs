@@ -91,7 +91,7 @@ pub async fn sweep(db: &PgPool) -> anyhow::Result<()> {
          );
          DELETE FROM sessions WHERE token_hash IN (
              SELECT s.token_hash FROM sessions s JOIN m1_devices d ON d.id = s.device_id
-             WHERE d.retired_at IS NOT NULL OR s.expires_at <= clock_timestamp()
+             WHERE d.retired_at IS NOT NULL OR s.expires_at <= clock_timestamp() OR s.absolute_expires_at <= clock_timestamp()
              ORDER BY s.expires_at LIMIT 100
          );
          DELETE FROM qr_sign_ins WHERE expires_at <= clock_timestamp();

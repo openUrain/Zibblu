@@ -58,14 +58,11 @@
 .username-entry { position: relative; min-width: 0; }
 .signin-suggestions {
   position: absolute; inset: calc(100% + 5px) 0 auto; z-index: 1;
-  max-height: min(163px, 36dvh); padding: 4px; overflow-y: auto; overscroll-behavior: contain;
-  border-radius: 13px; background: var(--panel); border: 1px solid var(--line);
-  box-shadow: 0 2px 5px rgb(22 38 61 / .05), 0 10px 24px rgb(22 38 61 / .1);
+  max-height: min(180px, 36dvh); overflow-y: auto;
 }
 .signin-suggestions [role=option], .saved-identity {
   display: flex; align-items: center; gap: 10px; color: var(--body); padding: 7px 10px; border-radius: 9px;
 }
-.signin-suggestions [role=option][aria-selected=true] { background: var(--blue-bg); color: var(--accent); }
 .signin-suggestions [role=option] > span:not(.avatar), .saved-identity > [role=status] {
   flex: 1; min-width: 0; text-align: left;
 }
@@ -229,3 +226,9 @@
   width: 100%; min-height: 40px; border-radius: 10px;
 }
 .windows .signin-account-mark { width: 18px; height: 18px; object-fit: contain; flex: none; }
+
+.signin-unified { display: grid; gap: 18px; padding-block: 12px; text-align: center; }
+.signin-unified .muted { line-height: 1.65; text-wrap: pretty; }
+.signin-unified .signin-account-provider { margin-top: 0; }
+.signin-unified .signin-submit { width: 100%; display: flex; justify-content: center; align-items: center; gap: 8px; }
+.signin-unified .signin-account-mark { width: 20px; height: 20px; }

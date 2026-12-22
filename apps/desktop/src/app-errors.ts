@@ -146,13 +146,12 @@ const messages: [native: string, chinese: string, english?: string][] = [
   // AI
   ["Use 1–32 letters, numbers, underscores or hyphens for the mention name", "助理名限 1–32 个字母、数字、下划线或短横线。", "Use 1–32 letters, digits, underscores or hyphens for the assistant name."],
   ["That mention name is already in use", "助理名已被使用。", "That assistant name is taken."],
-  ["Enter a valid HTTPS API base URL", "请输入以 https:// 开头的服务地址。", "Enter a service address starting with https://."],
-  ["Enter an HTTPS API base URL without credentials, query parameters or a fragment", "请核对服务地址，只保留以 https:// 开头的地址和路径。", "Enter only the HTTPS address and path."],
   ["openUrain AI requires Zibblu Online.", "AI 暂不可用。", "AI is unavailable."],
-  ["Sign in again with openUrain Account to use AI.", "请重新登录。", "Please sign in again."],
-  ["Sign in with openUrain Account to use AI.", "请先登录。", "Please sign in."],
+  ["Sign in again with openUrain Account to use AI.", "请重新登录 openUrain 账号以使用 AI。", "Sign in to openUrain Account again to use AI."],
+  ["Sign in with openUrain Account to use AI.", "请先登录 openUrain 账号。", "Sign in with openUrain Account."],
   ["Could not reach openUrain AI", "暂时无法连接，请稍后再试。", "Can't connect. Try again later."],
   ["openUrain AI is unavailable.", "AI 暂不可用。", "AI is unavailable."],
+  ["Platform AI is not authorized.", "此账户尚未获授权使用平台 AI，请联系管理员。", "Platform AI is not authorized for this account. Contact your administrator."],
   ["openUrain AI is paused.", "AI 已暂停。", "AI is paused."],
   ["AI is busy. Try again later.", "请稍后再试。"],
   ["The weekly AI limit has been reached.", "当前可用额度不足。", "Not enough quota available."],
@@ -170,8 +169,6 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["The AI provider response was too large", "AI 回复过长。", "The AI reply was too long."],
   ["The AI provider returned no answer", "未收到 AI 回复。", "No reply from the AI service."],
   ["Invalid AI provider response", "无法显示 AI 回复。", "Can’t display the AI reply."],
-  ["The configured provider and model must support Responses API function calls", "当前模型无法完成检索，可更换模型重试。", "Search was unavailable. Try another model."],
-  ["The model did not return Responses API output", "无法读取模型回复。", "Can’t read the model’s reply."],
   ["Malformed model tool call", "这次检索未完成。", "Search did not finish."],
   ["The selected model did not perform autonomous retrieval.", "模型没有检索聊天记录。", "The model didn’t search chat history."],
   ["The model did not complete the requested response.", "模型没有完成回复。", "The model didn’t finish its reply."],
@@ -183,10 +180,6 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["The selected context has changed", "所选内容已变化，请重新确认。", "The selected content changed. Review it again."],
   ["Invalid AI endpoint", "请检查 AI 服务地址。", "Check the AI service address."],
   ["Enter the provider's model ID", "请核对模型名。", "Check the model name."],
-  ["Replace the stored API key in Settings", "请在设置中更换 API 密钥。", "Replace your saved API key in Settings."],
-  ["Enter a valid API key", "请输入有效的 API 密钥。", "Enter a valid API key."],
-  ["Enter an API key", "请输入 API 密钥。", "Enter an API key."],
-  ["Enter the API key for the new base URL", "服务地址已更改，请输入新地址对应的 API 密钥。", "Enter the API key for the new service address."],
   ["Configure this AI assistant in Settings", "请先在设置中添加此 AI 助手。", "Set up this assistant in Settings first."],
   ["Open a normal chat to ask an AI assistant", "请在普通聊天中向 AI 提问。", "Ask AI in a regular chat."],
   ["Select a UTF-8 text file", "请选择 UTF-8 格式的文本文件。", "Choose a UTF-8 text file."],
@@ -269,7 +262,7 @@ function technicalFailure(message: string): [string, string] | undefined {
   if (!message.startsWith("The AI provider rejected the request")) return;
   const status = Number(/\(HTTP (\d{3})\b/.exec(message)?.[1]);
   switch (status) {
-    case 401: return ["The AI service didn’t accept this API key.", "AI 服务未接受此密钥。"];
+    case 401: return ["Sign in to openUrain Account again.", "请重新登录 openUrain 账号。"];
     case 403: return ["The AI service denied access.", "没有权限使用这项 AI 服务。"];
     case 404: return ["Check the service address and model name.", "请核对服务地址和模型名。"];
     case 413: return ["Send less content at once.", "内容太多，请分开发送。"];

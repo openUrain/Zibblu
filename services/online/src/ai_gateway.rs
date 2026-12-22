@@ -1,4 +1,4 @@
-//! Two fixed AI operations. Only Account logins receive a temporary, session-bound grant.
+//! Fixed AI operations. Only verified Account logins can bind a session.
 //! Neither the Zibblu session token nor caller-provided URLs/headers go to the Gateway.
 use crate::{App, Auth, Error, Result};
 use axum::{
@@ -37,7 +37,11 @@ fn reconnect() -> Error {
     )
 }
 
+#[path = "ai_renewal.rs"]
+mod renewal;
+
 pub(crate) struct Access {
+    pub(crate) renewal: Option<Zeroizing<String>>,
     bearer: Zeroizing<String>,
     subject: String,
     user: Uuid,
@@ -55,6 +59,7 @@ impl Access {
         }
         Some(Self {
             bearer: Zeroizing::new(token),
+            renewal: None,
             subject,
             user,
             expires: Instant::now() + Duration::from_secs(seconds.min(86400)),
@@ -65,6 +70,8 @@ impl Access {
 #[derive(Clone)]
 pub(crate) struct Relay {
     pub(crate) project: String,
+    vault: Option<Arc<renewal::Vault>>,
+    rotations: Arc<tokio::sync::Semaphore>,
     http: reqwest::Client,
     sessions: Arc<Mutex<HashMap<Vec<u8>, Arc<Access>>>>,
 }
@@ -81,7 +88,9 @@ impl Relay {
                     path.is_absolute(),
                     "AI requires an absolute Unix socket path"
                 );
-                Ok(Some(Self::new(project, path)?))
+                let mut relay = Self::new(project, path)?;
+                relay.vault = renewal::Vault::from_env()?;
+                Ok(Some(relay))
             }
             _ => anyhow::bail!("AI requires an Account audience and a private Unix socket"),
         }
@@ -98,9 +107,16 @@ impl Relay {
             .build()?;
         Ok(Self {
             project: project.to_owned(),
+            vault: None,
+            rotations: Arc::new(tokio::sync::Semaphore::new(2)),
             http,
             sessions: Arc::default(),
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn enable_test_rotation(&mut self) {
+        self.vault = Some(Arc::new(renewal::Vault::new(&[41; 32]).unwrap()));
     }
 
     pub(crate) fn bind(&self, hash: Vec<u8>, grant: Access) {
@@ -197,6 +213,7 @@ fn relay(app: &App) -> Result<&Relay> {
 
 pub(crate) async fn quota(State(app): State<App>, auth: Auth) -> Result<Json<AiQuota>> {
     let ai = relay(&app)?;
+    ai.ensure_access(&app, &auth).await?;
     let access = ai.verified(&auth).await?;
     ai.quota(&access).await.map(Json)
 }
@@ -204,12 +221,7 @@ pub(crate) async fn quota(State(app): State<App>, auth: Auth) -> Result<Json<AiQ
 fn prepare(payload: &[u8], quota: &AiQuota) -> Result<Vec<u8>> {
     let invalid = || Error::bad("Unsupported AI request.");
     let mut body: Value = serde_json::from_slice(payload).map_err(|_| invalid())?;
-    if quota.paused {
-        return Err(unavailable());
-    }
-    if quota.exhausted {
-        return Err(Error(StatusCode::TOO_MANY_REQUESTS, "AI limit reached."));
-    }
+    require_quota(quota)?;
     if body.as_object().ok_or_else(invalid)?.keys().any(|key| {
         !matches!(
             key.as_str(),
@@ -238,12 +250,133 @@ fn prepare(payload: &[u8], quota: &AiQuota) -> Result<Vec<u8>> {
     }
     Ok(bytes)
 }
+fn require_quota(quota: &AiQuota) -> Result<()> {
+    if quota.ai_allowed == Some(false) {
+        return Err(Error(
+            StatusCode::FORBIDDEN,
+            "Platform AI is not authorized.",
+        ));
+    }
+    if quota.paused {
+        return Err(unavailable());
+    }
+    if quota.exhausted {
+        return Err(Error(StatusCode::TOO_MANY_REQUESTS, "AI limit reached."));
+    }
+    Ok(())
+}
+
+#[derive(serde::Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct Question {
+    model: String,
+    prompt: String,
+}
+
+fn prepare_search(payload: &[u8], quota: &AiQuota) -> Result<Vec<u8>> {
+    let invalid = || Error::bad("Invalid search question.");
+    require_quota(quota)?;
+    if payload.len() > 64 * 1024 {
+        return Err(invalid());
+    }
+    let question: Question = serde_json::from_slice(payload).map_err(|_| invalid())?;
+    if question.prompt.trim().is_empty()
+        || question.prompt.contains('\0')
+        || question.prompt.len() > zibblu_core::MAX_AI_PROMPT_BYTES
+        || !quota
+            .models
+            .iter()
+            .any(|m| m.id == question.model && m.capabilities.iter().any(|s| s == "web_search"))
+    {
+        return Err(invalid());
+    }
+    serde_json::to_vec(&question).map_err(|_| invalid())
+}
+
+// Keep the projection as narrow as chat. Never relay queries, billing, raw
+// tool results, reasoning, or additional upstream fields to the renderer.
+fn public_search(reply: &Value) -> Result<Value> {
+    let items = reply["output"].as_array().ok_or_else(unavailable)?;
+    if reply["status"] != "completed"
+        || items.len() != 2
+        || items[0]["type"] != "web_search_call"
+        || items[0]["status"] != "completed"
+        || !items[0]["error"].is_null()
+        || items[0]["action"]["type"] != "search"
+        || items[1]["type"] != "message"
+        || items[1]["role"] != "assistant"
+    {
+        return Err(unavailable());
+    }
+    let mut blocks = Vec::new();
+    let mut has_source = false;
+    for item in items[1]["content"].as_array().ok_or_else(unavailable)? {
+        let text = item["text"].as_str().ok_or_else(unavailable)?;
+        if item["type"] != "output_text" || text.trim().is_empty() {
+            return Err(unavailable());
+        }
+        let mut links = Vec::new();
+        for link in item["annotations"].as_array().ok_or_else(unavailable)? {
+            let Some(url) = link["url"].as_str() else {
+                continue;
+            };
+            if link["type"] != "url_citation"
+                || url.len() > 4096
+                || !reqwest::Url::parse(url).is_ok_and(|v| {
+                    matches!(v.scheme(), "https" | "http")
+                        && v.has_host()
+                        && v.username().is_empty()
+                        && v.password().is_none()
+                })
+            {
+                continue;
+            }
+            links.push(
+                json!({"type":"url_citation","url":url,"title":link["title"].as_str(),
+                "start_index":link["start_index"].as_u64(),"end_index":link["end_index"].as_u64()}),
+            );
+            has_source = true;
+        }
+        blocks.push(json!({"type":"output_text","text":text,"annotations":links}));
+    }
+    if !has_source {
+        return Err(unavailable());
+    }
+    Ok(json!({"status":"completed","output":[
+        {"type":"web_search_call","status":"completed","action":{"type":"search"}},
+        {"type":"message","role":"assistant","content":blocks}
+    ]}))
+}
+
+enum Operation {
+    Chat,
+    Search,
+}
+
+pub(crate) async fn search(
+    State(app): State<App>,
+    auth: Auth,
+    headers: HeaderMap,
+    payload: Bytes,
+) -> Result<Json<Value>> {
+    dispatch(app, auth, headers, payload, Operation::Search).await
+}
 
 pub(crate) async fn complete(
     State(app): State<App>,
     auth: Auth,
     headers: HeaderMap,
     payload: Bytes,
+) -> Result<Json<Value>> {
+    dispatch(app, auth, headers, payload, Operation::Chat).await
+}
+
+async fn dispatch(
+    app: App,
+    auth: Auth,
+    headers: HeaderMap,
+    payload: Bytes,
+    op: Operation,
 ) -> Result<Json<Value>> {
     if headers.get_all("idempotency-key").iter().count() != 1 {
         return Err(Error::bad("Missing AI request ID."));
@@ -258,9 +391,13 @@ pub(crate) async fn complete(
         })
         .ok_or_else(|| Error::bad("Missing AI request ID."))?;
     let ai = relay(&app)?;
+    ai.ensure_access(&app, &auth).await?;
     let access = ai.verified(&auth).await?;
     let quota = ai.quota(&access).await?;
-    let request = prepare(&payload, &quota)?;
+    let (path, request) = match op {
+        Operation::Chat => ("chat/completions", prepare(&payload, &quota)?),
+        Operation::Search => ("web-search", prepare_search(&payload, &quota)?),
+    };
     // Do not let a logout or revocation during discovery authorize delivery.
     auth.require(&mut *app.db.acquire().await?).await?;
     if !Arc::ptr_eq(&access, &ai.access(&auth)?) {
@@ -270,12 +407,15 @@ pub(crate) async fn complete(
         .request(
             &access,
             ai.http
-                .post(format!("{BASE}/chat/completions"))
+                .post(format!("{BASE}/{path}"))
                 .header("Content-Type", "application/json")
                 .header("Idempotency-Key", key)
                 .body(request),
         )
         .await?;
+    if matches!(op, Operation::Search) {
+        return public_search(&result).map(Json);
+    }
     let choice = &result["choices"][0];
     if choice["message"]["role"] != "assistant" {
         return Err(unavailable());
@@ -325,6 +465,46 @@ mod tests {
         ai.bind(key, grant());
         auth.user_id = Uuid::new_v4();
         assert!(ai.access(&auth).is_err());
+    }
+
+    #[test]
+    fn web_search_only_for_approved_models_and_single_question() {
+        let mut q:AiQuota=serde_json::from_value(json!({
+            "used_percent":0,"reserved_percent":0,"reset_at":"2026-12-21T00:00:00+08:00",
+            "paused":false,"exhausted":false,"ai_allowed":true,
+            "models":[{"id":"general","name":"General","family":"openai","capabilities":[],"max_output":300}]
+        })).unwrap();
+        let prompt = json!({"model":"general","prompt":"offline"});
+        let payload = prompt.to_string();
+        assert!(prepare_search(payload.as_bytes(), &q).is_err());
+        q.models[0].capabilities.push("web_search".into());
+        let request = prepare_search(payload.as_bytes(), &q).ok().unwrap();
+        assert_eq!(serde_json::from_slice::<Value>(&request).unwrap(), prompt);
+        for other in [
+            json!({"model":"disabled"}),
+            json!({"prompt":" "}),
+            json!({"prompt":"测".repeat(2800)}),
+            json!({"messages":[]}),
+            json!({"tools":[]}),
+            json!({"attachments":[]}),
+            json!({"url":"https://example.org"}),
+        ] {
+            let mut changed = prompt.clone();
+            changed
+                .as_object_mut()
+                .unwrap()
+                .extend(other.as_object().unwrap().clone());
+            assert!(prepare_search(changed.to_string().as_bytes(), &q).is_err());
+        }
+        q.ai_allowed = Some(false);
+        assert!(prepare_search(payload.as_bytes(), &q).is_err());
+        let reply = json!({"status":"completed","usage":{"private":true},"output":[
+            {"type":"web_search_call","status":"completed","action":{"type":"search","query":"private"}},
+            {"type":"message","role":"assistant","content":[{"type":"output_text","text":"ok","annotations":[
+            {"type":"url_citation","url":"https://example.org","title":"example","encrypted":"private"}]}]}]});
+        let result = public_search(&reply).ok().unwrap().to_string();
+        assert!(result.contains("https://example.org") && !result.contains("private"));
+        assert!(public_search(&json!({"status":"completed","output":[]})).is_err());
     }
 
     #[test]

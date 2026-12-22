@@ -217,13 +217,8 @@
   width: max-content;
   min-width: 100%;
   display: grid;
-  padding: 4px;
-  border: 1px solid var(--line);
-  border-radius: var(--control-radius);
-  background: var(--glass-panel);
-  backdrop-filter: var(--glass-filter);
-  color: var(--ink);
-  box-shadow: var(--popover-shadow);
+  max-height: min(340px, 65dvh);
+  overflow: auto;
 }
 .media-split-options[hidden] { display: none; }
 .media-split-options button { justify-content: start; gap: 8px; border-radius: 6px; }

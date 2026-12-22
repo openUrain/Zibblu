@@ -8,7 +8,7 @@ import {
 } from "./icons";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { ai, builtinAssistantId } from "./ai-api";
+import { ai, builtinAssistantId, hasCatalog } from "./ai-api";
 import { useChatAiHistory } from "./chat-ai-history";
 import { AssistantSettings, builtinAssistantName, useAssistantDirectory, useBuiltinRemark } from "./ai";
 import { AiTermsDialog, aiTermsLabel } from "./ai-terms";
@@ -1403,7 +1403,9 @@ export function SettingsView({ standalone = false, session, cover, privateQuiet,
               <bdi dir="ltr">{session.server}</bdi>
             </div>
           </div>
-          <RecoveryEmailSettings />
+          {hasCatalog(session.server)
+            ? <p className="muted">{t("For openUrain Account, manage passwords and recovery on the Account sign-in page.", "openUrain 账号的密码管理和找回请使用 openUrain 账号登录页。")}</p>
+            : <RecoveryEmailSettings />}
         </section>
         <section className="settings-group">
           <div className="settings-group-head">

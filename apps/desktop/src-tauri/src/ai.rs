@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 use zibblu_core::{
     AiLocalPrompt, AiLocalReply, AiScope, Attachment, AttachmentKind, Client, MAX_AI_PROMPT_BYTES,
     assistant::{
-        AiCancelledError, AiFile, AiMessage, AiProvider, AiSnapshot, ModelDiscovery, valid_model_id,
+        AiCancelledError, AiFile, AiMessage, AiProvider, AiSnapshot, valid_model_id,
     },
     assistant_extract::{
         AuthorizedAiAttachment, ExtractError, ExtractedAttachment, attachment_type_label,
@@ -35,46 +35,10 @@ pub(crate) mod agent;
 mod windows;
 
 #[cfg(windows)]
-use windows::{protect_key, read_text_file};
+use windows::read_text_file;
 
 #[cfg(target_os = "ios")]
-use crate::ios::{delete_key, protect_key, read_text_file};
-
-#[cfg(any(target_os = "android", target_os = "linux"))]
-use platform_keys::{delete_key, protect_key};
-
-#[cfg(any(target_os = "android", target_os = "linux"))]
-mod platform_keys {
-    use super::*;
-    use zibblu_core::platform_secrets;
-
-    fn account(provider: AiProvider, reference: &[u8]) -> Result<String> {
-        let id = Uuid::from_slice(reference).context("Replace the stored API key in Settings")?;
-        Ok(format!("assistant/{}/{id}", provider.as_str()))
-    }
-
-    pub(super) fn protect_key(provider: AiProvider, bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
-        if seal {
-            let reference = Uuid::new_v4().into_bytes();
-            platform_secrets::store_secret(&account(provider, &reference)?, bytes)?;
-            return Ok(reference.to_vec());
-        }
-        let mut value = platform_secrets::read_secret(&account(provider, bytes)?, 512)?
-            .context("Replace the stored API key in Settings")?;
-        Ok(std::mem::take(&mut *value))
-    }
-
-    pub(super) fn delete_key(provider: AiProvider, reference: &[u8]) {
-        if let Ok(account) = account(provider, reference) {
-            let _ = platform_secrets::delete_secret(&account);
-        }
-    }
-}
-
-#[cfg(not(any(full_client, target_os = "ios")))]
-fn protect_key(_: AiProvider, _: &[u8], _: bool) -> Result<Vec<u8>> {
-    anyhow::bail!("AI assistants require secure OS credential storage")
-}
+use crate::ios::read_text_file;
 
 #[cfg(not(any(full_client, target_os = "ios")))]
 fn read_text_file(_: &Path) -> Result<AiFile> {
@@ -93,29 +57,31 @@ pub(crate) struct Assistant {
     model: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     model_name: Option<String>,
-    #[serde(default)]
-    base_url: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 struct StoredAssistant {
     info: Assistant,
-    protected_key: Vec<u8>,
 }
 
+// New settings are per Account profile. Never open, decrypt, change or import
+// the old provider credentials. Chat history has its own read-only identifiers.
+const ALIASES: &str = "gateway-assistants.json";
 fn load_assistants(profile: &Path) -> Result<Vec<StoredAssistant>> {
-    match fs::read(profile.join("assistants.json")) {
-        Ok(bytes) => serde_json::from_slice(&bytes).context("Could not read assistant settings"),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(error) => Err(error).context("Could not open assistant settings"),
-    }
+    let entries:Vec<StoredAssistant> = match fs::read(profile.join(ALIASES)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).context("Could not read assistant settings")?,
+        Err(error) if error.kind()==std::io::ErrorKind::NotFound => Vec::new(),
+        Err(error) => return Err(error).context("Could not open assistant settings"),
+    };
+    ensure!(entries.iter().all(|e|e.info.provider.is_managed() && valid_model_id(&e.info.model)), "Choose an openUrain AI model.");
+    Ok(entries)
 }
 
 fn store_assistants(profile: &Path, assistants: &[StoredAssistant]) -> Result<Vec<Assistant>> {
     let mut file =
         tempfile::NamedTempFile::new_in(profile).context("Could not save assistant settings")?;
     serde_json::to_writer(file.as_file_mut(), assistants)?;
-    file.persist(profile.join("assistants.json"))
+    file.persist(profile.join(ALIASES))
         .map_err(|_| anyhow::anyhow!("Could not save assistant settings"))?;
     Ok(assistants
         .iter()
@@ -181,138 +147,30 @@ pub(crate) async fn ai_save_assistant(
     provider: AiProvider,
     name: String,
     model: String,
-    key: Option<String>,
-    base_url: Option<String>,
-) -> CommandResult<Vec<Assistant>> {
-    let key = key.map(Zeroizing::new);
-    let client = state.client().await?;
-    let model = model.trim().to_owned();
-    let base_url = base_url
-        .filter(|url| !url.trim().is_empty())
-        .map(|url| provider.base_url(Some(&url)).map(|base| base.to_string()))
-        .transpose()?;
-    let model_name = if provider.is_managed() {
-        crate::ai_terms::require_accepted(state.data_dir())?;
-        if base_url.is_some() || key.is_some() {
-            return Err(anyhow::anyhow!("openUrain AI does not use a custom key or address.").into());
-        }
-        let live = zibblu_core::AiQuota::load(platform_session(&client)?).await?;
-        let label = live.model_for(provider, &model)?.name;
-        if !Arc::ptr_eq(&client, &state.client().await?) {
-            return Err(anyhow::anyhow!("The sign-in state changed.").into());
-        }
-        Some(label)
-    } else {
-        None
-    };
-    let _settings = state.ai.lock().expect("AI state");
-    let mut assistants = load_assistants(client.profile_dir())?;
-    let result = (|| -> Result<_> {
-        let name = mention_name(&assistants, provider, &name)?;
-        ensure!(valid_model_id(&model), "Enter the provider's model ID");
-        let protected_key = if provider.is_managed() {
-            crate::ai_terms::require_accepted(state.data_dir())?;
-            Vec::new()
-        } else if let Some(key) = key.as_ref() {
-            protect_key(provider, validated_key(key)?.as_bytes(), true)?
-        } else {
-            stored_at(&assistants, provider, base_url.as_deref())?
-                .protected_key
-                .clone()
-        };
-        #[cfg(any(target_os = "ios", target_os = "android", target_os = "linux"))]
-        let rotated = assistants
-            .iter()
-            .find(|entry| entry.info.provider == provider)
-            .filter(|_| key.is_some())
-            .map(|entry| entry.protected_key.clone());
-        assistants.retain(|entry| entry.info.provider != provider);
-        assistants.push(StoredAssistant {
-            info: Assistant {
-                provider,
-                name,
-                model,
-                model_name,
-                base_url,
-            },
-            protected_key,
-        });
-        let stored = store_assistants(client.profile_dir(), &assistants);
-        #[cfg(any(target_os = "ios", target_os = "android", target_os = "linux"))]
-        if key.is_some() {
-            if stored.is_err() {
-                delete_key(
-                    provider,
-                    &assistants.last().expect("new assistant").protected_key,
-                );
-            } else if let Some(previous) = rotated {
-                delete_key(provider, &previous);
-            }
-        }
-        stored
-    })();
-    let stored = result?;
-    let _ = app.emit("zibblu-assistant-settings", ());
+ ) -> CommandResult<Vec<Assistant>> {
+    crate::ai_terms::require_accepted(state.data_dir())?;
+    let client=state.client().await?;
+    provider.gateway_url()?;
+    let model=model.trim().to_owned();
+    validate_gateway_model(&model)?;
+    let live=zibblu_core::AiQuota::load(platform_session(&client)?).await?;
+    let model_name=Some(live.model_for(provider,&model)?.name);
+    if !Arc::ptr_eq(&client,&state.client().await?) {
+        return Err(anyhow::anyhow!("The sign-in state changed.").into());
+    }
+    let _settings=state.ai.lock().expect("AI state");
+    let mut assistants=load_assistants(client.profile_dir())?;
+    let name=mention_name(&assistants,provider,&name)?;
+    assistants.retain(|entry|entry.info.provider!=provider);
+    assistants.push(StoredAssistant { info: Assistant {provider, name, model, model_name} });
+    let stored=store_assistants(client.profile_dir(),&assistants)?;
+    let _=app.emit("zibblu-assistant-settings", ());
     Ok(stored)
 }
 
-fn validated_key(key: &str) -> Result<&str> {
-    let key = key.trim();
-    ensure!(
-        (1..=512).contains(&key.len()) && key.bytes().all(|byte| byte.is_ascii_graphic()),
-        "Enter a valid API key"
-    );
-    Ok(key)
-}
-
-fn stored_at<'a>(
-    assistants: &'a [StoredAssistant],
-    provider: AiProvider,
-    base: Option<&str>,
-) -> Result<&'a StoredAssistant> {
-    let stored = assistants
-        .iter()
-        .find(|entry| entry.info.provider == provider)
-        .context("Enter an API key")?;
-    ensure!(
-        provider.base_url(stored.info.base_url.as_deref())? == provider.base_url(base)?,
-        "Enter the API key for the new base URL"
-    );
-    Ok(stored)
-}
-
-#[tauri::command]
-pub(crate) async fn ai_test_connection(
-    state: State<'_, Desktop>,
-    provider: AiProvider,
-    base_url: Option<String>,
-    key: Option<String>,
-) -> CommandResult<ModelDiscovery> {
-    let key = key.map(Zeroizing::new);
-    crate::ai_terms::after_acceptance(state.data_dir(), async {
-        let client = state.client().await?;
-        let base = provider.base_url(base_url.as_deref())?;
-        if provider.is_managed() {
-            if key.is_some() {return Err(anyhow::anyhow!("openUrain AI does not use a custom key or address.").into());}
-            let result = provider.discover_models(&base, platform_session(&client)?).await?;
-            if !Arc::ptr_eq(&client, &state.client().await?) {
-                return Err(anyhow::anyhow!("The sign-in state changed.").into());
-            }
-            return Ok(result);
-        }
-        let bytes = match &key {
-            Some(key) => validated_key(key)?.as_bytes().to_vec(),
-            None => {
-                let assistants = load_assistants(client.profile_dir())?;
-                let stored = stored_at(&assistants, provider, base_url.as_deref())?;
-                protect_key(provider, &stored.protected_key, false)?
-            }
-        };
-        let key = Zeroizing::new(bytes);
-        let key = std::str::from_utf8(&key).context("Replace the stored API key in Settings")?;
-        Ok(provider.discover_models(&base, key).await?)
-    })
-    .await
+fn validate_gateway_model(model: &str) -> Result<()> {
+    ensure!(valid_model_id(model), "Choose an openUrain AI model.");
+    Ok(())
 }
 
 #[tauri::command]
@@ -324,17 +182,8 @@ pub(crate) async fn ai_remove_assistant(
     let client = state.client().await?;
     let _settings = state.ai.lock().expect("AI state");
     let mut assistants = load_assistants(client.profile_dir())?;
-    #[cfg(any(target_os = "ios", target_os = "android", target_os = "linux"))]
-    let removed = assistants
-        .iter()
-        .find(|entry| entry.info.provider == provider)
-        .map(|entry| entry.protected_key.clone());
     assistants.retain(|entry| entry.info.provider != provider);
     let stored = store_assistants(client.profile_dir(), &assistants)?;
-    #[cfg(any(target_os = "ios", target_os = "android", target_os = "linux"))]
-    if let Some(reference) = removed.filter(|_| !provider.is_managed()) {
-        delete_key(provider, &reference);
-    }
     let _ = app.emit("zibblu-assistant-settings", ());
     Ok(stored)
 }
@@ -893,10 +742,7 @@ pub(crate) async fn ai_prepare(
             files: files.clone(),
         }
         .encode()?;
-        let endpoint = selection
-            .provider
-            .base_url(assistant.info.base_url.as_deref())?
-            .join(if selection.provider.is_managed() { "chat/completions" } else { "responses" })
+        let endpoint = selection.provider.gateway_url()?.join("chat/completions")
             .context("Invalid AI endpoint")?;
         let prepared = Prepared {
             id,
@@ -969,18 +815,8 @@ async fn start_ai_job(
         ensure_available(state, &client, conversation_id, chat.id).await?;
     }
     let provider = approved.assistant.info.provider;
-    let _base = provider.base_url(approved.assistant.info.base_url.as_deref())?;
-    let bytes = if provider.is_managed() {
-        platform_session(&client)?.as_bytes().to_vec()
-    } else {
-        protect_key(provider, &approved.assistant.protected_key, false)?
-    };
-    let key_vec = Zeroizing::new(bytes);
-    let key_str = Zeroizing::new(
-        std::str::from_utf8(&key_vec)
-            .context("Replace the stored API key in Settings")?
-            .to_owned(),
-    );
+    provider.gateway_url()?;
+    let key_str = Zeroizing::new(platform_session(&client)?.to_owned());
 
     let prompt_id = Uuid::new_v4();
     let created_at = client.server_now();
@@ -1229,7 +1065,7 @@ async fn execute_ai_job(
 ) -> Result<String> {
     let conversation_id = approved.conversation_id;
     let provider = approved.assistant.info.provider;
-    let base = provider.base_url(approved.assistant.info.base_url.as_deref())?;
+    let base = provider.gateway_url()?;
 
     let granted: Vec<(i64, zibblu_core::Attachment)> = approved
         .attachments
@@ -1432,13 +1268,14 @@ async fn run_ai_job(
     let provider = approved.assistant.info.provider;
     let outcome: Result<_> = async {
         ensure_available(&app.state::<Desktop>(), &client, conversation_id, conversation_id).await?;
-        let platform = if provider.is_managed() {
-            crate::ai_terms::require_accepted(app.state::<Desktop>().data_dir())?;
-            let quota = run_with_cancel(&mut cancel_rx, &cancelled, zibblu_core::AiQuota::load(&key)).await?;
-            Some(quota.available_model(provider, &approved.assistant.info.model)?)
-        } else {
-            None
-        };
+        crate::ai_terms::require_accepted(app.state::<Desktop>().data_dir())?;
+        let quota = run_with_cancel(&mut cancel_rx, &cancelled, zibblu_core::AiQuota::load(&key)).await?;
+        let live=quota.available_model(provider, &approved.assistant.info.model)?;
+        #[cfg(full_client)]
+        if approved.task==AiTask::WebSearch {
+            ensure!(live.capabilities.iter().any(|cap|cap=="web_search"),"Web search is unavailable for this model.");
+        }
+        let platform=Some(live);
         match approved.task {
             #[cfg(full_client)]
             AiTask::WebSearch => {
@@ -1558,13 +1395,11 @@ mod tests {
             conversation_id,
             assistant: StoredAssistant {
                 info: Assistant {
-                    provider: AiProvider::OpenAi,
+                    provider: AiProvider::ManagedOpenai,
                     name: "review".into(),
                     model: "fixture".into(),
                     model_name: None,
-                    base_url: None,
                 },
-                protected_key: vec![],
             },
             prompt: "Summarize".into(),
             message_seqs: vec![],
@@ -1594,9 +1429,9 @@ mod tests {
         approved.conversation_id = Uuid::new_v4();
         assert!(agent::validate_web_search(&approved).is_err());
         approved.conversation_id = zibblu_core::ZIBBLU_ASSISTANT;
-        approved.assistant.info.base_url = Some("https://example.org/v1".into());
+        approved.assistant.info.provider=AiProvider::OpenAi;
         assert!(agent::validate_web_search(&approved).is_err());
-        approved.assistant.info.base_url = None;
+        approved.assistant.info.provider=AiProvider::ManagedOpenai;
         approved.authorized_chats.push(agent::AuthorizedChat { id: Uuid::new_v4(), name: "Test".into() });
         assert!(agent::validate_web_search(&approved).is_err());
         approved.authorized_chats.clear();

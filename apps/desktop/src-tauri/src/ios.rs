@@ -8,8 +8,7 @@ use std::{
 };
 use tokio::sync::{oneshot, watch};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
-use zibblu_core::assistant::{AiFile, AiProvider};
-use zibblu_core::keychain::{delete_secret, read_secret, store_secret};
+use zibblu_core::assistant::AiFile;
 
 type SelectionCallback = extern "C" fn(*mut c_void, i32, *const u8, usize);
 
@@ -146,28 +145,6 @@ pub(crate) fn data_directory() -> Result<PathBuf> {
         "The iOS app data directory is unavailable"
     );
     Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&path[..size])))
-}
-
-fn ai_account(provider: AiProvider, reference: &[u8]) -> Result<String> {
-    let id = uuid::Uuid::from_slice(reference).context("Replace the stored API key in Settings")?;
-    Ok(format!("assistant/{}/{id}", provider.as_str()))
-}
-
-pub(crate) fn protect_key(provider: AiProvider, bytes: &[u8], seal: bool) -> Result<Vec<u8>> {
-    if seal {
-        let reference = uuid::Uuid::new_v4().into_bytes();
-        store_secret(&ai_account(provider, &reference)?, bytes)?;
-        return Ok(reference.to_vec());
-    }
-    let mut secret = read_secret(&ai_account(provider, bytes)?, 512)?
-        .context("Replace the stored API key in Settings")?;
-    Ok(std::mem::take(&mut *secret))
-}
-
-pub(crate) fn delete_key(provider: AiProvider, reference: &[u8]) {
-    if let Ok(account) = ai_account(provider, reference) {
-        let _ = delete_secret(&account);
-    }
 }
 
 pub(crate) fn read_text_file(path: &Path) -> Result<AiFile> {

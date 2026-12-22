@@ -42,7 +42,6 @@ pub(crate) async fn ai_start_agent(
     view: Uuid,
     provider: AiProvider,
     model: String,
-    base_url: Option<String>,
     prompt: String,
 ) -> CommandResult<SentPrompt> {
     let client = state.client().await?;
@@ -56,7 +55,7 @@ pub(crate) async fn ai_start_agent(
     let assistant = load_assistants(client.profile_dir())?
         .into_iter()
         .find(|entry| entry.info.provider == provider && entry.info.model == model
-            && entry.info.base_url == base_url)
+            && provider.is_managed())
         .context("Assistant settings changed. Review the current provider settings.")?;
     start_ai_job(
         app,
@@ -93,26 +92,6 @@ pub(crate) struct BuiltinModel {
     web_search: bool,
 }
 
-fn supported_efforts(provider: AiProvider, model: &str, base_url: Option<&str>) -> &'static [&'static str] {
-    if base_url.is_some() && provider.base_url(base_url).ok() != provider.base_url(None).ok() {
-        return &[];
-    }
-    match (provider, model) {
-        (AiProvider::OpenAi,
-            "gpt-5" | "gpt-5-mini" | "gpt-5-nano" | "gpt-5.1" | "gpt-5.2" |
-            "gpt-5.4" | "gpt-5.4-mini" | "gpt-5.5" | "gpt-5.6" |
-            "gpt-6.2-astra" | "gpt-6.2-sol" | "o3" | "o4-mini"
-        ) => &["low", "medium", "high"],
-        (AiProvider::DeepSeek, "deepseek-flash" | "deepseek-v4-pro") => &["low", "high", "max"],
-        (AiProvider::Grok, "grok-4.5" | "grok-4.6" | "grok-4.7") => &["low", "medium", "high"],
-        _ => &[],
-    }
-}
-
-fn default_effort(efforts: &[&str]) -> Option<String> {
-    efforts.get(1).map(|effort| (*effort).to_owned())
-}
-
 fn validate_model(model: &str) -> Result<()> {
     ensure!(valid_model_id(model), "Enter a valid model ID.");
     Ok(())
@@ -123,8 +102,7 @@ const BUILTIN_SETTINGS: &str = "zibblu-assistant.json";
 fn current_selection(profile: &Path, configured: &[StoredAssistant]) -> Result<Option<BuiltinSelection>> {
     let saved = match fs::read(profile.join(BUILTIN_SETTINGS)) {
         Ok(bytes) => Some(serde_json::from_slice::<BuiltinSelection>(&bytes)?)
-            .filter(|selection| selection.provider.is_managed()
-                || configured.iter().any(|entry| entry.info.provider == selection.provider)),
+            .filter(|selection| selection.provider.is_managed()),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.into()),
     };
@@ -157,7 +135,8 @@ pub(crate) async fn ai_builtin_model(
 ) -> CommandResult<Option<BuiltinModel>> {
     ensure_normal_chat_window(&window, ZIBBLU_ASSISTANT)?;
     let client = state.client().await?;
-    if let Some(next) = selection.as_ref().filter(|next| next.provider.is_managed()) {
+    if let Some(next) = selection.as_ref() {
+        next.provider.gateway_url()?;
         crate::ai_terms::require_accepted(state.data_dir())?;
         let live = zibblu_core::AiQuota::load(platform_session(&client)?).await?;
         live.model_for(next.provider, next.model.trim())?;
@@ -178,33 +157,16 @@ pub(crate) async fn ai_builtin_model(
         current_selection(client.profile_dir(), &configured)?
     };
     let Some(mut selection) = selection else { return Ok(None); };
-    let base = if selection.provider.is_managed() {
-        None
-    } else {
-        configured.iter().find(|entry| entry.info.provider == selection.provider)
-            .context("Configure this provider in Settings first.")?.info.base_url.as_deref()
-    };
-    let efforts = supported_efforts(selection.provider, &selection.model, base);
-    if selection.effort.as_deref().is_some_and(|effort| !efforts.contains(&effort)) {
-        if saving {
-            return Err(anyhow::anyhow!("The model does not support this thinking effort.").into());
-        }
-        selection.effort = match selection.effort.as_deref() {
-            Some("none") => efforts.first().map(|effort| (*effort).to_owned()),
-            Some("xhigh") => efforts.last().map(|effort| (*effort).to_owned()),
-            _ => None,
-        };
-    }
-    if selection.effort.is_none() {
-        selection.effort = default_effort(efforts);
-    }
+    selection.provider.gateway_url()?;
+    let efforts:&'static [&'static str]=&[];
+    selection.effort=None;
     if saving || initializing {
         let mut file = tempfile::NamedTempFile::new_in(client.profile_dir()).map_err(anyhow::Error::from)?;
         serde_json::to_writer(file.as_file_mut(), &selection).map_err(anyhow::Error::from)?;
         file.persist(&path).map_err(|_| anyhow::anyhow!("Could not save assistant settings"))?;
         if saving { let _ = window.app_handle().emit("zibblu-builtin-settings", ()); }
     }
-    let web_search = selection.provider.supports_web_search(&selection.model, base);
+    let web_search = selection.provider.supports_web_search();
     Ok(Some(BuiltinModel { selection, efforts, web_search }))
 }
 
@@ -290,7 +252,6 @@ pub(crate) async fn ai_start_builtin(
     state: State<'_, Desktop>,
     window: WebviewWindow,
     selection: BuiltinSelection,
-    endpoint: Option<String>,
     prompt: String,
     conversations: Option<Vec<Uuid>>,
     web_search: Option<bool>,
@@ -305,28 +266,15 @@ pub(crate) async fn ai_start_builtin(
     let configured = load_assistants(client.profile_dir())?;
     let web_search = web_search.unwrap_or(false);
     if web_search {
-        ensure_web_destination(client.profile_dir(), &configured, selection.provider, &selection.model)?;
+        ensure_builtin_destination(client.profile_dir(), &configured, selection.provider, &selection.model)?;
     }
-    let mut assistant = if selection.provider.is_managed() {
-        // A built-in model choice is not a separately configured @mention.
-        if endpoint.is_some() || web_search
-            || current_selection(client.profile_dir(), &configured)?.as_ref() != Some(&selection) {
-            return Err(anyhow::anyhow!("The provider settings changed. Review the new destination.").into());
-        }
-        StoredAssistant {
-            info: Assistant { provider: selection.provider, name: String::new(),
-                model: selection.model.clone(), model_name: None, base_url: None },
-            protected_key: Vec::new(),
-        }
-    } else {
-        configured.into_iter()
-            .find(|entry| entry.info.provider == selection.provider && entry.info.base_url == endpoint)
-            .context("The provider settings changed. Review the new destination.")?
+    selection.provider.gateway_url()?;
+    if selection.effort.is_some() || current_selection(client.profile_dir(), &configured)?.as_ref()!=Some(&selection) {
+        return Err(anyhow::anyhow!("The provider settings changed. Review the new destination.").into());
+    }
+    let assistant=StoredAssistant {
+        info:Assistant {provider:selection.provider,name:String::new(),model:selection.model.clone(),model_name:None}
     };
-    let efforts = supported_efforts(selection.provider, &selection.model, endpoint.as_deref());
-    if selection.effort.as_deref().is_some_and(|value| !efforts.contains(&value)) {
-        return Err(anyhow::anyhow!("The model does not support this thinking effort.").into());
-    }
     let requested_chats = conversations.unwrap_or_default();
     if web_search && !requested_chats.is_empty() {
         return Err(anyhow::anyhow!("Web search cannot include chats or files.").into());
@@ -341,14 +289,13 @@ pub(crate) async fn ai_start_builtin(
         }
         resolved
     };
-    assistant.info.model = selection.model;
     start_ai_job(app, &state, client, Approval {
         id: Uuid::new_v4(),
         conversation_id: ZIBBLU_ASSISTANT,
         assistant,
         prompt,
         task: if web_search { AiTask::WebSearch } else { AiTask::Agent },
-        effort: selection.effort.or_else(|| default_effort(efforts)),
+        effort: None,
         authorized_chats,
         message_seqs: Vec::new(),
         messages: Vec::new(),
@@ -365,12 +312,12 @@ pub(super) fn validate_web_search(approved: &Approval) -> Result<()> {
             && approved.messages.is_empty() && approved.files.is_empty() && approved.attachments.is_empty(),
         "Web search cannot include chats or files."
     );
-    ensure!(assistant.provider.supports_web_search(&assistant.model, assistant.base_url.as_deref()),
+    ensure!(assistant.provider.supports_web_search(),
         "Web search is unavailable for this model.");
     Ok(())
 }
 
-fn ensure_web_destination(
+fn ensure_builtin_destination(
     profile: &Path, configured: &[StoredAssistant], provider: AiProvider, model: &str,
 ) -> Result<()> {
     ensure!(current_selection(profile, configured)?
@@ -393,7 +340,7 @@ pub(super) async fn search_web(
     ensure_assistant_unchanged(client, approved)?;
     crate::ai_terms::require_accepted(desktop.data_dir())?;
     let answer = assistant.provider.web_search(
-        assistant.base_url.as_deref(), &assistant.model, key, &approved.prompt, approved.effort.as_deref(),
+        &assistant.model, key, &approved.prompt,
     ).await?;
     ensure_available(desktop, client, origin, origin).await?;
     ensure_assistant_unchanged(client, approved)?;
@@ -573,26 +520,13 @@ fn ensure_assistant_unchanged(client: &Client, approved: &Approval) -> Result<()
     let assistant = &approved.assistant.info;
     let builtin = approved.conversation_id == ZIBBLU_ASSISTANT;
     let configured = load_assistants(client.profile_dir())?;
-    if builtin && assistant.provider.is_managed() {
-        ensure!(approved.task == AiTask::Agent && assistant.base_url.is_none()
-            && approved.assistant.protected_key.is_empty()
-            && current_selection(client.profile_dir(), &configured)?
-                .is_some_and(|s| s.provider == assistant.provider && s.model == assistant.model),
-            "The assistant configuration changed.");
-        return Ok(());
+    assistant.provider.gateway_url()?;
+    if builtin {
+        return ensure_builtin_destination(client.profile_dir(),&configured,assistant.provider,&assistant.model);
     }
-    if approved.task == AiTask::WebSearch {
-        ensure_web_destination(client.profile_dir(), &configured, assistant.provider, &assistant.model)?;
-    }
-    ensure!(
-        configured
-            .into_iter()
-            .any(|stored| stored.info.provider == assistant.provider
-                && stored.info.base_url == assistant.base_url
-                && stored.protected_key == approved.assistant.protected_key
-                && (builtin || stored.info.model == assistant.model)),
-        "The assistant configuration changed."
-    );
+    ensure!(configured.into_iter().any(|stored|
+        stored.info.provider==assistant.provider && stored.info.model==assistant.model &&
+        stored.info.name==assistant.name), "The assistant configuration changed.");
     Ok(())
 }
 
@@ -734,7 +668,7 @@ async fn request_access(
             .assistant
             .info
             .provider
-            .base_url(approved.assistant.info.base_url.as_deref())?
+            .gateway_url()?
             .to_string(),
     };
     desktop
@@ -874,7 +808,7 @@ pub(super) async fn execute(
     let origin = approved.conversation_id;
     let builtin = origin == ZIBBLU_ASSISTANT;
     let provider = approved.assistant.info.provider;
-    let base = provider.base_url(approved.assistant.info.base_url.as_deref())?;
+    let base = provider.gateway_url()?;
     let model = &approved.assistant.info.model;
     let desktop = app.state::<Desktop>();
     let definitions = tools(builtin, !approved.authorized_chats.is_empty());
@@ -1204,21 +1138,20 @@ mod time_tests {
     fn web_search_does_not_follow_a_stale_model_or_another_configured_provider() -> Result<()> {
         let profile = tempfile::tempdir()?;
         let entry = |provider, model: &str| StoredAssistant {
-            info: Assistant { provider, model: model.into(), model_name: None, name: "Test".into(), base_url: None },
-            protected_key: Vec::new(),
+            info: Assistant { provider, model: model.into(), model_name: None, name: "Test".into() },
         };
         let configured = [
-            entry(AiProvider::OpenAi, "gpt-5.4-mini"),
-            entry(AiProvider::Grok, "grok-4.7"),
+            entry(AiProvider::ManagedOpenai, "gpt-5.4-mini"),
+            entry(AiProvider::ManagedGrok, "grok-4.7"),
         ];
-        let check = |provider, model: &str| ensure_web_destination(profile.path(), &configured, provider, model);
-        check(AiProvider::OpenAi, "gpt-5.4-mini")?;
-        assert!(check(AiProvider::Grok, "grok-4.7").is_err());
-        assert!(check(AiProvider::OpenAi, "gpt-5.5").is_err());
-        let selected = BuiltinSelection { provider: AiProvider::Grok, model: "grok-4.7".into(), effort: None };
+        let check = |provider, model: &str| ensure_builtin_destination(profile.path(), &configured, provider, model);
+        check(AiProvider::ManagedOpenai, "gpt-5.4-mini")?;
+        assert!(check(AiProvider::ManagedGrok, "grok-4.7").is_err());
+        assert!(check(AiProvider::ManagedOpenai, "gpt-5.5").is_err());
+        let selected = BuiltinSelection { provider: AiProvider::ManagedGrok, model: "grok-4.7".into(), effort: None };
         fs::write(profile.path().join(BUILTIN_SETTINGS), serde_json::to_vec(&selected)?)?;
-        assert!(check(AiProvider::OpenAi, "gpt-5.4-mini").is_err());
-        check(AiProvider::Grok, "grok-4.7")?;
+        assert!(check(AiProvider::ManagedOpenai, "gpt-5.4-mini").is_err());
+        check(AiProvider::ManagedGrok, "grok-4.7")?;
         Ok(())
     }
 
@@ -1242,7 +1175,7 @@ mod time_tests {
                 id,
                 prompt_id: id,
                 conversation_id: origin,
-                provider: AiProvider::OpenAi,
+                provider: AiProvider::ManagedOpenai,
                 phase: "searching".into(),
                 status_text: String::new(),
                 progress: None,

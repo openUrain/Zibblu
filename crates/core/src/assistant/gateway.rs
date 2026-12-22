@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 const BODY_LIMIT: usize = 12 * 1024 * 1024;
 
-fn validate(base: &Url, key: &str) -> Result<()> {
+pub(super) fn validate(base: &Url, key: &str) -> Result<()> {
     ensure!(
         base.as_str() == AiProvider::MANAGED_BASE,
         "Unexpected openUrain AI destination"
@@ -39,6 +39,7 @@ impl AiQuota {
     }
 
     pub fn available_model(self, provider: AiProvider, model: &str) -> Result<PlatformModel> {
+        ensure!(self.ai_allowed != Some(false), "Platform AI is not authorized.");
         ensure!(!self.paused, "openUrain AI is paused.");
         ensure!(!self.exhausted, "The weekly AI limit has been reached.");
         self.model_for(provider, model)
@@ -283,11 +284,10 @@ mod tests {
     fn fixed_endpoint_and_reviewed_parts() -> Result<()> {
         let provider = AiProvider::ManagedGemini;
         assert_eq!(serde_json::to_value(provider)?, provider.as_str());
-        assert!(provider.base_url(Some("https://example.test/")).is_err());
-        assert!(!provider.supports_web_search("gpt-5.4", None));
+        assert!(validate(&Url::parse("https://example.test/")?, &"a".repeat(64)).is_err());
         let http = provider_client(Duration::from_secs(1))?;
         let key = "a".repeat(64);
-        let base = provider.base_url(None)?;
+        let base = provider.gateway_url()?;
         let parts = vec![
             AiInputPart::InputText {
                 text: "reviewed".into(),
@@ -395,20 +395,16 @@ mod tests {
             (AiProvider::ManagedDeepseek, "deepseek"),
             (AiProvider::ManagedGrok, "grok"),
             (AiProvider::ManagedGemini, "gemini"),
+            (AiProvider::ManagedOpenai, "openai"),
         ] {
             assert_eq!(provider.family(), Some(family));
             assert_eq!(provider.as_str(), format!("managed_{family}"));
             assert_eq!(serde_json::to_value(provider)?, provider.as_str());
-            assert_eq!(provider.default_base(), AiProvider::MANAGED_BASE);
-            assert!(
-                provider
-                    .base_url(Some("https://untrusted.invalid"))
-                    .is_err()
-            );
-            assert!(!provider.supports_web_search("grok-4.7", None));
+            assert_eq!(provider.gateway_url()?.as_str(), AiProvider::MANAGED_BASE);
         }
         for local in [AiProvider::OpenAi, AiProvider::DeepSeek, AiProvider::Grok] {
             assert!(!local.is_managed());
+            assert!(local.gateway_url().is_err());
         }
         Ok(())
     }
@@ -417,7 +413,7 @@ mod tests {
     fn replay_only_requested_local_tools() -> Result<()> {
         let provider = AiProvider::ManagedGemini;
         let http = provider_client(Duration::from_secs(1))?;
-        let base = provider.base_url(None)?;
+        let base = provider.gateway_url()?;
         let tools = [
             json!({"type":"function","name":"search_files","description":"Search an approved chat","parameters":{"type":"object"}}),
         ];

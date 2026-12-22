@@ -1207,7 +1207,8 @@ impl Client {
         match self.forward_attachment(source_id, &effective_request).await {
             Ok(results) => {
                 let mut out = Vec::with_capacity(results.len());
-                let now = self.server_now();
+                // resume_queued compares local deadlines, even when server time differs.
+                let now = unix_millis();
                 let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
                 for item in results {
                     let is_skipped = skip_set.contains(&item.target.attachment_id);
@@ -1317,7 +1318,8 @@ impl Client {
                     return Err(err);
                 }
 
-                let now = self.server_now();
+                // resume_queued compares local deadlines, even when server time differs.
+                let now = unix_millis();
                 let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
                 let mut out = Vec::with_capacity(request.targets.len());
                 let gone = matches!(

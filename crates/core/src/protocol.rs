@@ -348,10 +348,11 @@ pub struct Publication {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AiProvider {
-    // Keep the on-device key identities distinct so old profiles cannot silently change routes.
+    // The last three variants are read-only identifiers for historical conversations.
     ManagedDeepseek,
     ManagedGrok,
     ManagedGemini,
+    ManagedOpenai,
     OpenAi,
     DeepSeek,
     Grok,
@@ -365,6 +366,7 @@ impl AiProvider {
             Self::ManagedDeepseek => Some("deepseek"),
             Self::ManagedGrok => Some("grok"),
             Self::ManagedGemini => Some("gemini"),
+            Self::ManagedOpenai => Some("openai"),
             Self::OpenAi | Self::Grok | Self::DeepSeek => None,
         }
     }
@@ -378,6 +380,7 @@ impl AiProvider {
             Self::ManagedDeepseek => "managed_deepseek",
             Self::ManagedGrok => "managed_grok",
             Self::ManagedGemini => "managed_gemini",
+            Self::ManagedOpenai => "managed_openai",
             Self::OpenAi => "open_ai",
             Self::DeepSeek => "deep_seek",
             Self::Grok => "grok",
@@ -388,6 +391,8 @@ impl AiProvider {
 /// Explicit public projection. No rates, account token, provider or budget fields.
 #[derive(Serialize, Deserialize)]
 pub struct AiQuota {
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub ai_allowed: Option<bool>,
     pub used_percent: f64,
     pub reserved_percent: f64,
     pub product_percent: Option<f64>,
@@ -400,6 +405,8 @@ pub struct AiQuota {
 
 #[derive(Serialize, Deserialize)]
 pub struct PlatformModel {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created: Option<u64>,
     pub family: String,
     pub id: String,
     pub name: String,

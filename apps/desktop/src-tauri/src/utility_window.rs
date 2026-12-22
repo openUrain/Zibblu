@@ -94,7 +94,6 @@ pub(crate) fn allows(label: &str, command: &str) -> bool {
                 | "ai_terms"
                 | "ai_accept_terms"
                 | "ai_assistants"
-                | "ai_test_connection"
                 | "ai_save_assistant"
                 | "ai_remove_assistant"
                 | "preview_image_bytes"

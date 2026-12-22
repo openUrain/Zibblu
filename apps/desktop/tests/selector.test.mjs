@@ -101,14 +101,13 @@ test("only an open picker consumes Escape propagation, preserving native actions
   assert.deepEqual(keys, ["Escape", "Escape", "Escape", ...nativeKeys, "Escape"]);
 });
 
-test("the enhanced picker uses a light track and a white selected surface without extra marks", async () => {
+test("the GameLedger picker preserves native selection, checkmarks and keyboard focus", async () => {
   const { code } = await vite.transformRequest("/src/selector.css?direct");
   assert.match(code, /@supports[^{}]*base-select[^{}]*::picker\(select\)[^{}]*::checkmark/);
-  assert.match(code, /option::checkmark\s*\{[^}]*display:\s*none/);
-  assert.doesNotMatch(code, /option[^{}]*::(before|after)|[✓✔]/);
-  assert.match(code, /&::picker\(select\)\s*\{[^}]*background-color:\s*var\(--soft\)/);
-  assert.match(code, /& option\s*\{[^}]*color:\s*var\(--muted\)/);
-  assert.match(code, /option:checked\s*\{[^}]*background-color:\s*var\(--panel\)[^}]*color:\s*var\(--ink\)[^}]*font-weight:\s*600/);
+  assert.match(code, /option::checkmark\s*\{[^}]*order:\s*1[^}]*margin-inline-start:\s*auto/);
+  assert.match(code, /&::picker\(select\)\s*\{[^}]*padding:\s*6px[^}]*border-radius:\s*10px/);
+  assert.match(code, /& option\s*\{[^}]*padding:\s*9px 12px[^}]*border-radius:\s*7px/);
+  assert.match(code, /option:checked\s*\{[^}]*background-color:\s*var\(--menu-selected\)[^}]*color:\s*var\(--menu-selected-text\)/);
   assert.match(code, /option:enabled:focus-visible\s*\{[^}]*outline:/);
   assert.match(code, /forced-colors:\s*active/);
   assert.match(code, /prefers-reduced-motion:\s*no-preference/);

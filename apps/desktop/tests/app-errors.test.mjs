@@ -21,7 +21,7 @@ test("preserves unmapped diagnostic details", () => {
 test("AI failures use only the status, even for older jobs that saved provider details", () => {
   const prefix = "The AI provider rejected the request (HTTP ";
   for (const [status, english, chinese] of [
-    [401, /key/, /密钥/], [403, /access/, /权限/], [404, /model/, /模型/],
+    [401, /openUrain Account/, /openUrain 账号/], [403, /access/, /权限/], [404, /model/, /模型/],
     [413, /less/, /太多/], [429, /limit/, /上限/], [502, /unavailable/, /暂时不可用/],
     [400, /declined/, /未接受/],
   ]) {
