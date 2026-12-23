@@ -1,5 +1,5 @@
 use super::*;
-use zibblu_core::{AiData, AiDirectoryScope};
+use zibblu_core::{AiData, AiDirectoryScope, AiSearch};
 
 #[tokio::test(flavor = "multi_thread")]
 async fn current_device_membership_and_recall_are_checked_without_waiting_for_sync() -> Result<()> {
@@ -65,7 +65,7 @@ async fn current_device_membership_and_recall_are_checked_without_waiting_for_sy
             .await
             .is_err()
     );
-    alice.create_conversation(create()).await?;
+    let other_group = alice.create_conversation(create()).await?;
     bob.sync().await?;
     assert_eq!(
         bob.ai_directory(&all, AiDirectoryScope::Group("Research Group"))
@@ -177,7 +177,38 @@ async fn current_device_membership_and_recall_are_checked_without_waiting_for_sy
             .is_err()
     );
     bob.check_ai_context(&denied, &[chat], &[seq], &[]).await?;
+    let scopes = || {
+        [
+            AiScope::Selected {
+                sequences: vec![seq],
+            },
+            AiScope::Recent { limit: 8 },
+            AiScope::Search(AiSearch {
+                query: "fixture".into(),
+                sender: None,
+                since: None,
+                until: None,
+                near: None,
+                files_only: false,
+            }),
+        ]
+    };
+    for scope in scopes() {
+        let messages = bob.read_ai_context(&denied, chat, scope).await?;
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].text.as_deref(), Some("local fixture"));
+        assert!(messages[0].sender.is_empty());
+    }
     alice.recall_message(chat, seq).await?;
+    // The ordinary cache is intentionally stale. AI must check the exact
+    // candidate IDs before loading any selected, recent or searched content.
+    assert_eq!(
+        bob.messages(chat, None).await?.items[0].text.as_deref(),
+        Some("local fixture")
+    );
+    for scope in scopes() {
+        assert!(bob.read_ai_context(&denied, chat, scope).await.is_err());
+    }
     assert!(
         bob.check_ai_context(&denied, &[chat], &[seq], &[])
             .await
@@ -195,6 +226,29 @@ async fn current_device_membership_and_recall_are_checked_without_waiting_for_sy
             .await
             .is_err()
     );
+    sqlx::query("UPDATE members SET active=false WHERE account_id=$1 AND conversation_id=$2")
+        .bind(bob.user.id)
+        .bind(other_group)
+        .execute(&db)
+        .await?;
+    for scope in [
+        AiDirectoryScope::Group("Research Group"),
+        AiDirectoryScope::Attached(&[other_group]),
+    ] {
+        assert!(bob.ai_directory(&denied, scope).await.is_err());
+    }
+    let restored = bob
+        .change_ai_access(denied.revision, AiData::Contacts, true)
+        .await?;
+    let person = || AiDirectoryScope::Contact(&alice.user.handle);
+    assert_eq!(
+        bob.ai_directory(&restored, person()).await?.contacts.len(),
+        1
+    );
+    alice.remove_contact(bob.user.id).await?;
+    assert!(bob.ai_directory(&restored, person()).await.is_err());
+    bob.change_ai_access(restored.revision, AiData::Contacts, false)
+        .await?;
     bob.logout().await?;
     drop(bob);
     let bob = sign_in(root.path(), &server, &bob_handle, &password, false).await?;

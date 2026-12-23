@@ -474,7 +474,7 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
         {preview.snapshot.messages.length > 0 && <details open>
           <summary><ListChecks size={15} />{t("Messages", "消息")}{" "}<span>{preview.snapshot.messages.length}</span></summary>
           {preview.snapshot.messages.map((message, index) => <div className="ai-excerpt" key={index}>
-            <strong>@{message.sender}</strong>
+            {message.sender && <strong>@{message.sender}</strong>}
             {message.text && <p>{message.text}</p>}
             {message.attachment && <p className="ai-excerpt-attachment"><Paperclip size={12} aria-hidden="true" /> {message.attachment}</p>}
           </div>)}

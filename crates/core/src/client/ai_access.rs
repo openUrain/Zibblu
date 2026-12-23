@@ -80,6 +80,7 @@ pub(super) async fn initialize(db: &mut SqliteConnection, session: &DeviceSessio
 
 /// A task may consult exact attached chats or an object named by the user.
 /// There is deliberately no listing or "all history" variant.
+#[derive(Clone, Copy)]
 pub enum AiDirectoryScope<'a> {
     Attached(&'a [Uuid]),
     NamedChat(&'a str),
@@ -88,36 +89,31 @@ pub enum AiDirectoryScope<'a> {
 }
 
 impl Client {
-    pub async fn ai_directory(
+    async fn ai_directory_candidates(
         &self,
+        tx: &mut SqliteConnection,
         expected: &AiAccess,
         scope: AiDirectoryScope<'_>,
-    ) -> Result<Directory> {
-        let mut tx = self.db.begin().await?;
-        ensure!(self.ai_access_in_tx(&mut tx).await? == *expected, CHANGED);
-        let mut result = Directory::default();
+    ) -> Result<Vec<Uuid>> {
+        ensure!(self.ai_access_in_tx(tx).await? == *expected, CHANGED);
         let (ids, name, groups_only) = match scope {
             AiDirectoryScope::Contact(name) => {
                 expected.require(AiData::Contacts)?;
-                let contacts: Vec<(String, Option<String>)> = sqlx::query_as(
-                    "SELECT contact.value, display.value FROM directory d,
+                let ids: Vec<String> = sqlx::query_scalar(
+                    "SELECT json_extract(contact.value,'$.id') FROM directory d,
                         json_each(d.payload,'$.contacts') AS contact
                      LEFT JOIN json_each(d.payload,'$.names') AS display
                         ON display.key=json_extract(contact.value,'$.id')
                      WHERE d.id=1 AND (lower(json_extract(contact.value,'$.handle'))=lower(?1)
-                        OR lower(display.value)=lower(?1)) LIMIT 2",
+                        OR lower(display.value)=lower(?1)) ORDER BY 1 LIMIT 2",
                 )
                 .bind(name)
-                .fetch_all(&mut *tx)
+                .fetch_all(tx)
                 .await?;
-                for (person, display) in contacts {
-                    let user: User = serde_json::from_str(&person)?;
-                    if let Some(display) = display {
-                        result.names.insert(user.id, display);
-                    }
-                    result.contacts.push(user);
-                }
-                return Ok(result);
+                return ids
+                    .into_iter()
+                    .map(|id| Ok(Uuid::parse_str(&id)?))
+                    .collect();
             }
             AiDirectoryScope::Group(name) => {
                 expected.require(AiData::Groups)?;
@@ -132,19 +128,8 @@ impl Client {
                 "AI access to this data is off. Review AI data access in Settings."
             );
         }
-        // Directory remarks, pending invitations, previews and avatars are not
-        // AI data. Return only the requested chat, using neutral labels for a
-        // disabled category. A roster is never exposed to the model.
         let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT json_object('id',json_extract(chat.value,'$.id'),
-                     'title', CASE WHEN json_extract(chat.value,'$.title') IS NULL THEN NULL
-                        WHEN ?3 THEN json_extract(chat.value,'$.title') ELSE 'Group' END,
-                     'members',json((SELECT json_group_array(json_object(
-                         'id', json_extract(m.value,'$.id'),
-                         'handle', CASE WHEN ?4 AND json_extract(chat.value,'$.title') IS NULL
-                            THEN json_extract(m.value,'$.handle') ELSE '' END))
-                         FROM json_each(chat.value,'$.members') m)),
-                     'activity_at', 0, 'preview', NULL)
+            "SELECT json_extract(chat.value,'$.id')
              FROM directory d, json_each(d.payload,'$.conversations') chat
              WHERE d.id=1 AND EXISTS (SELECT 1 FROM json_each(chat.value,'$.members') own
                     WHERE json_extract(own.value,'$.id')=?1)
@@ -155,13 +140,84 @@ impl Client {
                   OR (?4 AND NOT ?6 AND json_extract(chat.value,'$.title') IS NULL
                     AND EXISTS (SELECT 1 FROM json_each(chat.value,'$.members') p
                         WHERE json_extract(p.value,'$.id')<>?1 AND lower(json_extract(p.value,'$.handle'))=lower(?5))))
-             LIMIT 9"
+             ORDER BY 1 LIMIT 9"
         ).bind(self.user.id.to_string()).bind(serde_json::to_string(&ids)?)
             .bind(expected.groups).bind(expected.contacts).bind(name).bind(groups_only)
-            .fetch_all(&mut *tx).await?;
-        for row in rows {
-            result.conversations.push(serde_json::from_str(&row)?);
+            .fetch_all(tx).await?;
+        rows.into_iter()
+            .map(|id| Ok(Uuid::parse_str(&id)?))
+            .collect()
+    }
+
+    pub async fn ai_directory(
+        &self,
+        expected: &AiAccess,
+        scope: AiDirectoryScope<'_>,
+    ) -> Result<Directory> {
+        // Resolve only IDs first. Stale local contact links and memberships
+        // must not let a tool read names or group details before Online agrees.
+        let mut tx = self.db.begin().await?;
+        let ids = self
+            .ai_directory_candidates(&mut tx, expected, scope)
+            .await?;
+        tx.commit().await?;
+        let mut result = Directory::default();
+        if ids.is_empty() {
+            return Ok(result);
         }
+        let contacts = matches!(scope, AiDirectoryScope::Contact(_));
+        if contacts {
+            self.check_ai_context(expected, &[], &[], &ids).await?;
+        } else {
+            self.check_ai_context(expected, &ids, &[], &[]).await?;
+        }
+
+        let mut tx = self.db.begin().await?;
+        ensure!(
+            self.ai_directory_candidates(&mut tx, expected, scope)
+                .await?
+                == ids,
+            CHANGED
+        );
+        let verified = serde_json::to_string(&ids)?;
+        if contacts {
+            let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+                "SELECT contact.value, display.value FROM directory d,
+                    json_each(d.payload,'$.contacts') AS contact
+                 LEFT JOIN json_each(d.payload,'$.names') AS display
+                    ON display.key=json_extract(contact.value,'$.id')
+                 WHERE d.id=1 AND json_extract(contact.value,'$.id') IN (SELECT value FROM json_each(?1))",
+            ).bind(&verified).fetch_all(&mut *tx).await?;
+            for (person, display) in rows {
+                let user: User = serde_json::from_str(&person)?;
+                if let Some(display) = display {
+                    result.names.insert(user.id, display);
+                }
+                result.contacts.push(user);
+            }
+        } else {
+            // Directory remarks, invitations, previews and avatars are not AI
+            // data. A group roster is never exposed to the model.
+            let rows: Vec<String> = sqlx::query_scalar(
+                "SELECT json_object('id',json_extract(chat.value,'$.id'),
+                         'title', CASE WHEN json_extract(chat.value,'$.title') IS NULL THEN NULL
+                            WHEN ?2 THEN json_extract(chat.value,'$.title') ELSE 'Group' END,
+                         'members',json((SELECT json_group_array(json_object(
+                             'id', json_extract(m.value,'$.id'),
+                             'handle', CASE WHEN ?3 AND json_extract(chat.value,'$.title') IS NULL
+                                THEN json_extract(m.value,'$.handle') ELSE '' END))
+                             FROM json_each(chat.value,'$.members') m)),
+                         'activity_at', 0, 'preview', NULL)
+                 FROM directory d, json_each(d.payload,'$.conversations') chat
+                 WHERE d.id=1 AND json_extract(chat.value,'$.id') IN (SELECT value FROM json_each(?1))"
+            ).bind(&verified).bind(expected.groups).bind(expected.contacts)
+                .fetch_all(&mut *tx).await?;
+            for row in rows {
+                result.conversations.push(serde_json::from_str(&row)?);
+            }
+        }
+        tx.commit().await?;
+        self.check_ai_access(expected).await?;
         Ok(result)
     }
 
