@@ -144,8 +144,8 @@ function AiDataAccess({ official }: { official: boolean }) {
     <p className="muted">{official
       ? t("Only when you ask, Zibblu can send relevant data to the chosen model provider. Private LAN chats are always excluded.",
         "只有你主动提问时，才会向所选模型服务商发送相关内容。局域网私密聊天始终排除。")
-      : t("AI is unavailable on this server. These choices stay on this device. To use AI, sign in to Zibblu Online with openUrain Account.",
-        "当前服务器不提供 AI 服务。以下设置仅保存在本机。使用 AI 需通过 openUrain 账号登录 Zibblu 官方服务。")}</p>
+      : t("AI is unavailable on this server. Your choices stay on this device.",
+        "当前服务器不提供 AI 服务。以下设置仅保存在本机。")}</p>
     {!access && !failure && <p role="status">{t("Loading…", "正在读取…")}</p>}
     {access && (Object.keys(categories) as AiData[]).map(data => {
       const label = categories[data];
@@ -170,9 +170,18 @@ function AiDataAccess({ official }: { official: boolean }) {
   </section>;
 }
 
-export function AssistantSettings({ server, assistants, loading, failure, retry, changed, onNotice }: ReturnType<typeof useAssistantDirectory> & {
+type AssistantSettingsProps = ReturnType<typeof useAssistantDirectory> & {
   server: string; onNotice?: (text: string) => void;
-}) {
+};
+
+export function AssistantSettings(props: AssistantSettingsProps) {
+  return <>
+    <AssistantConfiguration {...props} />
+    <AiDataAccess official={hasCatalog(props.server)} />
+  </>;
+}
+
+function AssistantConfiguration({ server, assistants, loading, failure, retry, changed, onNotice }: AssistantSettingsProps) {
   const [selected, setSelected] = useState<AiProvider>();
   const [busy, setBusy] = useState<EditOperation>();
   const [quota, setQuota] = useState<PlatformQuota>();
@@ -180,9 +189,9 @@ export function AssistantSettings({ server, assistants, loading, failure, retry,
   const preferred = managedProviders.find(id => familyModels(quota, id).some(m => m.id === quota?.default_model));
   const provider = selected ?? assistants[0]?.provider ?? preferred ?? managedProviders[0];
   const providers = managedProviders;
-  if (!official) return <AiDataAccess official={false} />;
+  if (!official) return <p className="muted">{t("Sign in to Zibblu Online with openUrain Account to use AI.", "使用 openUrain 账号登录 Zibblu 在线服务后即可查看 AI 模型。")}</p>;
   const assistant = assistants.find(entry => entry.provider === provider);
-  return <>
+  return (
     <section className="settings-group ai-settings">
       {loading ? <p className="muted" role="status">{t("Loading…", "正在读取…")}</p>
         : failure ? <div className="settings-feedback">
@@ -210,8 +219,7 @@ export function AssistantSettings({ server, assistants, loading, failure, retry,
           }} />
       </>}
     </section>
-    <AiDataAccess official />
-  </>;
+  );
 }
 
 function AssistantEditor({ provider, assistant, saved, busy, setBusy, quota, setQuota }: {
