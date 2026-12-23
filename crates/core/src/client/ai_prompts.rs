@@ -98,9 +98,10 @@ impl Client {
         Ok(reply)
     }
 
-    pub async fn insert_ai_reply(&self, reply: &AiLocalReply) -> Result<bool> {
+    pub async fn insert_ai_reply(&self, expected: &crate::AiAccess, reply: &AiLocalReply) -> Result<bool> {
         self.ensure_open()?;
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
+        ensure!(self.ai_access_in_tx(&mut tx).await? == *expected, "AI data access changed. Ask again.");
         ensure_ai_history(&mut tx, self.user.id, reply.conversation_id).await?;
         let inserted = insert_ai_reply_in_tx(&mut tx, reply).await?;
         tx.commit().await?;
@@ -337,6 +338,7 @@ mod tests {
         let mut db = SqliteConnection::connect_with(&options).await?;
         sqlx::raw_sql(
             "CREATE TABLE directory (id INTEGER PRIMARY KEY, payload TEXT NOT NULL);
+             CREATE TABLE local_deleted_chats (conversation_id TEXT PRIMARY KEY);
              CREATE TABLE ai_local_prompts (
                 id TEXT PRIMARY KEY,
                 conversation_id TEXT NOT NULL,

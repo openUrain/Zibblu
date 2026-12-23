@@ -1,9 +1,11 @@
-Zibblu iOS AI Terms and Privacy Notice · Version 4
+Zibblu iOS AI Terms and Privacy Notice · Version 5
 
-To ask an AI assistant in an ordinary chat, review the question, selected model provider and data selected for that request. You choose which ordinary messages and files to include. Your selection applies only to that request.
+By using Zibblu you agree to these terms. This device records the current version on first use. You can read it again in About Zibblu. AI also requires a valid openUrain Account and platform authorization.
+
+On this device, AI has ongoing, read-only access by default to ordinary messages, chat attachments, public contact names and handles, and group names and member counts available to your account. Revoke or restore each category in AI data access in Settings. Choices survive restarts and signing in again to this account. Manage other devices separately.
+
+Zibblu sends your question and retrieves relevant data only when you ask. In ordinary chats, assistants may search that chat and other ordinary chats you name in your question. To look up a contact or group, name it in the question. The file picker grants access only to the files you pick for this request.
 
 Zibblu uses your openUrain Account to load authorized models and shared weekly usage. When you ask a question, Zibblu Online and the openUrain AI Gateway forward it and the data authorized for this task (including selected images, documents and WAV or MP3 audio) to the model provider. The Gateway records usage against your shared weekly quota. By default it does not store questions, responses or attachment contents. The provider processes data under its own terms. Replies stay on your device.
 
-AI has read-only access. Private LAN chats stay outside AI, indexing and retrieval. AI cannot listen in the background, edit chat history or files, run commands, or send ordinary messages on your behalf.
-
-Zibblu records acceptance on this device. You can review these terms in AI settings or About Zibblu. Declining leaves ordinary and private chat available.
+Revoking access stops active AI requests on this device, blocks further reads and sends, and discards late replies. Data already sent cannot be recalled and may count toward usage. AI cannot listen in the background, edit chats or files, run commands or send messages for you. Private LAN chats are excluded from AI, indexing, retrieval and citations.

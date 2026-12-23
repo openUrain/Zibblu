@@ -72,7 +72,7 @@
 - **Local-first history.** Ordinary messages received by a device are stored in its local SQLite profile, keeping saved conversations readable offline.
 - **Resumable, verified file sharing.** Send files and folders, resume interrupted downloads, and verify completed transfers with SHA-256 integrity checks.
 - **Private LAN chat.** Start a separate, consent-based, mutual-TLS encrypted text session directly between verified devices on an allowed local network—with no internet relay or silent fallback.
-- **Read-only AI.** Sign in with your openUrain Account on the official Windows service. Once authorized, you can call OpenAI “Lumi” without changing the names of its models. Newer models appear first within a vendor. Ask `@name` about the current chat. Another chat needs separate approval. One-question search on supported models shares the AI Gateway weekly allowance with chat. Private LAN chats stay out of cloud AI.
+- **Read-only AI.** Sign in to Zibblu Online with an authorized openUrain Account. Using Zibblu means you agree to the AI terms, available at first use and in About. Ask `@name` about the current ordinary chat or quote another chat’s name. Use **+** to send only selected messages or files. AI can read relevant ordinary messages, attachments, public contact details and group information by default when you ask. Revoke or restore each category under **Settings → AI assistants → AI data access** on each device. Private LAN chats always stay out. Supported web searches share the AI Gateway weekly allowance.
 
 <p align="center">
   <a href="assets/showcase/preview-assistant-slider.png"><img src="assets/showcase/preview-assistant-slider.png" width="420" alt="Zibblu Assistant with the reasoning slider, search button and sources"></a>

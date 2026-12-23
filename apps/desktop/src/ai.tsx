@@ -12,9 +12,9 @@ import type { FormEvent } from "react";
 import {
   ai, aiProviders, builtinAssistantId, familyModel, familyModels, hasCatalog, managedProviders, providerBrand, providerLabel,
 } from "./ai-api";
-import { aiTermsLabel, useAiTerms } from "./ai-terms";
+import { requireAiNotice } from "./ai-terms";
 import type {
-  AiFile, AiJob, AiPreview, AiPrompt, AiProvider, AiReply, AiScope, AiSource, Assistant,
+  AiAccess, AiData, AiFile, AiJob, AiPreview, AiPrompt, AiProvider, AiReply, AiScope, AiSource, Assistant,
 } from "./ai-api";
 import { api, errorMessage } from "./api";
 import { decimalSize, splitFileName } from "./file-labels";
@@ -90,13 +90,85 @@ export function useAssistantDirectory() {
 
 type EditOperation = "test" | "save" | "remove";
 
+function AiDataAccess() {
+  const [access, setAccess] = useState<AiAccess>();
+  const [pending, setPending] = useState<AiData>();
+  const [failure, setFailure] = useState("");
+  const generation = useRef(0);
+  const refresh = useCallback(() => {
+    const ticket = ++generation.current;
+    void ai.dataAccess().then(current => {
+      if (ticket === generation.current) {
+        setAccess(current);
+        setFailure("");
+      }
+    }).catch(error => {
+      if (ticket === generation.current) {
+        setAccess(undefined);
+        setFailure(errorMessage(error));
+      }
+    });
+  }, []);
+  useEffect(() => {
+    const stop = listen("zibblu-ai-access-changed", refresh);
+    refresh();
+    return () => { generation.current++; void stop.then(unlisten => unlisten()); };
+  }, [refresh]);
+
+  async function change(data: AiData) {
+    if (pending || !access) return;
+    const ticket = ++generation.current;
+    setPending(data);
+    setFailure("");
+    try {
+      if (!access[data]) await requireAiNotice();
+      const next = await ai.changeDataAccess(access.revision, data, !access[data]);
+      if (generation.current === ticket) setAccess(next);
+    } catch (error) {
+      if (generation.current === ticket) {
+        setAccess(undefined);
+        setFailure(errorMessage(error));
+      }
+    } finally { setPending(undefined); }
+  }
+
+  const categories: Record<AiData, string> = {
+    messages: t("Ordinary chat messages", "普通聊天文字"),
+    attachments: t("Chat attachments and files you pick", "聊天附件与本次选定的文件"),
+    contacts: t("Contact names and handles", "联系人公开姓名与账号"),
+    groups: t("Group names and member counts", "群名称与人数"),
+  };
+  return <section className="settings-group ai-data-access" aria-labelledby="ai-data-title">
+    <header className="settings-group-head"><h2 id="ai-data-title">{t("AI data access", "AI 数据权限")}</h2></header>
+    <p className="muted">{t("Only when you ask, Zibblu can send relevant data to the chosen model provider. Private LAN chats are always excluded.",
+      "只有你主动提问时，才会向所选模型服务商发送相关内容。局域网私密聊天始终排除。")}</p>
+    {!access && !failure && <p role="status">{t("Loading…", "正在读取…")}</p>}
+    {access && (Object.keys(categories) as AiData[]).map(data => {
+      const label = categories[data];
+      const action = access[data] ? t("Revoke", "撤销") : t("Restore", "恢复");
+      return <div className="ai-data-row" key={data}>
+        <div><strong>{label}</strong>
+          <small aria-live="polite">{pending === data ? t("Saving…", "保存中…")
+            : access[data] ? t("Allowed · Read only", "已允许 · 只读") : t("Revoked", "已撤销")}</small></div>
+        <button type="button" className="button subtle small" disabled={!!pending}
+          aria-label={action + " " + label} onClick={() => void change(data)}>{action}</button>
+      </div>;
+    })}
+    {failure && <div className="settings-feedback">
+      <p className="inline-error" role="alert">{failure}</p>
+      <button type="button" className="button subtle small" onClick={refresh}>{actions.retry}</button>
+    </div>}
+    <p className="muted">{t("Choices stay with this account on this device, even after signing in again. Changes stop current AI tasks here. Data already sent cannot be recalled.",
+      "选择保存在本机当前账号下，重新登录后仍然有效。修改会停止本机正在运行的 AI 任务，已发出的内容无法追回。")}</p>
+  </section>;
+}
+
 export function AssistantSettings({ server, assistants, loading, failure, retry, changed, onNotice }: ReturnType<typeof useAssistantDirectory> & {
   server: string; onNotice?: (text: string) => void;
 }) {
   const [selected, setSelected] = useState<AiProvider>();
   const [busy, setBusy] = useState<EditOperation>();
   const [quota, setQuota] = useState<PlatformQuota>();
-  const terms = useAiTerms();
   const official = hasCatalog(server);
   const preferred = managedProviders.find(id => familyModels(quota, id).some(m => m.id === quota?.default_model));
   const provider = selected ?? assistants[0]?.provider ?? preferred ?? managedProviders[0];
@@ -104,7 +176,6 @@ export function AssistantSettings({ server, assistants, loading, failure, retry,
   if (!official) return <p className="muted">{t("Sign in to Zibblu Online with openUrain Account to use AI.", "使用 openUrain 账号登录 Zibblu 在线服务后即可查看 AI 模型。")}</p>;
   const assistant = assistants.find(entry => entry.provider === provider);
   return <>
-    <button type="button" className="text-button ai-terms-link" onClick={terms.review}>{aiTermsLabel()}</button>
     <section className="settings-group ai-settings">
       {loading ? <p className="muted" role="status">{t("Loading…", "正在读取…")}</p>
         : failure ? <div className="settings-feedback">
@@ -126,20 +197,20 @@ export function AssistantSettings({ server, assistants, loading, failure, retry,
             };
           })} />
         <AssistantEditor key={provider} provider={provider} quota={quota} setQuota={setQuota} assistant={assistant} busy={busy} setBusy={setBusy}
-          requireTerms={showModels => terms.requireAcceptance(undefined, showModels)} saved={(next, removed) => {
+          saved={(next, removed) => {
             changed(next);
             onNotice?.(removed ? t("Assistant removed", "已移除助理") : actions.saved);
           }} />
       </>}
     </section>
-    {terms.dialog}
+    <AiDataAccess />
   </>;
 }
 
-function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBusy, quota, setQuota }: {
+function AssistantEditor({ provider, assistant, saved, busy, setBusy, quota, setQuota }: {
   quota?: PlatformQuota; setQuota: (quota?: PlatformQuota) => void;
   provider: AiProvider; assistant?: Assistant; saved: (assistants: Assistant[], removed?: boolean) => void;
-  requireTerms: (showModels?: () => void) => Promise<boolean>; busy?: EditOperation; setBusy: (operation?: EditOperation) => void;
+  busy?: EditOperation; setBusy: (operation?: EditOperation) => void;
 }) {
   const options = familyModels(quota, provider);
   const [name, setName] = useState(assistant?.name ?? aiProviders[provider].name);
@@ -153,7 +224,7 @@ function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBu
     setBusy("test");
     setFailure("");
     try {
-      if (!await requireTerms(() => void test())) return;
+      await requireAiNotice();
       const live = await ai.quota();
       setQuota(live);
       setModel(previous => previous || familyModel(live, provider)?.id || "");
@@ -169,7 +240,8 @@ function AssistantEditor({ provider, assistant, saved, requireTerms, busy, setBu
     setBusy("save");
     setFailure("");
     try {
-      if (!offered || !await requireTerms()) return;
+      if (!offered) return;
+      await requireAiNotice();
       saved(await ai.saveAssistant(provider, name, model));
     } catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(undefined); }
@@ -427,7 +499,7 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
       </div>}
       {!preview && preparing && <p className="muted" role="status">{t("Preparing content preview…", "正在准备内容预览…")}</p>}
       <div className="ai-request-footer">
-        <p className="ai-visibility-note"><LockKeyhole size={14} />{t("Read only, just this once. Only you see the reply.", "仅本次可读，回复仅自己可见。")}</p>
+        <p className="ai-visibility-note"><LockKeyhole size={14} />{t("Only this selection will be sent. The reply is private.", "仅发送本次所选内容，回复仅自己可见。")}</p>
         {(failure || previewFailure) && <p className="inline-error" role="alert">{failure || previewFailure}</p>}
         <div className="dialog-actions">
           <button className="button subtle" onClick={close} disabled={!!busy}>{spent ? t("Close", "关闭") : t("Cancel", "取消")}</button>
@@ -535,16 +607,6 @@ export function AiPromptBubble({ prompt, assistantName, sender, menu, builtin = 
 export function AiJobBubble({ job, onCancel, onDismiss, menu }: {
   job: AiJob; onCancel: (jobId: string) => void; onDismiss?: (jobId: string) => void; menu?: React.HTMLAttributes<HTMLDivElement>;
 }) {
-  const [busy, setBusy] = useState(false);
-  const [accessError, setAccessError] = useState("");
-  async function answerAccess(accept: boolean) {
-    if (!job.access || busy) return;
-    setBusy(true);
-    setAccessError("");
-    try { await ai.answerAccess(job.id, job.access.id, accept); }
-    catch (error) { setAccessError(errorMessage(error)); }
-    finally { setBusy(false); }
-  }
   const phaseLabel = job.phase === "web_searching" ? t("Searching the web…", "正在搜索网页…")
     : job.phase === "searching" ? t("Searching messages…", "正在搜索消息…")
     : job.phase === "downloading" ? t("Downloading attachment…", "正在下载附件…")
@@ -570,17 +632,6 @@ export function AiJobBubble({ job, onCancel, onDismiss, menu }: {
           {onDismiss && <button type="button" className="icon-button ai-job-cancel"
             aria-label={t("Dismiss failed AI status", "关闭失败提示")} title={t("Dismiss", "关闭")}
             onClick={() => onDismiss(job.id)}><X size={15} /></button>}
-        </div> : job.access ? <div className="bubble ai-access-card">
-          <strong>{t(`Allow access to “${job.access.name}”?`, `允许读取「${job.access.name}」的聊天记录？`)}</strong>
-          <p>{t("The assistant may send related messages and attachments from that chat to ", "助手可能将这段聊天中的相关消息和附件发送至 ")}
-            <bdi>{providerBrand(job.provider).label}</bdi>{t(".", "。")}</p>
-          <small>{t("Read only, just this once. Only you see this prompt.", "仅本次可读，只有你能看到此提示。")}</small>
-          {accessError && <p className="inline-error" role="alert">{accessError}</p>}
-          <div className="dialog-actions">
-            <button type="button" className="button subtle" onClick={() => onCancel(job.id)}>{t("Cancel task", "取消任务")}</button>
-            <button type="button" className="button subtle" disabled={busy} onClick={() => void answerAccess(false)}>{t("Deny access", "拒绝读取")}</button>
-            <button type="button" className="button primary" disabled={busy} onClick={() => void answerAccess(true)}>{t("Allow this time", "仅允许本次")}</button>
-          </div>
         </div> : <div className="bubble ai-job-bubble">
           <span className="ai-dot-spinner" aria-hidden="true">
             <i /><i /><i /><i /><i /><i /><i /><i />

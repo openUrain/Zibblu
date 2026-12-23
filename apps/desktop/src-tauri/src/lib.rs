@@ -346,8 +346,9 @@ pub fn run() {
             ai::ai_prepare,
             ai::ai_send,
             ai_terms::ai_terms,
-            ai_terms::ai_accept_terms,
-            #[cfg(full_client)]
+            ai_terms::ai_record_use,
+            ai::ai_data_access,
+            ai::ai_change_data_access,
             ai::agent::ai_start_agent,
             #[cfg(full_client)]
             ai::agent::ai_start_builtin,
@@ -355,13 +356,8 @@ pub fn run() {
             ai::agent::ai_builtin_model,
             #[cfg(full_client)]
             ai::agent::ai_open_builtin_settings,
-            #[cfg(full_client)]
-            ai::agent::ai_answer_access,
-            #[cfg(full_client)]
             ai::agent::ai_source,
-            #[cfg(full_client)]
             ai::agent::ai_locate_source,
-            #[cfg(full_client)]
             ai::agent::ai_shared_source,
             ai::ai_prompts,
             ai::ai_jobs,

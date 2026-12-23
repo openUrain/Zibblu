@@ -2,8 +2,8 @@ use super::*;
 use chrono::{DateTime, Datelike, Days, Local, NaiveDate, TimeZone, Utc};
 use serde_json::{Value, json};
 use std::collections::HashSet;
-use tokio::sync::oneshot;
-use zibblu_core::{AiContextMessage, AiSearch, ZIBBLU_ASSISTANT, assistant::AiAgentTurn};
+use zibblu_core::AiDirectoryScope;
+use zibblu_core::{AiSearch, ZIBBLU_ASSISTANT, assistant::AiAgentTurn};
 pub(super) use zibblu_core::AiLocalSource as Source;
 
 const MAX_CALLS: usize = 8;
@@ -14,19 +14,6 @@ const MAX_BUILTIN_CHATS: usize = 8;
 pub(super) struct AuthorizedChat {
     pub(super) id: Uuid,
     pub(super) name: String,
-}
-
-#[derive(Clone, Serialize)]
-pub(super) struct AccessView {
-    id: Uuid,
-    name: String,
-    endpoint: String,
-}
-
-pub(super) struct PendingAccess {
-    pub(super) view: AccessView,
-    conversation: Uuid,
-    answer: oneshot::Sender<bool>,
 }
 
 struct Retrieved {
@@ -57,11 +44,13 @@ pub(crate) async fn ai_start_agent(
         .find(|entry| entry.info.provider == provider && entry.info.model == model
             && provider.is_managed())
         .context("Assistant settings changed. Review the current provider settings.")?;
+    let access = client.ai_access().await?;
     start_ai_job(
         app,
         &state,
         client,
         Approval {
+            access,
             id: Uuid::new_v4(),
             conversation_id: conversation,
             assistant,
@@ -222,17 +211,8 @@ fn resolve_builtin_chats(
                 chat.members
                     .iter()
                     .find(|user| user.id != own_id)
-                    .map(|user| {
-                        directory
-                            .remarks
-                            .get(&user.id)
-                            .or_else(|| directory.names.get(&user.id))
-                            .map(String::as_str)
-                            .map(str::trim)
-                            .filter(|value| !value.is_empty())
-                            .unwrap_or(&user.handle)
-                            .to_owned()
-                    })
+                    .map(|user| user.handle.trim().to_owned())
+                    .filter(|name| !name.is_empty())
             })
             .unwrap_or_else(|| "Direct chat".to_owned());
         let mut name = base.clone();
@@ -275,6 +255,9 @@ pub(crate) async fn ai_start_builtin(
     let assistant=StoredAssistant {
         info:Assistant {provider:selection.provider,name:String::new(),model:selection.model.clone(),model_name:None}
     };
+    crate::ai_terms::require_accepted(state.data_dir())?;
+    platform_session(&client)?;
+    let access = client.ai_access().await?;
     let requested_chats = conversations.unwrap_or_default();
     if web_search && !requested_chats.is_empty() {
         return Err(anyhow::anyhow!("Web search cannot include chats or files.").into());
@@ -282,7 +265,12 @@ pub(crate) async fn ai_start_builtin(
     let authorized_chats = if requested_chats.is_empty() {
         Vec::new()
     } else {
-        let directory = client.directory().await?;
+        if requested_chats.len() > MAX_BUILTIN_CHATS {
+            return Err(anyhow::anyhow!("Attach up to 8 ordinary chats per question.").into());
+        }
+        for &id in &requested_chats { ensure_available(&state, &client, ZIBBLU_ASSISTANT, id).await?; }
+        client.check_ai_context(&access, &requested_chats, &[], &[]).await?;
+        let directory = client.ai_directory(&access, AiDirectoryScope::Attached(&requested_chats)).await?;
         let resolved = resolve_builtin_chats(&directory, client.user.id, &requested_chats)?;
         for chat in &resolved {
             ensure_available(&state, &client, ZIBBLU_ASSISTANT, chat.id).await?;
@@ -290,6 +278,7 @@ pub(crate) async fn ai_start_builtin(
         resolved
     };
     start_ai_job(app, &state, client, Approval {
+        access,
         id: Uuid::new_v4(),
         conversation_id: ZIBBLU_ASSISTANT,
         assistant,
@@ -335,47 +324,16 @@ pub(super) async fn search_web(
 ) -> Result<zibblu_core::assistant::AiWebAnswer> {
     validate_web_search(approved)?;
     let assistant = &approved.assistant.info;
-    let origin = approved.conversation_id;
-    ensure_available(desktop, client, origin, origin).await?;
+    approved.check(desktop, client, &[], &[], &[]).await?;
     ensure_assistant_unchanged(client, approved)?;
     crate::ai_terms::require_accepted(desktop.data_dir())?;
     let answer = assistant.provider.web_search(
         &assistant.model, key, &approved.prompt,
     ).await?;
-    ensure_available(desktop, client, origin, origin).await?;
+    approved.check(desktop, client, &[], &[], &[]).await?;
     ensure_assistant_unchanged(client, approved)?;
     crate::ai_terms::require_accepted(desktop.data_dir())?;
     Ok(answer)
-}
-
-#[tauri::command]
-pub(crate) fn ai_answer_access(
-    app: AppHandle,
-    window: WebviewWindow,
-    state: State<'_, Desktop>,
-    job_id: Uuid,
-    request_id: Uuid,
-    accept: bool,
-) -> CommandResult<()> {
-    let conversation = {
-        let mut ai = state.ai.lock().expect("AI state");
-        let job = ai.jobs.get_mut(&job_id).context("The task has ended.")?;
-        ensure_normal_chat_window(&window, job.conversation_id)?;
-        answer_access(job, request_id, accept)?;
-        job.conversation_id
-    };
-    let _ = app.emit(AI_CHANGED_EVENT, conversation);
-    Ok(())
-}
-
-fn answer_access(job: &mut ActiveAiJob, request_id: Uuid, accept: bool) -> Result<()> {
-    let pending = job.access.take_if(|pending| pending.view.id == request_id)
-        .context("The authorization request has ended.")?;
-    if accept {
-        job.targets.insert(pending.conversation);
-    }
-    let _ = pending.answer.send(accept);
-    Ok(())
 }
 
 #[tauri::command]
@@ -405,7 +363,10 @@ pub(crate) async fn ai_shared_source(
     ensure_normal_chat_window(&window, conversation)?;
     let client = state.client().await?;
     ensure_available(&state, &client, conversation, conversation).await?;
-    exact(&client, conversation, reply_seq).await?;
+    let access = client.ai_access().await?;
+    access.require(AiData::Messages)?;
+    client.check_ai_context(&access, &[conversation], &[reply_seq], &[]).await?;
+    client.read_ai_context(&access, conversation, AiScope::Selected { sequences: vec![reply_seq] }).await?;
     let reply = client
         .quoted_message(conversation, reply_seq)
         .await?
@@ -488,7 +449,11 @@ async fn resolve_source(
     conversation: Uuid,
     source: &zibblu_core::AiSourceRef,
 ) -> Result<zibblu_core::Message> {
-    let exact = exact(client, conversation, source.seq).await?;
+    let access = client.ai_access().await?;
+    client.check_ai_context(&access, &[conversation], &[source.seq], &[]).await?;
+    let exact = client.read_ai_context(&access, conversation,
+        AiScope::Selected { sequences: vec![source.seq] }).await?
+        .pop().context("Source unavailable.")?;
     if let Some(id) = source.attachment_id {
         let attachment = exact
             .attachment
@@ -498,10 +463,10 @@ async fn resolve_source(
             .ensure_ai_authorized(conversation, &[source.seq], &[(source.seq, attachment)])
             .await?;
     }
-    client
-        .quoted_message(conversation, source.seq)
-        .await?
-        .context("Source unavailable.")
+    let message = client.quoted_message(conversation, source.seq).await?
+        .context("Source unavailable.")?;
+    client.check_ai_access(&access).await?;
+    Ok(message)
 }
 
 #[cfg(test)]
@@ -518,29 +483,12 @@ fn cited_media_uses_an_authorized_parent_window() {
 
 fn ensure_assistant_unchanged(client: &Client, approved: &Approval) -> Result<()> {
     let assistant = &approved.assistant.info;
-    let builtin = approved.conversation_id == ZIBBLU_ASSISTANT;
-    let configured = load_assistants(client.profile_dir())?;
     assistant.provider.gateway_url()?;
-    if builtin {
-        return ensure_builtin_destination(client.profile_dir(),&configured,assistant.provider,&assistant.model);
+    if approved.conversation_id == ZIBBLU_ASSISTANT {
+        let configured = load_assistants(client.profile_dir())?;
+        return ensure_builtin_destination(client.profile_dir(), &configured, assistant.provider, &assistant.model);
     }
-    ensure!(configured.into_iter().any(|stored|
-        stored.info.provider==assistant.provider && stored.info.model==assistant.model &&
-        stored.info.name==assistant.name), "The assistant configuration changed.");
-    Ok(())
-}
-
-async fn exact(client: &Client, conversation: Uuid, seq: i64) -> Result<AiContextMessage> {
-    client
-        .ai_context_messages(
-            conversation,
-            AiScope::Selected {
-                sequences: vec![seq],
-            },
-        )
-        .await?
-        .pop()
-        .context("Source unavailable.")
+    ensure_current_assistant(client, &approved.assistant)
 }
 
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
@@ -550,10 +498,8 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
     })
 }
 
-fn tools(builtin: bool, has_authorized_chats: bool) -> Vec<Value> {
-    if builtin && !has_authorized_chats {
-        return Vec::new();
-    }
+fn tools(builtin: bool, has_authorized_chats: bool, access: &AiAccess, prompt: &str) -> Vec<Value> {
+    let allow_chat = !builtin || has_authorized_chats;
     let id =
         json!({"number": {"type": "integer", "description": "Source number returned by search"}});
     let search = json!({
@@ -597,95 +543,90 @@ fn tools(builtin: bool, has_authorized_chats: bool) -> Vec<Value> {
             &["number"],
         ),
     ];
-    if !builtin {
+    definitions.retain(|item| allow_chat && match item["name"].as_str() {
+        Some("search_messages" | "read_messages") => access.messages,
+        Some("search_files" | "read_file" | "view_image") => access.attachments,
+        _ => false,
+    });
+    if !builtin && access.can_search() && (access.contacts || access.groups) {
         definitions.push(tool(
             "request_chat",
-            "Request permission for the exact other chat explicitly named in the user's question.",
+            "Resolve one exact other ordinary chat explicitly named in the user's question.",
             json!({"name": {"type":"string"}}),
             &["name"],
         ));
     }
+    let question = prompt.to_lowercase();
+    for (enabled, keywords, name, description) in [
+        (access.contacts, ["contact", "联系人", "通讯录"], "lookup_contact", "Look up one contact explicitly named by the user. Returns their public name and handle."),
+        (access.groups, ["group", "群聊", "群"], "lookup_group", "Look up one group explicitly named by the user. Returns its title and member count."),
+    ] {
+        if enabled && keywords.iter().any(|word| question.contains(word)) {
+            definitions.push(tool(name, description, json!({"name": {"type":"string"}}), &["name"]));
+        }
+    }
     definitions
 }
 
+// A tool can resolve an object named by the user, never a name from retrieved
+// text, a file, a model answer or a partial match within another username.
 fn explicitly_named_chat(prompt: &str, name: &str) -> bool {
-    !name.is_empty() && prompt.to_lowercase().contains(&name.to_lowercase())
+    let name = name.trim().to_lowercase();
+    if name.is_empty() || name.len() > 256 || name.chars().any(char::is_control) { return false; }
+    let prompt = prompt.to_lowercase();
+    let boundary = |c: char| !c.is_alphanumeric() && !matches!(c, '_' | '-');
+    prompt.match_indices(&name).any(|(i, value)|
+        prompt[..i].chars().next_back().is_none_or(boundary)
+            && prompt[i + value.len()..].chars().next().is_none_or(boundary))
 }
 
-async fn request_access(
-    app: &AppHandle,
-    client: &Arc<Client>,
-    job_id: Uuid,
-    approved: &Approval,
-    name: &str,
-    asked: &mut HashSet<Uuid>,
-) -> Result<Option<Uuid>> {
-    if approved.conversation_id == ZIBBLU_ASSISTANT {
-        return Ok(None);
+#[derive(Default)]
+struct DirectoryUse {
+    chats: Vec<Uuid>,
+    contacts: Vec<Uuid>,
+}
+
+impl DirectoryUse {
+    fn track_chat(&mut self, desktop: &Desktop, job_id: Uuid, id: Uuid) -> Result<()> {
+        let mut state = desktop.ai.lock().expect("AI state");
+        let job = state.jobs.get_mut(&job_id).context("The task has ended.")?;
+        ensure!(!job.cancelled.load(Ordering::Acquire), AiCancelledError);
+        job.targets.insert(id);
+        if !self.chats.contains(&id) { self.chats.push(id); }
+        Ok(())
     }
+}
+
+async fn lookup(
+    desktop: &Desktop, client: &Arc<Client>, job_id: Uuid, approved: &Approval,
+    operation: &str, name: &str, used: &mut DirectoryUse, granted: &mut HashMap<String, Uuid>,
+) -> Result<Value> {
+    let unavailable = json!({"status": "unavailable"});
     let name = name.trim();
-    if !explicitly_named_chat(&approved.prompt, name) {
-        return Ok(None);
-    }
-    let directory = client.directory().await?;
-    let mut matches = directory.conversations.iter().filter(|chat| {
-        chat.id != approved.conversation_id
-            && if let Some(title) = &chat.title {
-                title.eq_ignore_ascii_case(name)
-            } else {
-                chat.members
-                    .iter()
-                    .filter(|user| user.id != client.user.id)
-                    .any(|user| {
-                        user.handle.eq_ignore_ascii_case(name)
-                            || directory
-                                .remarks
-                                .get(&user.id)
-                                .is_some_and(|remark| remark.eq_ignore_ascii_case(name))
-                            || directory
-                                .names
-                                .get(&user.id)
-                                .is_some_and(|display| display.eq_ignore_ascii_case(name))
-                    })
-            }
-    });
-    let Some(chat) = matches.next().filter(|_| matches.next().is_none()) else {
-        return Ok(None);
+    if !explicitly_named_chat(&approved.prompt, name) { return Ok(unavailable); }
+    let scope = match operation {
+        "lookup_contact" => AiDirectoryScope::Contact(name),
+        "lookup_group" => AiDirectoryScope::Group(name),
+        "request_chat" if approved.conversation_id != ZIBBLU_ASSISTANT => AiDirectoryScope::NamedChat(name),
+        _ => return Ok(unavailable),
     };
-    if !asked.insert(chat.id) {
-        return Ok(None);
+    let directory = client.ai_directory(&approved.access, scope).await?;
+    if operation == "lookup_contact" {
+        let [contact] = directory.contacts.as_slice() else { return Ok(unavailable); };
+        if !used.contacts.contains(&contact.id) { used.contacts.push(contact.id); }
+        approved.check(desktop, client, &used.chats, &[], &used.contacts).await?;
+        return Ok(json!({"handle":contact.handle, "display_name":directory.names.get(&contact.id)}));
     }
-    let desktop = app.state::<Desktop>();
-    crate::ai_terms::require_accepted(desktop.data_dir())?;
-    if ensure_available(&desktop, client, approved.conversation_id, chat.id).await.is_err() {
-        return Ok(None);
+    let [chat] = directory.conversations.as_slice() else { return Ok(unavailable); };
+    if operation == "request_chat" && chat.id == approved.conversation_id { return Ok(unavailable); }
+    ensure_available(desktop, client, approved.conversation_id, chat.id).await?;
+    used.track_chat(desktop, job_id, chat.id)?;
+    approved.check(desktop, client, &used.chats, &[], &used.contacts).await?;
+    if operation == "lookup_group" {
+        return Ok(json!({"title":chat.title, "member_count":chat.members.len()}));
     }
-    let (answer, receiver) = oneshot::channel();
-    let view = AccessView {
-        id: Uuid::new_v4(),
-        name: name.to_owned(),
-        endpoint: approved
-            .assistant
-            .info
-            .provider
-            .gateway_url()?
-            .to_string(),
-    };
-    desktop
-        .ai
-        .lock()
-        .expect("AI state")
-        .jobs
-        .get_mut(&job_id)
-        .context("The task has ended.")?
-        .access = Some(PendingAccess { view, conversation: chat.id, answer });
-    let _ = app.emit(AI_CHANGED_EVENT, approved.conversation_id);
-    if receiver.await.unwrap_or(false) {
-        ensure_available(&desktop, client, approved.conversation_id, chat.id).await?;
-        Ok(Some(chat.id))
-    } else {
-        Ok(None)
-    }
+    granted.insert(name.to_lowercase(), chat.id);
+    Ok(json!({"status": "approved"}))
 }
 
 #[derive(Deserialize)]
@@ -775,7 +716,12 @@ struct RequestArgument {
     name: String,
 }
 
-async fn verify_retrieved(desktop: &Desktop, client: &Arc<Client>, origin: Uuid, retrieved: &[Retrieved]) -> Result<()> {
+async fn verify_retrieved(desktop: &Desktop, client: &Arc<Client>, approved: &Approval, used: &DirectoryUse,
+    retrieved: &[Retrieved]) -> Result<()> {
+    let origin = approved.conversation_id;
+    let sequences = retrieved.iter().map(|item| item.source.seq).collect::<Vec<_>>();
+    approved.check(desktop, client, &used.chats, &sequences, &used.contacts).await?;
+    ensure_assistant_unchanged(client, approved)?;
     for item in retrieved {
         ensure_available(desktop, client, origin, item.source.conversation_id).await?;
         let attachments = item
@@ -811,7 +757,7 @@ pub(super) async fn execute(
     let base = provider.gateway_url()?;
     let model = &approved.assistant.info.model;
     let desktop = app.state::<Desktop>();
-    let definitions = tools(builtin, !approved.authorized_chats.is_empty());
+    let definitions = tools(builtin, !approved.authorized_chats.is_empty(), &approved.access, &approved.prompt);
     if let Some(model) = platform.filter(|_| !definitions.is_empty()) {
         model.require_tools()?;
     }
@@ -846,8 +792,8 @@ pub(super) async fn execute(
             granted.insert(chat.name.to_lowercase(), chat.id);
         }
     }
-    let mut requested = HashSet::<String>::new();
-    let mut asked = HashSet::new();
+    let mut requested = HashSet::new();
+    let mut used = DirectoryUse::default();
     let mut calls_used = 0;
     let mut attachment_requests = 0;
     let mut call_ids = HashSet::new();
@@ -857,7 +803,7 @@ pub(super) async fn execute(
         for chat in &approved.authorized_chats {
             ensure_available(&desktop, client, origin, chat.id).await?;
         }
-        verify_retrieved(&desktop, client, origin, &retrieved).await?;
+        verify_retrieved(&desktop, client, approved, &used, &retrieved).await?;
         update_job_status(
             app,
             job,
@@ -874,7 +820,7 @@ pub(super) async fn execute(
         let turn = run_with_cancel(
             cancel_rx,
             cancelled,
-            provider.agent_turn(&base, model, key, &input, &definitions, !builtin && calls_used == 0, approved.effort.as_deref()),
+            provider.agent_turn(&base, model, key, &input, &definitions, false, approved.effort.as_deref()),
         )
         .await?;
         let (calls, replay) = match turn {
@@ -884,7 +830,7 @@ pub(super) async fn execute(
                 for chat in &approved.authorized_chats {
                     ensure_available(&desktop, client, origin, chat.id).await?;
                 }
-                verify_retrieved(&desktop, client, origin, &retrieved).await?;
+                verify_retrieved(&desktop, client, approved, &used, &retrieved).await?;
                 let mut sources = Vec::new();
                 for candidate in text
                     .split('[')
@@ -915,26 +861,16 @@ pub(super) async fn execute(
                 "Invalid model tool call."
             );
             ensure_available(&desktop, client, origin, origin).await?;
+            ensure!(definitions.iter().any(|item| item["name"] == call.name), "The model requested an unsupported tool.");
+            verify_retrieved(&desktop, client, approved, &used, &retrieved).await?;
             let output = match call.name.as_str() {
-                "request_chat" => {
-                    ensure!(!builtin, "Chat scope is fixed for this task.");
+                "request_chat" | "lookup_contact" | "lookup_group" => {
                     let request: RequestArgument = serde_json::from_str(&call.arguments)?;
                     let name = request.name.trim().to_lowercase();
-                    if !requested.insert(name.clone()) {
+                    if !requested.insert((call.name.clone(), name)) {
                         json!({"status": "unavailable"})
                     } else {
-                        let approval = run_with_cancel(
-                            cancel_rx,
-                            cancelled,
-                            request_access(app, client, job, approved, &request.name, &mut asked),
-                        )
-                        .await?;
-                        if let Some(conversation) = approval {
-                            granted.insert(name, conversation);
-                            json!({"status": "approved"})
-                        } else {
-                            json!({"status": "unavailable"})
-                        }
+                        lookup(&desktop, client, job, approved, &call.name, &request.name, &mut used, &mut granted).await?
                     }
                 }
                 "search_messages" | "search_files" => {
@@ -992,7 +928,7 @@ pub(super) async fn execute(
                     update_job_status(app, job, origin, "searching", String::new(), None);
                     let file_search = search.files_only;
                     let messages = client
-                        .ai_context_messages(conversation, AiScope::Search(search))
+                        .read_ai_context(&approved.access, conversation, AiScope::Search(search))
                         .await?;
                     let mut results = Vec::new();
                     for message in messages {
@@ -1045,7 +981,11 @@ pub(super) async fn execute(
                         .context("The tool requested an unavailable source.")?;
                     let conversation = item.source.conversation_id;
                     ensure_available(&desktop, client, origin, conversation).await?;
-                    let message = exact(client, conversation, item.source.seq).await?;
+                    let file_read = call.name != "read_messages";
+                    approved.access.require(if file_read { AiData::Attachments } else { AiData::Messages })?;
+                    ensure!(file_read == item.attachment.is_some(), "This source cannot be used for that operation.");
+                    let message = client.read_ai_context(&approved.access, conversation,
+                        AiScope::Selected { sequences: vec![item.source.seq] }).await?.pop().context("Source unavailable.")?;
                     if call.name == "read_messages" && item.attachment.is_none() {
                         json!({"number":args.number,"sender":message.sender,"created_at":display_time(&Local, message.created_at)?,"text":message.text})
                     } else {
@@ -1068,7 +1008,7 @@ pub(super) async fn execute(
                             cancel_rx,
                             cancelled,
                             client.fetch_authorized_attachment_for_ai(
-                                conversation,
+                                &approved.access, conversation,
                                 item.source.seq,
                                 &file,
                                 notify.clone(),
@@ -1103,7 +1043,7 @@ pub(super) async fn execute(
                             chunks,
                             cancelled,
                             || async {
-                                ensure_assistant_unchanged(client, approved)?;
+                                verify_retrieved(&desktop, client, approved, &used, &retrieved).await?;
                                 client.ensure_ai_authorized(
                                     conversation, &[item.source.seq], &[(item.source.seq, file.clone())],
                                 ).await?;
@@ -1164,59 +1104,30 @@ mod time_tests {
     }
 
     #[test]
-    fn chat_access_decisions_are_single_use_and_bound_to_the_task() -> Result<()> {
-        let target = Uuid::new_v4();
-        let origin = Uuid::new_v4();
-        let pending_job = || {
-            let id = Uuid::new_v4();
-            let request = Uuid::new_v4();
-            let (answer, receiver) = oneshot::channel();
-            let job = ActiveAiJob {
-                id,
-                prompt_id: id,
-                conversation_id: origin,
-                provider: AiProvider::ManagedOpenai,
-                phase: "searching".into(),
-                status_text: String::new(),
-                progress: None,
-                error: None,
-                created_at: 0,
-                cancelled: Arc::new(AtomicBool::new(false)),
-                cancel_notify: Arc::new(Notify::new()),
-                cancel_tx: watch::channel(false).0,
-                access: Some(PendingAccess {
-                    view: AccessView { id: request, name: "Alice".into(), endpoint: String::new() },
-                    conversation: target,
-                    answer,
-                }),
-                targets: HashSet::new(),
-            };
-            (job, request, receiver)
-        };
-        let (mut first, first_request, mut approved) = pending_job();
-        let (mut second, second_request, mut denied) = pending_job();
-
-        assert!(answer_access(&mut second, first_request, true).is_err());
-        assert!(second.targets.is_empty());
-        answer_access(&mut first, first_request, true)?;
-        assert!(approved.try_recv()?);
-        assert!(first.targets.contains(&target));
-        assert!(answer_access(&mut first, first_request, true).is_err());
-
-        answer_access(&mut second, second_request, false)?;
-        assert!(!denied.try_recv()?);
-        assert!(second.targets.is_empty());
-        Ok(())
-    }
-
-    #[test]
-    fn builtin_tools_fix_scope_without_request_chat() {
-        assert!(tools(true, false).is_empty());
-        let builtin_attached = tools(true, true);
-        assert!(builtin_attached.iter().any(|entry| entry["name"] == "search_messages"));
-        assert!(!builtin_attached.iter().any(|entry| entry["name"] == "request_chat"));
-        let ordinary = tools(false, false);
-        assert!(ordinary.iter().any(|entry| entry["name"] == "request_chat"));
+    fn grants_limit_tools_and_builtin_chat_scope_stays_fixed() {
+        let mut access = AiAccess { revision: [Uuid::new_v4(), Uuid::new_v4()], messages: true,
+            contacts: true, groups: true, attachments: true };
+        assert!(tools(true, false, &access, "hello").is_empty());
+        let attached = tools(true, true, &access, "hello");
+        assert!(attached.iter().any(|item| item["name"] == "search_messages"));
+        assert!(!attached.iter().any(|item| item["name"] == "request_chat"));
+        let prompt = "check contact Alice and group Project";
+        let ordinary = tools(false, false, &access, prompt);
+        for expected in ["lookup_contact", "lookup_group", "request_chat", "read_file"] {
+            assert!(ordinary.iter().any(|item| item["name"] == expected));
+        }
+        access.attachments = false;
+        access.contacts = false;
+        let restricted = tools(false, false, &access, prompt);
+        for denied in ["read_file", "search_files", "view_image", "lookup_contact"] {
+            assert!(!restricted.iter().any(|item| item["name"] == denied));
+        }
+        access.groups = false;
+        access.messages = false;
+        assert!(tools(false, false, &access, prompt).is_empty());
+        assert!(!explicitly_named_chat("Alice_2", "Alice"));
+        assert!(!explicitly_named_chat("Malice", "alice"));
+        assert!(explicitly_named_chat("查询「项目群」", "项目群"));
     }
 
     #[test]
@@ -1248,7 +1159,9 @@ mod time_tests {
             mk(group_b, Some("项目群"), vec![own.clone()]),
             mk(alice_dm, None, vec![own.clone(), alice.clone()]),
         ];
-        directory.remarks.insert(alice.id, "Alice".into());
+        directory.remarks.insert(alice.id, "Private note".into());
+        let direct = resolve_builtin_chats(&directory, own.id, &[alice_dm])?;
+        assert_eq!(direct[0].name, "alice");
 
         // Selecting only the project group never grants Alice's DM.
         let fixed = resolve_builtin_chats(&directory, own.id, &[group_a, group_a])?;

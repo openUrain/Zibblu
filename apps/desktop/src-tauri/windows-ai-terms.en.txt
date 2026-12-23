@@ -1,15 +1,15 @@
-﻿Zibblu Windows AI Terms and Privacy Notice · Version 5
+﻿Zibblu Windows AI Terms and Privacy Notice · Version 6
 
-Zibblu sends a question to your chosen AI provider only when you submit it.
+By using Zibblu you agree to these terms. This device records the current version on first use. You can read it again in About Zibblu. AI also requires a valid openUrain Account and platform authorization.
 
-When you mention an assistant in an ordinary chat, a provider that supports retrieval can search that conversation for relevant messages and attachments. Access to another ordinary chat requires your separate approval for that question. If you decline, the task cannot read or send content from that chat or ask for access to it again.
+On this device, AI has ongoing, read-only access by default to ordinary messages, chat attachments, public contact names and handles, and group names and member counts available to your account. Revoke or restore each category in AI data access in Settings. Choices survive restarts and signing in again to this account. Manage other devices separately.
 
-In Zibblu Assistant, sending a question authorizes that single request. Retrieval is limited to ordinary chats you explicitly attach to that question and to relevant messages or attachments you have permission to access.
+Zibblu sends your question and retrieves relevant data only when you ask. In ordinary chats, assistants may search that chat and other ordinary chats you name in your question. To look up a contact or group, name it in the question. The file picker grants access only to the files you pick for this request.
+
+Zibblu Assistant searches only the ordinary chats you attach to this question.
 
 For models that support web search, enable web search before sending. Only your current question is supplied as search content. Zibblu excludes chat history, earlier questions and replies, and files. The provider may pass search terms to search services and charge for the search against the same weekly quota. Web search is off again for the next question.
 
 Zibblu uses your openUrain Account to load authorized models and shared weekly usage. When you ask a question, Zibblu Online and the openUrain AI Gateway forward it and the data authorized for this task (including selected images, documents and WAV or MP3 audio) to the model provider. The Gateway records usage against your shared weekly quota. By default it does not store questions, responses or attachment contents. The provider processes data under its own terms. Replies stay on your device.
 
-Permission to read the selected data ends with the task. AI access is read-only. AI cannot listen in the background, change messages or files, run commands, or send messages on your behalf. Private LAN chats are excluded from AI, indexing, retrieval and citations. Zibblu keeps replies and sources locally.
-
-Platform authorization is also required after you accept these terms. Zibblu stores the accepted terms locally. You can review them in AI settings or About Zibblu. Declining in the app leaves ordinary and private chats available.
+Revoking access stops active AI requests on this device, blocks further reads and sends, and discards late replies. Data already sent cannot be recalled and may count toward usage. AI cannot listen in the background, edit chats or files, run commands or send messages for you. Private LAN chats are excluded from AI, indexing, retrieval and citations.

@@ -68,7 +68,6 @@ export type AiJob = {
   progress?: [number, number] | null;
   error?: string | null;
   created_at: number;
-  access?: { id: string; name: string; endpoint: string } | null;
 };
 export type AiSource = { number: number; conversation_id: string; seq: number; attachment_id?: string | null; label: string; created_at: number };
 export type WebSource = { title: string; url: string; marks?: [number, number][] };
@@ -82,6 +81,9 @@ export type AiReply = {
   sources?: AiSource[];
   web_sources?: WebSource[];
 };
+
+export type AiData = "messages" | "contacts" | "groups" | "attachments";
+export type AiAccess = { revision: [string, string] } & Record<AiData, boolean>;
 
 export type PlatformQuota = {
   ai_allowed?: boolean;
@@ -151,7 +153,10 @@ export type BuiltinModel = { selection: BuiltinSelection; efforts: string[]; web
 export const ai = {
   quota: () => invoke<PlatformQuota>("ai_platform_quota"),
   terms: (language: AppLanguage) => invoke<AiTerms>("ai_terms", { language }),
-  acceptTerms: (text: string) => invoke<void>("ai_accept_terms", { text }),
+  recordUse: (text: string) => invoke<void>("ai_record_use", { text }),
+  dataAccess: () => invoke<AiAccess>("ai_data_access"),
+  changeDataAccess: (revision: AiAccess["revision"], data: AiData, allow: boolean) =>
+    invoke<AiAccess>("ai_change_data_access", { revision, data, allow }),
   openBuiltinSettings: () => invoke<void>("ai_open_builtin_settings"),
   builtinModel: (selection?: BuiltinSelection) => invoke<BuiltinModel | null>("ai_builtin_model", { selection }),
   startBuiltin: (selection: BuiltinSelection, prompt: string, conversations: string[] = [], webSearch = false) =>
@@ -168,8 +173,6 @@ export const ai = {
     invoke<{ id: string; created_at: number }>("ai_start_agent", {
       view, provider: assistant.provider, model: assistant.model, prompt,
     }),
-  answerAccess: (jobId: string, requestId: string, accept: boolean) =>
-    invoke<void>("ai_answer_access", { jobId, requestId, accept }),
   source: (replyId: string, number: number) => invoke<Message | null>("ai_source", { replyId, number }),
   sharedSource: (conversation: string, replySeq: number, number: number) =>
     invoke<Message | null>("ai_shared_source", { conversation, replySeq, number }),

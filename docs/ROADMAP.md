@@ -36,18 +36,18 @@ Scope:
 
 ## M3 — AI Assistants
 
-**Deliverable:** one-shot `@custom-name` AI calls with explicit context limits and read-only file access.
+**Deliverable** — Read-only `@custom-name` AI requests with durable category controls, bounded retrieval and revocation.
 
 Scope:
-- User-configured AI providers and custom mention names.
-- Accept the current AI terms before model discovery or sending a request. Windows Setup also offers acceptance. In clients with autonomous retrieval, an ordinary-chat `@name` question authorizes the current chat, with separate approval for another named chat. The built-in assistant limits retrieval to the ordinary chats attached to that task. iOS uses the reviewed selection flow.
+- Managed models from the AI Gateway and per-account mention names.
+- Disclose terms on first use and in About. Guard discovery and requests by the current notice version, session, platform authorization and quota. The four local data categories default to allowed and remain revocable. Ordinary `@name` requests can use the current chat and explicitly named ordinary chats. The built-in assistant searches only chats attached to that task. iOS uses ordinary chat with optional explicit selection.
 - Explicit selections send only the disclosed snapshot. Autonomous replies include verified sources, with source access checked when opening or sharing them.
 - Show response in chat according to an explicit visibility choice.
 - No file/chat mutation, arbitrary file system access, background access or private-mode cloud context.
 
-**Done when:** a user can trigger a named AI, authorize only a particular context and get a reply; expanding scope or writing files is impossible through the AI interface.
+**Done when** a user can ask about eligible context, review a chosen snapshot, revoke categories, and return after restarting with the same choices. AI tools cannot expand access or change files.
 
-**Minimum test at completion:** allowed scoped request; out-of-scope data not submitted; write attempt denied; cloud AI blocked in private mode.
+**Minimum test at completion** covers repeated requests, category changes, sign-in and device changes, revocation during reads and sends, unavailable files, stale membership, injected instructions, and private LAN isolation.
 
 ## Long-term product and commercialization (direction, not committed milestones)
 

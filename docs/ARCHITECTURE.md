@@ -8,7 +8,7 @@ This document describes boundaries and a proposed build order, **not** a require
 Tauri desktop UI (React / TypeScript)
   ├─ 01 Chat & Files ── persistent chat store ── online message/file service
   ├─ 02 Private Chat ─── ephemeral session ─── authenticated LAN P2P
-  └─ 03 AI Assistants ─ one-shot scoped context ─ read-only provider adapter
+  └─ 03 AI Assistants ─ revocable category permissions and bounded task context ─ read-only provider adapter
             │
        Rust / Tokio core (explicit typed interfaces)
 ```
@@ -59,10 +59,10 @@ Use fewer packages if implementation proves simpler.
 
 | Data | Normal chat | Private chat | AI request |
 | --- | --- | --- | --- |
-| Message text | persisted in normal store; online delivery as needed | memory-only for active session; never copied into normal store | bounded in-memory snapshot after user's explicit choice |
-| Files | local disk + normal transfer pipeline | not in initial private MVP | only specifically selected files, read-only |
+| Message text | persisted in normal store; online delivery as needed | memory-only for active session; never copied into normal store | bounded retrieval for a user question or an explicit snapshot |
+| Files | local disk + normal transfer pipeline | not in initial private MVP | eligible chat attachments and explicitly picked files, read-only |
 | Keys | stored using suitable identity/key storage | per-session secrets cleared on end | provider keys managed only by AI Gateway |
-| Cloud | normal chat service allowed | **not allowed for session payload/relay** | only selected content sent to explicitly chosen remote provider |
+| Cloud | normal chat service allowed | **not allowed for session payload/relay** | only permitted, relevant content sent to the chosen model provider |
 
 Important: ordinary online messaging should target authenticated, encrypted transport and later end-to-end encrypted message content. Do not advertise full E2EE until a concrete protocol, key lifecycle and verification exist.
 
@@ -96,18 +96,26 @@ On Windows, an established private session for a direct conversation owns that c
 
 ## M3 assistant requests
 
-On Windows, NSIS setup and the app use the same versioned AI terms text. Interactive setup records acceptance after installation. The app checks that the local record matches the current text before provider requests. The old `agent_enabled` field is ignored on read and dropped when saving provider settings. Each explicit mention creates a local prompt and a cancellable task with read access to the active ordinary conversation. The provider issues bounded semantic calls. The core filters a local SQLite full-text index through current membership, history boundaries, recall and deletion state. Cross-conversation permission is held only by the task. Attachments use the same verified fetch, extraction and chunking as the selection flow. The selection flow sends only the reviewed immutable snapshot. Cancelling aborts in-flight work and removes the placeholder while retaining the prompt.
+Windows Setup gives notice and never writes acceptance. In the main application, the current version appears before a trusted user action records use. The native client matches the complete English or Chinese text for this platform. An old notice or temporary task approval cannot satisfy a newer version. The AI settings page manages model choices and data access. About contains the full terms.
+
+Each local service/account profile has one `ai_data_access` row in SQLite. It stores the account, current registered device, policy revision and four category flags. A new row defaults to allowing all four. Device re-registration preserves previous denials. Each client instance adds a fresh nonpersistent identifier. A stale editor, task or preview cannot reuse an earlier revision, including after revoke and restore. Permission changes and result writes check the revision within their transactions. The local full-text index on Windows, Linux and Android follows the message and attachment permissions. iOS searches the bounded ordinary-chat store directly.
+
+The native backend constructs a task after the user submits a question. It limits attached chats to eight, filters directory records by exact user-supplied names, omits private remarks, and rejects ambiguous matches. Ordinary chat can target the current chat or another ordinary chat named in the question. The built-in assistant cannot add chats dynamically. The optional selection flow uses a fixed snapshot of up to 60 messages and files chosen with the native picker. Explicit sharing is a separate user action.
+
+Before retrieval and dispatch, `POST /v2/ai/check-access` sends ordinary conversation IDs with join cutoffs, source sequence numbers and applicable contact IDs to the signed-in Zibblu service. The service checks its current device session, membership, source audience, recall status and contact relationships, and returns the current account and device IDs. It forwards none of this check to the AI Gateway. The native backend rechecks local access, private-chat transitions, assistant destination and cancellation across asynchronous work. Losing access cancels pending work and prevents later sends or late reply persistence. Dispatches that have already left the device may still incur usage.
+
+Deploy the compatible Online service before upgrading clients. An older service cannot authorize new context checks. This route needs no PostgreSQL schema change. Older clients keep their earlier task behavior and do not enforce these new local denials. To roll back, suspend AI use on affected clients, restore the compatible versions in reverse order and retain local profiles and permission rows.
 
 New model requests use the official online service. `GET /v2/ai/me`, `POST /v2/ai/chat/completions` and `POST /v2/ai/web-search` forward to a single private Unix socket. Catalog and quota reads carry no chat content. Search is a one-question operation. Every request revalidates the device session and Account identity. Historical direct-provider messages remain readable without invoking a vendor API.
 
 Set `ZIBBLU_AI_PROJECT_ID` and `ZIBBLU_AI_GATEWAY_SOCKET` together. Register the native client for that Account audience. To persist rotation, also grant offline access and mount an independent, restricted 32-byte key at the absolute path in `ZIBBLU_AI_SESSION_KEY_FILE`. Keep the key separate from the database. Validate issuer, client, audience, active status and subject on each use. Grant recovery requires the original key and active device. A failed refresh needs a new Account login. Never substitute a service credential.
 
-On Windows, the built-in assistant is a local conversation projected separately from the server membership directory. It uses the same Account grant, with model and thinking effort stored separately in the account profile. Its tasks have no implicit ordinary-chat scope. A separate Windows web-search task accepts only the current prompt and provider selection. The native client checks model eligibility before requesting hosted web search. Cited page metadata is stored locally with that reply and kept separate from conversation references. The retrieval adapter converts task-relative dates to device-local calendar boundaries and formats source timestamps with their local UTC offset before sending them to the provider.
+On Windows, Linux and Android, the built-in assistant is a local conversation projected separately from the server membership directory. It uses the same Account grant, with model and thinking effort stored separately in the account profile. Its tasks have no implicit ordinary-chat scope. A separate web-search task accepts only the current prompt and provider selection. The native client checks model eligibility before requesting hosted web search. Cited page metadata is stored locally with that reply and kept separate from conversation references. The retrieval adapter converts task-relative dates to device-local calendar boundaries and formats source timestamps with their local UTC offset before sending them to the provider.
 
 ## Boundaries worth keeping strict
 
 1. The private-session transport API has **no relay endpoint** and no permission to write a transcript to the persistent chat store.
-2. AI context extraction is a separate user-confirmed operation; it has **read-only capabilities**, no arbitrary filesystem handle and no chat database write handle.
+2. AI context extraction requires a user question and an active, revocable scope. It has **read-only capabilities**, no arbitrary filesystem handle and no chat database write handle.
 3. File streaming should be chunked/resumable with transfer identity and integrity verification; do not overbuild distributed storage or deduplication.
 4. Only introduce offline queues, migrations, reconnection complexity and cross-device syncing when the current module's user journeys require them.
 

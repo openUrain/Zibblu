@@ -3,7 +3,7 @@ use crate::{
     Attachment, DeviceSession, Directory, Message, MessageRecall, SYNC_PAGE_SIZE, SyncAck,
     SyncEvent, SyncPage, SyncPosition,
 };
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, bail, ensure};
 use reqwest::{Method, StatusCode};
 use sqlx::{SqliteConnection, SqlitePool};
 use std::sync::{Arc, atomic::Ordering};
@@ -186,7 +186,6 @@ impl Client {
                 updated_at INTEGER NOT NULL,
                 PRIMARY KEY (device_id, conversation_id, content_key)
              );
-             DROP VIEW IF EXISTS preview_eligible;
              CREATE VIEW preview_eligible AS
                 SELECT i.seq, i.conversation_id, i.attachment_id,
                        json_extract(i.payload, '$.attachment.sha256') AS sha256,
@@ -199,7 +198,6 @@ impl Client {
                 WHERE i.attachment_id IS NOT NULL
                   AND json_extract(i.payload, '$.recalled') IS NOT 1
                   AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.seq = i.seq);
-             DROP VIEW IF EXISTS timeline;
              CREATE VIEW timeline AS
                 SELECT seq, conversation_id, attachment_id,
                   CASE WHEN attachment_id IS NOT NULL AND EXISTS (
@@ -217,7 +215,24 @@ impl Client {
                   AND NOT EXISTS (SELECT 1 FROM local_suppressed_sends s WHERE s.kind = 'text' AND s.id = outbox.nonce);
              UPDATE transfers SET payload = json_set(payload, '$.status', 'queued', '$.retry_at', 0)
                 WHERE json_extract(payload, '$.status') IN ('running', 'queued');";
-        for statement in statements.split_terminator(';') {
+        for statement in statements.split_terminator(';').map(str::trim) {
+            // Recreating identical views on every login churns SQLite schema
+            // pages and changes the reported WAL size between idle restarts.
+            if let Some(view) = statement.strip_prefix("CREATE VIEW ") {
+                let (name, _) = view.split_once(" AS").context("Invalid local view definition")?;
+                let previous: Option<String> = sqlx::query_scalar(
+                    "SELECT sql FROM sqlite_master WHERE type='view' AND name=?",
+                ).bind(name).fetch_optional(&mut *tx).await?;
+                if previous.as_deref() == Some(statement) { continue; }
+                if previous.is_some() {
+                    let drop_view = match name {
+                        "preview_eligible" => "DROP VIEW preview_eligible",
+                        "timeline" => "DROP VIEW timeline",
+                        _ => bail!("Unknown local view"),
+                    };
+                    sqlx::query(drop_view).execute(&mut *tx).await?;
+                }
+            }
             sqlx::query(statement).execute(&mut *tx).await?;
         }
         let has_reply_deleted: bool = sqlx::query_scalar(
@@ -228,8 +243,6 @@ impl Client {
                 .execute(&mut *tx).await?;
         }
         super::ai_prompts::ensure_web_source_column(&mut tx).await?;
-        #[cfg(full_client)]
-        initialize_ai_search(&mut tx).await?;
         let saved: Option<String> =
             sqlx::query_scalar("SELECT device_id FROM sync_checkpoint WHERE id = 1")
                 .fetch_optional(&mut *tx)
@@ -256,6 +269,9 @@ impl Client {
             ).bind(&device_id).bind(session.cursor.to_string()).bind(saved.map(|_| 0_i64))
                 .execute(&mut *tx).await?;
         }
+        super::ai_access::initialize(&mut tx, session).await?;
+        #[cfg(full_client)]
+        initialize_ai_search(&mut tx).await?;
         tx.commit().await?;
         Ok((re_registered, previous_device_id))
     }
@@ -656,41 +672,50 @@ impl Client {
 
 #[cfg(full_client)]
 async fn initialize_ai_search(db: &mut SqliteConnection) -> Result<()> {
-    let created: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'ai_search_fts' AND type = 'table')",
+    let current: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE name = 'ai_search_permissions' AND type = 'trigger')",
     ).fetch_one(&mut *db).await?;
-    if created { return Ok(()); }
+    if current { return Ok(()); }
+    // Only the derived, contentless index changes. The inbox, files and
+    // regular search keep their existing state, including on upgrades.
     for statement in [
-        "CREATE VIRTUAL TABLE ai_search_fts USING fts5(message, filename, content='', contentless_delete=1, tokenize='trigram')",
-        "INSERT INTO ai_search_fts(rowid, message, filename)
-            SELECT seq, json_extract(payload, '$.text'), json_extract(payload, '$.attachment.name') FROM inbox
-            WHERE json_extract(payload, '$.recalled') IS NOT 1
+        "CREATE VIRTUAL TABLE IF NOT EXISTS ai_search_fts USING fts5(message, filename, content='', contentless_delete=1, tokenize='trigram')",
+        "CREATE VIEW ai_search_allowed AS
+            SELECT seq,
+                CASE WHEN a.messages THEN json_extract(payload, '$.text') END AS message,
+                CASE WHEN a.attachments THEN json_extract(payload, '$.attachment.name') END AS filename
+            FROM inbox JOIN ai_data_access a ON a.id = 1
+            WHERE (a.messages OR a.attachments) AND json_extract(payload, '$.recalled') IS NOT 1
               AND NOT EXISTS (SELECT 1 FROM hidden_messages WHERE seq = inbox.seq)
               AND NOT EXISTS (SELECT 1 FROM local_deleted_messages WHERE seq = inbox.seq)",
+        "INSERT INTO ai_search_fts(ai_search_fts) VALUES('delete-all')",
+        "INSERT INTO ai_search_fts(rowid, message, filename) SELECT seq, message, filename FROM ai_search_allowed",
+        "CREATE TRIGGER ai_search_permissions AFTER UPDATE OF messages, attachments ON ai_data_access
+         WHEN new.messages <> old.messages OR new.attachments <> old.attachments
+         BEGIN
+            INSERT INTO ai_search_fts(ai_search_fts) VALUES('delete-all');
+            INSERT INTO ai_search_fts(rowid, message, filename) SELECT seq, message, filename FROM ai_search_allowed;
+         END",
+        "DROP TRIGGER IF EXISTS ai_search_insert",
+        "DROP TRIGGER IF EXISTS ai_search_update",
         "CREATE TRIGGER ai_search_insert AFTER INSERT ON inbox
-           WHEN json_extract(new.payload, '$.recalled') IS NOT 1
-            AND NOT EXISTS (SELECT 1 FROM hidden_messages WHERE seq = new.seq)
-            AND NOT EXISTS (SELECT 1 FROM local_deleted_messages WHERE seq = new.seq)
          BEGIN
             INSERT INTO ai_search_fts(rowid, message, filename)
-            VALUES (new.seq, json_extract(new.payload, '$.text'), json_extract(new.payload, '$.attachment.name'));
+            SELECT seq, message, filename FROM ai_search_allowed WHERE seq = new.seq;
          END",
         "CREATE TRIGGER ai_search_update AFTER UPDATE OF payload ON inbox
          BEGIN
             DELETE FROM ai_search_fts WHERE rowid = old.seq;
             INSERT INTO ai_search_fts(rowid, message, filename)
-            SELECT new.seq, json_extract(new.payload, '$.text'), json_extract(new.payload, '$.attachment.name')
-            WHERE json_extract(new.payload, '$.recalled') IS NOT 1
-              AND NOT EXISTS (SELECT 1 FROM hidden_messages WHERE seq = new.seq)
-              AND NOT EXISTS (SELECT 1 FROM local_deleted_messages WHERE seq = new.seq);
+            SELECT seq, message, filename FROM ai_search_allowed WHERE seq = new.seq;
          END",
-        "CREATE TRIGGER ai_search_remove AFTER DELETE ON inbox BEGIN
+        "CREATE TRIGGER IF NOT EXISTS ai_search_remove AFTER DELETE ON inbox BEGIN
             DELETE FROM ai_search_fts WHERE rowid = old.seq;
          END",
-        "CREATE TRIGGER ai_search_hide AFTER INSERT ON hidden_messages BEGIN
+        "CREATE TRIGGER IF NOT EXISTS ai_search_hide AFTER INSERT ON hidden_messages BEGIN
             DELETE FROM ai_search_fts WHERE rowid = new.seq;
          END",
-        "CREATE TRIGGER ai_search_forget AFTER INSERT ON local_deleted_messages BEGIN
+        "CREATE TRIGGER IF NOT EXISTS ai_search_forget AFTER INSERT ON local_deleted_messages BEGIN
             DELETE FROM ai_search_fts WHERE rowid = new.seq;
          END",
     ] {
