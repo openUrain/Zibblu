@@ -390,7 +390,7 @@ export function ChatWindow() {
                 <PreviewWait label={t("Loading chat", "正在加载聊天")} />
               </section>
             ) : conversationId === builtinAssistantId ? (
-              <BuiltinAssistant server={session.server} own={session.user} hidden={hidden} recalled={recalled} assistants={assistants} chats={directory.conversations}
+              <BuiltinAssistant key={session.server + "/" + session.user.id} server={session.server} own={session.user} hidden={hidden} recalled={recalled} assistants={assistants} chats={directory.conversations}
                 {...aiHistory.history} refresh={refresh}
                 back={() => void appWindow.close()} settings={() => void ai.openBuiltinSettings().catch(error => setFailure(errorMessage(error)))} />
             ) : active ? (

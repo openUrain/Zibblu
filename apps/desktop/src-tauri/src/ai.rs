@@ -1347,6 +1347,8 @@ async fn run_ai_job(
         let quota = run_with_cancel(&mut cancel_rx, &cancelled, zibblu_core::AiQuota::load(&key)).await?;
         let live=quota.available_model(provider, &approved.assistant.info.model)?;
         #[cfg(full_client)]
+        live.check_effort(approved.effort.as_deref())?;
+        #[cfg(full_client)]
         if approved.task==AiTask::WebSearch {
             ensure!(live.capabilities.iter().any(|cap|cap=="web_search"),"Web search is unavailable for this model.");
         }

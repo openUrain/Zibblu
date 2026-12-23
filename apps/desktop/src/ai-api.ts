@@ -89,7 +89,7 @@ export type PlatformQuota = {
   ai_allowed?: boolean;
   used_percent: number; reserved_percent: number; product_percent?: number | null;
   reset_at: string; paused: boolean; exhausted: boolean; default_model: string | null;
-  models: { id: string; name: string; family: string; created?: number | null; capabilities: string[]; max_output: number }[];
+  models: { id: string; name: string; family: string; created?: number | null; capabilities: string[]; max_output: number; reasoning_efforts?: string[] }[];
 };
 
 // Do not use opaque Gateway IDs or the active model as a freshness signal.
@@ -148,7 +148,7 @@ export const aiProviders = {
 export const builtinAssistantId = "00000000-0000-0000-0000-000000000000";
 
 export type BuiltinSelection = { provider: AiProvider; model: string; effort: string | null };
-export type BuiltinModel = { selection: BuiltinSelection; efforts: string[]; web_search: boolean };
+export type BuiltinModel = { selection: BuiltinSelection; web_search: boolean };
 
 export const ai = {
   quota: () => invoke<PlatformQuota>("ai_platform_quota"),

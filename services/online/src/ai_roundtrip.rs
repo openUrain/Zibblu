@@ -21,6 +21,7 @@ async fn fake_completion(headers: HeaderMap, Json(data): Json<Value>) -> Json<Va
     assert_eq!(headers["idempotency-key"], REQUEST_ID);
     assert_eq!(data["max_tokens"], 512);
     assert_eq!(data["messages"][0]["content"], "reviewed");
+    assert_eq!(data["reasoning_effort"], "medium");
     Json(
         json!({"internal":"excluded","choices":[{"finish_reason":"stop",
         "message":{"role":"assistant","content":"fixture answer","private":"excluded"}}]}),
@@ -52,7 +53,7 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
         .route("/v1/session",get(fake_identity))
         .route("/v1/me",get(||async {Json(json!({
             "used_percent":13.5,"reserved_percent":0,"reset_at":"2026-12-21T00:00:00+08:00",
-            "default_model":"general","models":[{"id":"general","name":"General","family":"gemini","capabilities":[],"max_output":512}],
+            "default_model":"general","models":[{"id":"general","name":"gemini-3-flash-preview","family":"gemini","capabilities":[],"max_output":512}],
             "paused":false,"exhausted":false,"input_rate":123,"providers":["hidden"]
         }))}))
         .route("/v1/chat/completions",post(fake_completion));
@@ -150,9 +151,15 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
         .text()
         .await?;
     assert!(me.contains("13.5") && !me.contains("hidden") && !me.contains("input_rate"));
+    assert_eq!(serde_json::from_str::<Value>(&me)?["models"][0]["reasoning_efforts"],
+        json!(["low", "medium", "high"]));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let route = format!("{origin}/v2/ai/chat/completions");
-    let payload = json!({"model":"general","max_tokens":4096,"messages":[{"role":"user","content":"reviewed"}]});
+    let mut payload = json!({"model":"general","max_tokens":4096,"messages":[{"role":"user","content":"reviewed"}]});
+    payload["reasoning_effort"] = json!("none");
+    assert_eq!(http.post(&route).bearer_auth(&session.token)
+        .header("Idempotency-Key", REQUEST_ID).json(&payload).send().await?.status(), StatusCode::BAD_REQUEST);
+    payload["reasoning_effort"] = json!("medium");
     let res = http
         .post(&route)
         .bearer_auth(&session.token)

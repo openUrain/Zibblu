@@ -420,6 +420,8 @@ pub struct PlatformModel {
     pub id: String,
     pub name: String,
     pub capabilities: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_efforts: Vec<String>,
     pub max_output: u32,
 }
 

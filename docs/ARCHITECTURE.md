@@ -112,6 +112,10 @@ Set `ZIBBLU_AI_PROJECT_ID` and `ZIBBLU_AI_GATEWAY_SOCKET` together. Register the
 
 On Windows, Linux and Android, the built-in assistant is a local conversation projected separately from the server membership directory. It uses the same Account grant, with model and thinking effort stored separately in the account profile. Its tasks have no implicit ordinary-chat scope. A separate web-search task accepts only the current prompt and provider selection. The native client checks model eligibility before requesting hosted web search. Cited page metadata is stored locally with that reply and kept separate from conversation references. The retrieval adapter converts task-relative dates to device-local calendar boundaries and formats source timestamps with their local UTC offset before sending them to the provider.
 
+Zibblu Online adds optional `reasoning_efforts` to each eligible model in the live catalog. The relay matches documented family and model names, never opaque route IDs. Only levels supported by both the provider and Gateway chat contract are offered. Unknown models and older servers retain the model default. The client omits `reasoning_effort` for the default and for web search. A saved level must still be allowed by the live model at dispatch. The relay repeats this check on each chat request.
+
+When updating the mapping, check [OpenAI model specifications](https://developers.openai.com/api/docs/models/gpt-5.4-mini), [DeepSeek thinking mode](https://api-docs.deepseek.com/guides/thinking_mode/), [Gemini compatibility](https://ai.google.dev/gemini-api/docs/openai) and [Grok reasoning](https://docs.grok.com/developers/model-capabilities/text/reasoning).
+
 ## Boundaries worth keeping strict
 
 1. The private-session transport API has **no relay endpoint** and no permission to write a transcript to the persistent chat store.

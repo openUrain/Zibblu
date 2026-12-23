@@ -251,7 +251,7 @@
 @media (prefers-reduced-motion: no-preference) {
   .ai-provider-tabs .ai-provider-icon { transition: filter 210ms, opacity 210ms; }
   .ai-advanced summary::after { transition: transform 185ms var(--ease-out); }
-  .ai-settings-form { animation: preferences-enter 165ms var(--ease-out); }
+  .ai-settings-form, .builtin-popover-list { animation: preferences-enter 165ms var(--ease-out); }
 }
 @container (max-width: 388px) {
   .ai-provider-tabs strong { font-size: 13px; }

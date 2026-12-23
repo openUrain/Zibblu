@@ -58,6 +58,26 @@ export function ProviderLogo({ provider, decorative }: { provider: AiProvider; d
   return <span className="ai-provider-icon" title={label}><img src={"/providers/" + icon} alt={decorative ? "" : label} /></span>;
 }
 
+export function ProviderTabs({ provider, quota, disabled, onChange, assistants }: {
+  provider: AiProvider; quota?: PlatformQuota; disabled: boolean;
+  onChange: (value: AiProvider) => void; assistants?: Assistant[];
+}) {
+  return <SegmentedControl<AiProvider> label={t("AI services", "AI 服务")} value={provider}
+    className="ai-provider-tabs" onChange={onChange} disabled={disabled}
+    options={managedProviders.map(id => {
+      const configured = assistants?.find(entry => entry.provider === id);
+      const count = familyModels(quota, id).length;
+      const hint = quota ? count ? t(count + " available", count + " 个可用") : t("Unavailable", "暂不可用") : "";
+      return {
+        value: id, icon: <ProviderLogo provider={id} decorative />,
+        label: <>
+          <strong>{aiProviders[id].label}</strong>
+          {(hint || configured) && <small dir="auto">{configured && (!quota || count) ? "@" + configured.name : hint}</small>}
+        </>,
+      };
+    })} />;
+}
+
 // A completed save takes precedence over older in-flight provider reads.
 export function useAssistantDirectory() {
   const [assistants, setAssistants] = useState<Assistant[]>([]);
@@ -188,7 +208,6 @@ function AssistantConfiguration({ server, assistants, loading, failure, retry, c
   const official = hasCatalog(server);
   const preferred = managedProviders.find(id => familyModels(quota, id).some(m => m.id === quota?.default_model));
   const provider = selected ?? assistants[0]?.provider ?? preferred ?? managedProviders[0];
-  const providers = managedProviders;
   if (!official) return <p className="muted">{t("Sign in to Zibblu Online with openUrain Account to use AI.", "使用 openUrain 账号登录 Zibblu 在线服务后即可查看 AI 模型。")}</p>;
   const assistant = assistants.find(entry => entry.provider === provider);
   return (
@@ -198,20 +217,7 @@ function AssistantConfiguration({ server, assistants, loading, failure, retry, c
           <p className="inline-error" role="alert">{failure}</p>
           <button type="button" className="button subtle small" onClick={retry}>{actions.retry}</button>
         </div> : <>
-        <SegmentedControl<AiProvider> label={t("AI services", "AI 服务")} value={provider} className="ai-provider-tabs"
-          onChange={setSelected} disabled={!!busy}
-          options={providers.map(id => {
-            const configured = assistants.find(entry => entry.provider === id);
-            const count = familyModels(quota, id).length;
-            const hint = quota ? count ? t(String(count)+" available",String(count)+" 个可用") : t("Unavailable", "暂不可用") : "";
-            return {
-              value: id, icon: <ProviderLogo provider={id} decorative />,
-              label: <>
-                <strong>{aiProviders[id].label}</strong>
-                {(hint || configured) && <small dir="auto">{configured && (!quota || count) ? "@" + configured.name : hint}</small>}
-              </>,
-            };
-          })} />
+        <ProviderTabs provider={provider} quota={quota} disabled={!!busy} onChange={setSelected} assistants={assistants} />
         <AssistantEditor key={provider} provider={provider} quota={quota} setQuota={setQuota} assistant={assistant} busy={busy} setBusy={setBusy}
           saved={(next, removed) => {
             changed(next);

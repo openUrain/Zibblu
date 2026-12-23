@@ -77,7 +77,6 @@ pub(crate) struct BuiltinSelection {
 #[derive(Serialize)]
 pub(crate) struct BuiltinModel {
     selection: BuiltinSelection,
-    efforts: &'static [&'static str],
     web_search: bool,
 }
 
@@ -128,7 +127,7 @@ pub(crate) async fn ai_builtin_model(
         next.provider.gateway_url()?;
         crate::ai_terms::require_accepted(state.data_dir())?;
         let live = zibblu_core::AiQuota::load(platform_session(&client)?).await?;
-        live.model_for(next.provider, next.model.trim())?;
+        live.model_for(next.provider, next.model.trim())?.check_effort(next.effort.as_deref())?;
         if !Arc::ptr_eq(&client, &state.client().await?) {
             return Err(anyhow::anyhow!("The sign-in state changed.").into());
         }
@@ -145,10 +144,8 @@ pub(crate) async fn ai_builtin_model(
     } else {
         current_selection(client.profile_dir(), &configured)?
     };
-    let Some(mut selection) = selection else { return Ok(None); };
+    let Some(selection) = selection else { return Ok(None); };
     selection.provider.gateway_url()?;
-    let efforts:&'static [&'static str]=&[];
-    selection.effort=None;
     if saving || initializing {
         let mut file = tempfile::NamedTempFile::new_in(client.profile_dir()).map_err(anyhow::Error::from)?;
         serde_json::to_writer(file.as_file_mut(), &selection).map_err(anyhow::Error::from)?;
@@ -156,7 +153,7 @@ pub(crate) async fn ai_builtin_model(
         if saving { let _ = window.app_handle().emit("zibblu-builtin-settings", ()); }
     }
     let web_search = selection.provider.supports_web_search();
-    Ok(Some(BuiltinModel { selection, efforts, web_search }))
+    Ok(Some(BuiltinModel { selection, web_search }))
 }
 
 #[cfg(test)]
@@ -245,11 +242,8 @@ pub(crate) async fn ai_start_builtin(
     validate_model(&selection.model)?;
     let configured = load_assistants(client.profile_dir())?;
     let web_search = web_search.unwrap_or(false);
-    if web_search {
-        ensure_builtin_destination(client.profile_dir(), &configured, selection.provider, &selection.model)?;
-    }
     selection.provider.gateway_url()?;
-    if selection.effort.is_some() || current_selection(client.profile_dir(), &configured)?.as_ref()!=Some(&selection) {
+    if current_selection(client.profile_dir(), &configured)?.as_ref()!=Some(&selection) {
         return Err(anyhow::anyhow!("The provider settings changed. Review the new destination.").into());
     }
     let assistant=StoredAssistant {
@@ -283,7 +277,7 @@ pub(crate) async fn ai_start_builtin(
         assistant,
         prompt,
         task: if web_search { AiTask::WebSearch } else { AiTask::Agent },
-        effort: None,
+        effort: if web_search { None } else { selection.effort },
         authorized_chats,
         message_seqs: Vec::new(),
         messages: Vec::new(),
@@ -306,10 +300,11 @@ pub(super) fn validate_web_search(approved: &Approval) -> Result<()> {
 }
 
 fn ensure_builtin_destination(
-    profile: &Path, configured: &[StoredAssistant], provider: AiProvider, model: &str,
+    profile: &Path, configured: &[StoredAssistant], provider: AiProvider, model: &str, task: AiTask, effort: Option<&str>,
 ) -> Result<()> {
     ensure!(current_selection(profile, configured)?
-        .is_some_and(|selected| selected.provider == provider && selected.model == model),
+        .is_some_and(|selected| selected.provider == provider && selected.model == model
+            && (task == AiTask::WebSearch || selected.effort.as_deref() == effort)),
         "The provider settings changed. Review the new destination.");
     Ok(())
 }
@@ -487,7 +482,8 @@ pub(super) fn ensure_assistant_unchanged(client: &Client, approved: &Approval) -
     let configured = load_assistants(client.profile_dir())?;
     assistant.provider.gateway_url()?;
     if builtin {
-        return ensure_builtin_destination(client.profile_dir(),&configured,assistant.provider,&assistant.model);
+        return ensure_builtin_destination(client.profile_dir(), &configured, assistant.provider,
+            &assistant.model, approved.task, approved.effort.as_deref());
     }
     ensure!(configured.into_iter().any(|stored|
         stored.info.provider==assistant.provider && stored.info.model==assistant.model &&
@@ -1104,12 +1100,17 @@ mod time_tests {
             entry(AiProvider::ManagedOpenai, "gpt-5.4-mini"),
             entry(AiProvider::ManagedGrok, "grok-4.7"),
         ];
-        let check = |provider, model: &str| ensure_builtin_destination(profile.path(), &configured, provider, model);
+        let check = |provider, model: &str| ensure_builtin_destination(profile.path(), &configured, provider, model, AiTask::WebSearch, None);
         check(AiProvider::ManagedOpenai, "gpt-5.4-mini")?;
         assert!(check(AiProvider::ManagedGrok, "grok-4.7").is_err());
         assert!(check(AiProvider::ManagedOpenai, "gpt-5.5").is_err());
-        let selected = BuiltinSelection { provider: AiProvider::ManagedGrok, model: "grok-4.7".into(), effort: None };
+        let selected = BuiltinSelection { provider: AiProvider::ManagedGrok, model: "grok-4.7".into(), effort: Some("high".into()) };
         fs::write(profile.path().join(BUILTIN_SETTINGS), serde_json::to_vec(&selected)?)?;
+        let verify = |level| ensure_builtin_destination(profile.path(), &configured,
+            AiProvider::ManagedGrok, "grok-4.7", AiTask::Agent, level);
+        verify(Some("high"))?;
+        assert!(verify(None).is_err());
+        assert!(verify(Some("low")).is_err());
         assert!(check(AiProvider::ManagedOpenai, "gpt-5.4-mini").is_err());
         check(AiProvider::ManagedGrok, "grok-4.7")?;
         Ok(())
