@@ -38,7 +38,6 @@ pub(crate) struct Desktop {
     outbox_wake: Arc<Notify>,
     session_workers: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     pub(crate) ai: StdMutex<crate::ai::AiState>,
-    #[cfg(full_client)]
     pub(crate) ai_history: Mutex<()>,
     pub(crate) private: Mutex<Option<Arc<PrivateLobby>>>,
     pub(crate) discovery: StdMutex<DiscoveryStatus>,
@@ -136,7 +135,6 @@ impl Desktop {
             outbox_wake: Arc::new(Notify::new()),
             session_workers: Mutex::new(Vec::new()),
             ai: StdMutex::default(),
-            #[cfg(full_client)]
             ai_history: Mutex::default(),
             private: Mutex::new(None),
             discovery: StdMutex::new(DiscoveryStatus::Starting),

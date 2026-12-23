@@ -13,6 +13,8 @@ use zibblu_core::{
 
 #[path = "m1/local_first.rs"]
 mod local_first;
+#[path = "m1/ai_access.rs"]
+mod ai_access;
 #[path = "m1/platform_sign_in.rs"]
 mod platform_sign_in;
 

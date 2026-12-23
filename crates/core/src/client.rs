@@ -1,5 +1,7 @@
 mod account_sign_in;
 pub use account_sign_in::AccountBrowserSignIn;
+mod ai_access;
+pub use ai_access::{AiAccess, AiData, AiDirectoryScope};
 mod ai_context;
 mod ai_prompts;
 mod chat_prefs;
@@ -93,6 +95,7 @@ fn network_error_message(error: &reqwest::Error) -> &'static str {
 pub struct Client {
     pub user: User,
     device_id: Uuid,
+    ai_session: Uuid,
     api: Api,
     db: SqlitePool,
     staging: PathBuf,
@@ -285,6 +288,7 @@ impl Client {
         let client = Arc::new(Self {
             user: session.user,
             device_id: session.device_id,
+            ai_session: Uuid::new_v4(),
             api,
             db,
             staging,

@@ -2473,7 +2473,7 @@ async fn issues_133_130_123_cross_client_and_isolation() -> Result<()> {
         .context("Bob did not sync attachment message")?;
     let att = att_msg.attachment.clone().context("missing attachment payload")?;
     assert!(
-        !bob.is_attachment_cached_for_ai(chat, att_msg.seq, &att)
+        !bob.is_attachment_cached_for_ai(&bob.ai_access().await?, chat, att_msg.seq, &att)
             .await?
     );
 
@@ -2541,6 +2541,7 @@ async fn issues_133_130_123_cross_client_and_isolation() -> Result<()> {
 
     let authorized = bob
         .fetch_authorized_attachment_for_ai(
+            &bob.ai_access().await?,
             chat,
             att_msg.seq,
             &att,
@@ -2569,6 +2570,7 @@ async fn issues_133_130_123_cross_client_and_isolation() -> Result<()> {
     assert!(
         carol
             .fetch_authorized_attachment_for_ai(
+                &carol.ai_access().await?,
                 chat,
                 att_msg.seq,
                 &att,
@@ -2594,6 +2596,7 @@ async fn issues_133_130_123_cross_client_and_isolation() -> Result<()> {
     );
     assert!(
         bob.fetch_authorized_attachment_for_ai(
+            &bob.ai_access().await?,
             chat,
             att_msg.seq,
             &att,

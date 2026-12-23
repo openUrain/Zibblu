@@ -1,6 +1,7 @@
 mod account_sign_in;
 mod accounts;
 mod ai_gateway;
+mod ai_access;
 mod chats;
 mod devices;
 mod files;
@@ -148,6 +149,7 @@ async fn build_router(
         .layer(DefaultBodyLimit::max(MAX_PROFILE_IMAGE_BYTES));
     let ai = Router::new()
         .route("/v2/ai/me", get(ai_gateway::quota))
+        .route("/v2/ai/check-access", post(ai_access::check).layer(DefaultBodyLimit::max(16*1024)))
         .route("/v2/ai/chat/completions", post(ai_gateway::complete))
         .route("/v2/ai/web-search", post(ai_gateway::search).layer(DefaultBodyLimit::max(64*1024)))
         .layer(DefaultBodyLimit::max(ai_gateway::MAX_BODY));

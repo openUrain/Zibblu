@@ -68,6 +68,12 @@ Small, durable decisions only. Add a dated entry when an actual choice changes; 
 
 登录、添加服务器和设置采用固定尺寸单卡片。首次登录使用密码或扫码，后续按当前服务器选择头像。桌面端可保留多份受保护的免密凭据。切换不撤销，退出只处理当前账号，启动页可逐个移除。自建服务可在 `/icon.ico` 公开图标。服务器栏的固定加号添加服务，账号区的加号添加当前服务的账号。设置是可独立移动的双栏窗口，通用排在首位。文件中心按可用宽度排布固定卡片，窄屏和会话详情仍使用列表。适用范围见[安全说明](SECURITY.md)和[设计规范](DESIGN_SYSTEM.md)。
 
+## D-025 · 2026-12-23 · AI 数据权限
+
+[Issue #174](https://github.com/openUrain/Zibblu/issues/174) 的后续 Owner 决定取代 D-004、D-016、D-021 中关于单次授权和安装器接受条款的规定。首次展示当前条款提示后实际使用软件即同意，设置不再放条款入口，不要求勾选。每个本机账号默认持续允许读取已有权限的普通消息、附件、联系人公开资料和群资料。各项均可撤销和恢复。历史临时授权不作迁移。
+
+仅限主动提问，按需取用。普通聊天可在问题里点名其他普通会话，内置助手仍限当前关联会话。文件选择器仅授予本次明确选中的文件。保留平台授权、设备会话、成员资格、用途和模型目标检查。私密聊天、任意本机路径、凭据和写入操作始终排除。撤销阻断后续读取与外发，已经送达第三方的内容无法追回。部署及回滚顺序见 [M3 架构](ARCHITECTURE.md#m3-assistant-requests)。
+
 ## Open decisions
 
 1. Online-message encryption protocol and key lifecycle; do not claim E2EE until implemented.

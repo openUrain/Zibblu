@@ -6,7 +6,8 @@ import {
 } from "./icons";
 import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
-import { ai, assistantMention, builtinAssistantId, managed } from "./ai-api";
+import { ai, assistantMention, builtinAssistantId, managed, providerBrand } from "./ai-api";
+import { listen } from "@tauri-apps/api/event";
 import { useAiTerms } from "./ai-terms";
 import type { AiReply, Assistant } from "./ai-api";
 import type { ChatAiHistory } from "./chat-ai-history";
@@ -813,7 +814,7 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, transfers, v
             <PersonAvatar user={message!.sender} />
           </button>;
           const text = message?.text ?? reply?.text;
-          const sources = fullClient && !message?.recalled && !message?.expired ? reply?.sources ?? message?.ai_sources : undefined;
+          const sources = !message?.recalled && !message?.expired ? reply?.sources ?? message?.ai_sources : undefined;
           const file = message?.attachment;
           const download = file ? downloads.get(file.id) : undefined;
           const expiredFile = !!message && (fileExpired(message, now) || (!message.local_file && download?.status === "expired"));
@@ -1094,7 +1095,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
   const [menu, setMenu] = useState(false);
   const [menuIndex, setMenuIndex] = useState(0);
   const [request, setRequest] = useState<{ id: string; assistant: Assistant; prompt: string; text: string }>();
-  const terms = useAiTerms();
+  const requireAiNotice = useAiTerms();
   const textarea = useRef<HTMLTextAreaElement>(null);
   const clipboardFileCheck = useRef<Promise<boolean> | undefined>(undefined);
   const menuId = useId();
@@ -1125,6 +1126,12 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
     textarea.current?.focus();
   }
 
+  useEffect(() => {
+    if (!request) return;
+    const stop = listen("zibblu-ai-access-changed", () => setRequest(undefined));
+    return () => { void stop.then(unlisten => unlisten()); };
+  }, [request]);
+
   function closeRequest() {
     if (view && request) void ai.cancel(view, request.id).catch(() => {});
     setRequest(undefined);
@@ -1135,8 +1142,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
   const maxTextKiB = assistant ? 8 : 64;
   const oversized = new TextEncoder().encode(draft.trim()).length > maxTextKiB * 1024;
   const previewItem = previewId ? attachments.find(item => item.id === previewId) : undefined;
-  const chooseContext = !!assistant && !fullClient;
-  const sendLabel = chooseContext ? t("Choose what AI can read", "选择 AI 可查看的内容")
+  const sendLabel = assistant ? t("Ask AI", "向 AI 提问")
     : sending ? t("Sending message", "正在发送消息") : t("Send message", "发送消息");
   const attachLabel = mobile ? t("Attach a file", "添加附件") : t("Attach a file or folder", "添加文件或文件夹");
 
@@ -1150,13 +1156,26 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
     void api.removeDraftAttachment(id).catch(() => {});
   }
 
+  async function chooseInputs() {
+    if (!assistant || !prompt || !view || request || oversized || attachments.length || !beginSending()) return;
+    const id = crypto.randomUUID();
+    setMenu(false);
+    setFailure("");
+    try {
+      await requireAiNotice();
+      await ai.begin(view, id);
+      setRequest({ id, assistant, prompt, text: draft.trim() });
+    } catch (error) { setFailure(errorMessage(error)); }
+    finally { endSending(); }
+  }
+
   async function sendAgent(config: Assistant) {
     if (!view || !prompt || !beginSending()) return;
     const text = draft.trim();
     setMenu(false);
     setFailure("");
     try {
-      if (!await terms.requireAcceptance()) return;
+      await requireAiNotice();
       await ai.startAgent(view, config, prompt);
       setDraft(previous => previous.text.trim() === text ? { ...previous, text: "", nonce: undefined } : previous);
     } catch (error) {
@@ -1177,21 +1196,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
         setFailure(t("Send or remove the attachments before asking AI.", "请先发送或移除附件，再向 AI 提问。"));
         return;
       }
-      if (!prompt || !view) return;
-      if (fullClient) {
-        await sendAgent(assistant);
-        return;
-      }
-      if (!beginSending()) return;
-      const id = crypto.randomUUID();
-      setMenu(false);
-      setFailure("");
-      try {
-        if (!await terms.requireAcceptance()) return;
-        await ai.begin(view, id);
-        setRequest({ id, assistant, prompt, text });
-      } catch (error) { setFailure(errorMessage(error)); }
-      finally { endSending(); }
+      await sendAgent(assistant);
       return;
     }
     if (!beginSending()) return;
@@ -1299,6 +1304,10 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
           <button type="button" className="text-button" onClick={aiChat.retryAssistants}>{t("Retry", "重试")}</button>
         </>}
       </div>}
+      {assistant && !menu && <div className="ai-question-scope">
+        <strong>{providerBrand(assistant.provider).label}{assistant.model_name && " · " + assistant.model_name}</strong>
+        <span>{t("Type chat @handle or chat “Group name”. Use + to send only selected items.", "查其他聊天可写 会话「群名」 或 会话 @账号。点 + 只发送选定内容。")}</span>
+      </div>}
       {ambiguous && <p className="inline-error" role="alert">{t("Two or more assistants share this name. Rename one in Settings.", "助理重名了，请在设置中修改名称。")}</p>}
       {menu && !waitingForAssistants && <AssistantMenu id={menuId} assistants={suggestions} active={menuIndex}
         choose={choose} settings={aiChat.settings} />}
@@ -1320,17 +1329,21 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
             }} onRemove={() => removeAttachment(item.id)} />)}
         </div>}
         <ComposerInput inputRef={textarea} id={menuId + "-message"}
-          label={chooseContext ? t("Ask AI", "问 AI") : t("Message", "消息")}
+          label={assistant ? t("Ask AI", "问 AI") : t("Message", "消息")}
           sendLabel={sendLabel} sending={sending}
           sendDisabled={(!draft.trim() && attachments.length === 0) || waitingForAssistants || ambiguous || quoteUnavailable || oversized || checkingImage || (!!assistant && (!view || !prompt))}
-          {...(chooseContext ? { variant: "scope" } : { variant: "chat", attach: {
+          variant="chat" attach={assistant ? {
+            label: t("Pick specific messages or files for this question", "为本次提问选择消息或文件"),
+            disabled: sending || !view || !prompt || oversized || !!attachments.length || !!request,
+            onClick: () => void chooseInputs(),
+          } : {
             label: attachLabel, disabled: preparing || sending,
             expanded: mobile ? undefined : toolsAnchor?.classList.contains("composer-plus") ?? false,
             onClick: event => mobile ? void pick("file") : openTools(event.currentTarget, [
               { label: t("Attach a file", "文件"), icon: <Paperclip size={18} />, action: () => void pick("file") },
               { label: t("Attach a folder", "文件夹"), icon: <FolderOpen size={18} />, action: () => void pick("folder") },
             ]),
-          } })}
+          }}
           aria-autocomplete="list" aria-controls={menu ? menuId : undefined}
           aria-activedescendant={menu && activeOption ? menuId + "-" + menuIndex : undefined}
           onContextMenu={windows ? event => openEditMenu(event, pasteClipboardAttachment) : undefined}
@@ -1391,7 +1404,6 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
     </form>
     {previewItem && <DraftPreviewDialog item={previewItem} items={attachments}
       onSelect={setPreviewId} close={() => setPreviewId(undefined)} />}
-    {terms.dialog}
     {view && request && <AiRequest view={view} draft={request.id} assistant={request.assistant} prompt={request.prompt}
       messages={page?.items ?? []} hasMore={page?.has_more ?? false} loading={loading} older={older} conversation={conversation}
       close={closeRequest} sent={() => {

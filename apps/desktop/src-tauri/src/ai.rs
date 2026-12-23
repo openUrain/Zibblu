@@ -16,7 +16,7 @@ use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 use zeroize::Zeroizing;
 use zibblu_core::{
-    AiLocalPrompt, AiLocalReply, AiScope, Attachment, AttachmentKind, Client, MAX_AI_PROMPT_BYTES,
+    AiAccess, AiData, AiLocalPrompt, AiLocalReply, AiScope, Attachment, AttachmentKind, Client, MAX_AI_PROMPT_BYTES,
     assistant::{
         AiCancelledError, AiFile, AiMessage, AiProvider, AiSnapshot, valid_model_id,
     },
@@ -26,7 +26,6 @@ use zibblu_core::{
     },
 };
 
-#[cfg(full_client)]
 #[path = "ai_agent.rs"]
 pub(crate) mod agent;
 
@@ -216,13 +215,12 @@ struct ApprovedAttachment {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AiTask {
     Selected,
-    #[cfg(full_client)]
     Agent,
-    #[cfg(full_client)]
     WebSearch,
 }
 
 struct Approval {
+    access: AiAccess,
     id: Uuid,
     conversation_id: Uuid,
     assistant: StoredAssistant,
@@ -232,18 +230,36 @@ struct Approval {
     files: Vec<AiFile>,
     attachments: Vec<ApprovedAttachment>,
     task: AiTask,
-    #[cfg(full_client)]
     effort: Option<String>,
-    #[cfg(full_client)]
     authorized_chats: Vec<agent::AuthorizedChat>,
 }
 
 impl Approval {
+    async fn check(&self, state: &Desktop, client: &Arc<Client>, extra: &[Uuid],
+        sequences: &[i64], contacts: &[Uuid]) -> Result<()> {
+        crate::ai_terms::require_accepted(state.data_dir())?;
+        let origin = self.conversation_id;
+        let mut chats = self.authorized_chats.iter().map(|chat| chat.id).collect::<Vec<_>>();
+        if origin != zibblu_core::ZIBBLU_ASSISTANT { chats.push(origin); }
+        chats.extend_from_slice(extra);
+        chats.sort_unstable();
+        chats.dedup();
+        ensure_available(state, client, origin, origin).await?;
+        for &chat in &chats {
+            ensure_available(state, client, origin, chat).await?;
+        }
+        client.check_ai_context(&self.access, &chats, sequences, contacts).await?;
+        // A private-chat transition or account switch can occur during the request.
+        for &chat in &chats {
+            ensure_available(state, client, origin, chat).await?;
+        }
+        ensure!(state.is_current(client).await, "The session has ended.");
+        client.check_ai_access(&self.access).await
+    }
+
     fn initial_phase(&self) -> &'static str {
         match self.task {
-            #[cfg(full_client)]
             AiTask::WebSearch => "web_searching",
-            #[cfg(full_client)]
             AiTask::Agent if self.conversation_id != zibblu_core::ZIBBLU_ASSISTANT
                 || !self.authorized_chats.is_empty() => "searching",
             _ if self.attachments.iter().any(|item| !item.cached) => "downloading",
@@ -266,8 +282,6 @@ struct ActiveAiJob {
     cancelled: Arc<AtomicBool>,
     cancel_notify: Arc<Notify>,
     cancel_tx: watch::Sender<bool>,
-    #[cfg(full_client)]
-    access: Option<agent::PendingAccess>,
     targets: std::collections::HashSet<Uuid>,
 }
 
@@ -289,8 +303,6 @@ impl ActiveAiJob {
             progress: self.progress,
             error: self.error.clone(),
             created_at: self.created_at,
-            #[cfg(full_client)]
-            access: self.access.as_ref().map(|pending| pending.view.clone()),
         }
     }
 }
@@ -306,8 +318,6 @@ pub(crate) struct AiJobView {
     progress: Option<(u64, u64)>,
     error: Option<String>,
     created_at: i64,
-    #[cfg(full_client)]
-    access: Option<agent::AccessView>,
 }
 
 impl AiState {
@@ -324,6 +334,14 @@ impl AiState {
             }
         });
         origins
+    }
+
+    fn cancel_for_access_change(&mut self) -> Vec<Uuid> {
+        for view in self.views.values_mut() { view.draft = None; }
+        self.jobs.drain().map(|(_, job)| {
+            job.cancel();
+            job.conversation_id
+        }).collect()
     }
 
     fn begin_saving(&mut self, id: Uuid) -> bool {
@@ -444,6 +462,44 @@ fn ensure_normal_chat_window(window: &WebviewWindow, conversation: Uuid) -> Resu
     bail!("AI is only available in normal chats")
 }
 
+fn ensure_access_window(label: &str) -> Result<()> {
+    ensure!(label == "main" || (cfg!(desktop) && label == "settings"),
+        "Open Settings to manage AI data access.");
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn ai_data_access(window: WebviewWindow, state: State<'_, Desktop>) -> CommandResult<AiAccess> {
+    ensure_access_window(window.label())?;
+    let client = state.client().await?;
+    let access = client.ai_access().await?;
+    if !state.is_current(&client).await { return Err(anyhow::anyhow!("The sign-in state changed.").into()); }
+    Ok(access)
+}
+
+#[tauri::command]
+pub(crate) async fn ai_change_data_access(
+    app: AppHandle, window: WebviewWindow, state: State<'_, Desktop>,
+    revision: [Uuid; 2], data: AiData, allow: bool,
+) -> CommandResult<AiAccess> {
+    ensure_access_window(window.label())?;
+    if allow { crate::ai_terms::require_accepted(state.data_dir())?; }
+    let client = state.client().await?;
+    // Serialize job registration with policy edits. Cancel before the SQL
+    // write, so a request waiting for reconciliation cannot start another turn.
+    let _gate = state.ai_history.lock().await;
+    let current = client.ai_access().await?;
+    if !state.is_current(&client).await || current.revision != revision {
+        return Err(anyhow::anyhow!("AI data access changed. Ask again.").into());
+    }
+    if current.allows(data) == allow { return Ok(current); }
+    let affected = state.ai.lock().expect("AI state").cancel_for_access_change();
+    for origin in affected { let _ = app.emit(AI_CHANGED_EVENT, origin); }
+    let next = client.change_ai_access(revision, data, allow).await?;
+    let _ = app.emit("zibblu-ai-access-changed", ());
+    Ok(next)
+}
+
 #[tauri::command]
 pub(crate) fn ai_open_view(
     window: WebviewWindow,
@@ -472,6 +528,7 @@ pub(crate) fn ai_close_view(state: State<'_, Desktop>, view: Uuid) {
 
 #[tauri::command]
 pub(crate) fn ai_begin(state: State<'_, Desktop>, view: Uuid, draft: Uuid) -> CommandResult<()> {
+    crate::ai_terms::require_accepted(state.data_dir())?;
     state.ai.lock().expect("AI state").view(view)?.draft = Some(Draft {
         id: draft,
         files: Vec::new(),
@@ -511,17 +568,30 @@ pub(crate) async fn ai_pick_file(
         check_file_limit(ai.draft(view, draft)?)?;
         ai.view(view)?.conversation
     };
-    client.ai_messages(conversation, AiScope::Prompt).await?;
-    let chosen = tauri::async_runtime::spawn_blocking(move || -> Result<Option<AiFile>> {
+    ensure_normal_chat_window(&window, conversation)?;
+    crate::ai_terms::require_accepted(state.data_dir())?;
+    platform_session(&client)?;
+    let access = client.ai_access().await?;
+    access.require(AiData::Attachments)?;
+    ensure_available(&state, &client, conversation, conversation).await?;
+    client.check_ai_context(&access, &[conversation], &[], &[]).await?;
+    let picker = window.clone();
+    let selected = tauri::async_runtime::spawn_blocking(move || {
+        let window = picker;
         let dialog = window.dialog().file();
         #[cfg(desktop)]
         let dialog = dialog.set_parent(&window);
-        let Some(path) = dialog
+        dialog
             .set_title("Choose a text file for this AI request")
             .blocking_pick_file()
-        else {
-            return Ok(None);
-        };
+    }).await.context("File selection was interrupted")?;
+    let Some(path) = selected else { return Ok(None); };
+    // Opening the system picker may outlive a grant, draft or session.
+    crate::ai_terms::require_accepted(state.data_dir())?;
+    client.check_ai_context(&access, &[conversation], &[], &[]).await?;
+    ensure_available(&state, &client, conversation, conversation).await?;
+    state.ai.lock().expect("AI state").draft(view, draft)?;
+    let chosen = tauri::async_runtime::spawn_blocking(move || -> Result<Option<AiFile>> {
         #[cfg(target_os = "android")]
         let file = {
             let (name, file) = crate::android::open_picked(window.app_handle(), path)?;
@@ -542,6 +612,7 @@ pub(crate) async fn ai_pick_file(
     })
     .await
     .context("File selection was interrupted")??;
+    client.check_ai_access(&access).await?;
     let Some(file) = chosen else {
         return Ok(None);
     };
@@ -668,8 +739,14 @@ pub(crate) async fn ai_prepare(
         ai.view(view)?.conversation
     };
     ensure_available(&state, &client, conversation, conversation).await?;
+    crate::ai_terms::require_accepted(state.data_dir())?;
+    platform_session(&client)?;
+    let access = client.ai_access().await?;
+    if !selection.files.is_empty() { access.require(AiData::Attachments)?; }
+    client.check_ai_context(&access, &[conversation], &[], &[]).await?;
+    ensure_available(&state, &client, conversation, conversation).await?;
     let context_messages = client
-        .ai_context_messages(conversation, selection.scope)
+        .read_ai_context(&access, conversation, selection.scope)
         .await?;
 
     let mut prepared_messages = Vec::with_capacity(context_messages.len());
@@ -692,7 +769,7 @@ pub(crate) async fn ai_prepare(
             check_supported_attachment_for_provider(&att, selection.provider)
                 .map_err(|err| anyhow::anyhow!("{err}"))?;
             let cached = client
-                .is_attachment_cached_for_ai(conversation, msg.seq, &att)
+                .is_attachment_cached_for_ai(&access, conversation, msg.seq, &att)
                 .await?;
             prepared_attachments.push(PreparedAttachment {
                 seq: msg.seq,
@@ -720,6 +797,8 @@ pub(crate) async fn ai_prepare(
         });
     }
 
+    client.check_ai_context(&access, &[conversation], &approved_message_seqs, &[]).await?;
+    ensure_available(&state, &client, conversation, conversation).await?;
     let mut ai = state.ai.lock().expect("AI state");
     let request = ai.draft(view, draft)?;
     let prepared = (|| -> Result<_> {
@@ -756,6 +835,7 @@ pub(crate) async fn ai_prepare(
             },
         };
         request.approval = Some(Approval {
+            access,
             id,
             conversation_id: conversation,
             assistant,
@@ -765,9 +845,7 @@ pub(crate) async fn ai_prepare(
             files,
             attachments: approved_attachments,
             task: AiTask::Selected,
-            #[cfg(full_client)]
             effort: None,
-            #[cfg(full_client)]
             authorized_chats: Vec::new(),
         });
         Ok(prepared)
@@ -802,15 +880,15 @@ async fn start_ai_job(
     app: AppHandle, state: &Desktop, client: Arc<Client>, approved: Approval,
 ) -> CommandResult<SentPrompt> {
     crate::ai_terms::require_accepted(state.data_dir())?;
-    #[cfg(full_client)]
     if approved.task == AiTask::WebSearch {
         agent::validate_web_search(&approved)?;
     }
-    #[cfg(full_client)]
+    platform_session(&client)?;
+    approved.check(state, &client, &[], &approved.message_seqs, &[]).await?;
     let ai_history = state.ai_history.lock().await;
+    client.check_ai_access(&approved.access).await?;
     let conversation_id = approved.conversation_id;
     ensure_available(state, &client, conversation_id, conversation_id).await?;
-    #[cfg(full_client)]
     for chat in &approved.authorized_chats {
         ensure_available(state, &client, conversation_id, chat.id).await?;
     }
@@ -826,7 +904,6 @@ async fn start_ai_job(
 
     {
         let mut ai = state.ai.lock().expect("AI state");
-        #[cfg(full_client)]
         let targets = approved
             .authorized_chats
             .iter()
@@ -847,12 +924,7 @@ async fn start_ai_job(
                 cancelled: Arc::clone(&cancelled),
                 cancel_notify: Arc::clone(&cancel_notify),
                 cancel_tx,
-                #[cfg(full_client)]
-                access: None,
-                #[cfg(full_client)]
                 targets,
-                #[cfg(not(full_client))]
-                targets: Default::default(),
             },
         );
     }
@@ -866,7 +938,6 @@ async fn start_ai_job(
         state.ai.lock().expect("AI state").jobs.remove(&prompt_id);
         return Err(error.into());
     }
-    #[cfg(full_client)]
     drop(ai_history);
     let _ = app.emit(AI_CHANGED_EVENT, conversation_id);
 
@@ -1099,12 +1170,14 @@ async fn execute_ai_job(
                         Some((0, item.attachment.size)),
                     );
                 }
+                approved.access.require(AiData::Attachments)?;
+                approved.check(&app.state::<Desktop>(), client, &[], &approved.message_seqs, &[]).await?;
                 let last_emit = StdMutex::new(0u64);
                 let authorized: AuthorizedAiAttachment = run_with_cancel(
                     &mut extract_cancel_rx,
                     cancelled,
                     client.fetch_authorized_attachment_for_ai(
-                        conversation_id,
+                        &approved.access, conversation_id,
                         item.seq,
                         &item.attachment,
                         Arc::clone(cancel_notify),
@@ -1161,6 +1234,8 @@ async fn execute_ai_job(
             Ok(extracted)
         },
         || async {
+            approved.check(&app.state::<Desktop>(), client, &[], &approved.message_seqs, &[]).await?;
+            agent::ensure_assistant_unchanged(client, approved)?;
             client.ensure_ai_authorized(conversation_id, &approved.message_seqs, &granted).await?;
             ensure_available(&app.state::<Desktop>(), client, conversation_id, conversation_id).await
         },
@@ -1277,7 +1352,6 @@ async fn run_ai_job(
         }
         let platform=Some(live);
         match approved.task {
-            #[cfg(full_client)]
             AiTask::WebSearch => {
                 let desktop = app.state::<Desktop>();
                 let answer = run_with_cancel(
@@ -1286,7 +1360,6 @@ async fn run_ai_job(
                 ).await?;
                 Ok((answer.text, Vec::new(), answer.sources))
             }
-            #[cfg(full_client)]
             AiTask::Agent => {
                 let (text, sources) = agent::execute(
                     platform.as_ref(),
@@ -1299,6 +1372,8 @@ async fn run_ai_job(
                     platform.as_ref(),
                     &app, &client, job_id, &approved, &key, &cancelled, &cancel_notify, &mut cancel_rx,
                 ).await?;
+                approved.check(&app.state::<Desktop>(), &client, &[], &approved.message_seqs, &[]).await?;
+                agent::ensure_assistant_unchanged(&client, &approved)?;
                 Ok((text, Vec::new(), Vec::new()))
             }
         }
@@ -1322,7 +1397,7 @@ async fn run_ai_job(
                 sources,
                 web_sources,
             };
-            let saved = client.insert_ai_reply(&reply).await;
+            let saved = client.insert_ai_reply(&approved.access, &reply).await;
             {
                 let mut ai = desktop.ai.lock().expect("AI state");
                 match saved {
@@ -1391,6 +1466,7 @@ mod tests {
 
     fn fixture_approval(conversation_id: Uuid, id: Uuid) -> Approval {
         Approval {
+            access: AiAccess { revision: [Uuid::new_v4(), Uuid::new_v4()], messages: true, contacts: true, groups: true, attachments: true },
             id,
             conversation_id,
             assistant: StoredAssistant {
@@ -1407,14 +1483,11 @@ mod tests {
             files: vec![],
             attachments: vec![],
             task: AiTask::Selected,
-            #[cfg(full_client)]
             effort: None,
-            #[cfg(full_client)]
             authorized_chats: vec![],
         }
     }
 
-    #[cfg(full_client)]
     #[test]
     fn web_search_is_explicit_and_cannot_be_combined_with_local_context() -> Result<()> {
         let mut approved = fixture_approval(zibblu_core::ZIBBLU_ASSISTANT, Uuid::new_v4());
@@ -1590,6 +1663,39 @@ mod tests {
     }
 
     #[test]
+    fn ai_access_edit_cancels_inflight_and_prepared_work_across_windows() -> Result<()> {
+        let mut ai = AiState::default();
+        let view = Uuid::new_v4();
+        let chat = Uuid::new_v4();
+        let draft = Uuid::new_v4();
+        let prepared = Uuid::new_v4();
+        ai.views.insert(view, NormalView { conversation: chat, draft: Some(Draft {
+            id: draft, preparing: None, files: Vec::new(),
+            approval: Some(fixture_approval(chat, prepared)),
+        }) });
+        let job = Uuid::new_v4();
+        let invalidated = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = watch::channel(false);
+        ai.jobs.insert(job, ActiveAiJob {
+            id: job, prompt_id: job, conversation_id: chat,
+            provider: AiProvider::ManagedOpenai, phase: "downloading".into(),
+            status_text: String::new(), progress: None, error: None, created_at: 0,
+            cancelled: Arc::clone(&invalidated), cancel_notify: Arc::new(Notify::new()),
+            cancel_tx: tx, targets: Default::default(),
+        });
+        assert_eq!(ai.cancel_for_access_change(), vec![chat]);
+        assert!(*rx.borrow() && invalidated.load(Ordering::Acquire));
+        assert!(ai.consume(view, draft, prepared).is_err());
+        assert_eq!(ai.view(view)?.conversation, chat);
+        assert!(!ai.begin_saving(job));
+        assert!(ai.cancel_for_access_change().is_empty());
+        assert!(ensure_access_window("main").is_ok());
+        assert!(ensure_access_window("image-viewer").is_err());
+        assert!(ensure_access_window("private-invitation").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn ai_job_cancel_prevents_resurrection_and_preserves_other_chats() {
         let mut ai = AiState::default();
         let c1 = Uuid::new_v4();
@@ -1616,8 +1722,6 @@ mod tests {
                 cancelled: Arc::clone(&cancelled),
                 cancel_notify: Arc::new(Notify::new()),
                 cancel_tx: tx1,
-                #[cfg(full_client)]
-                access: None,
                 targets: [target].into_iter().collect(),
             },
         );
@@ -1636,8 +1740,6 @@ mod tests {
                 cancelled: Arc::new(AtomicBool::new(false)),
                 cancel_notify: Arc::new(Notify::new()),
                 cancel_tx: tx2,
-                #[cfg(full_client)]
-                access: None,
                 targets: Default::default(),
             },
         );

@@ -540,7 +540,6 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   }
 
   useEffect(() => {
-    if (!fullClient) return;
     const source = listen<[string, number]>("zibblu-source-open", ({ payload: [conversation, seq] }) => {
       const target = directory.conversations.find(chat => chat.id === conversation);
       if (!target || exclusivePrivateRoom(privateRooms, target)) {
@@ -551,8 +550,8 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
       setQuickProfile(undefined);
       setSourceFocus({ conversation, seq });
     });
-    const settings = listen("zibblu-open-builtin-settings", () => navigate("Settings", true));
-    return () => { void source.then(stop => stop()); void settings.then(stop => stop()); };
+    const settings = fullClient && listen("zibblu-open-builtin-settings", () => navigate("Settings", true));
+    return () => { void source.then(stop => stop()); if (settings) void settings.then(stop => stop()); };
   }, [directory.conversations, privateRooms, privateView]);
 
   const showPrivate = useCallback((id: string, conversation?: string | null) => {

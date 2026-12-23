@@ -36,13 +36,7 @@ pub(crate) struct AiTerms {
 }
 
 fn matches_terms(accepted: &str, english: &str, chinese: &str) -> bool {
-    if accepted.lines().eq(english.lines()) || accepted.lines().eq(chinese.lines()) {
-        return true;
-    }
-    // The previous installer put both headings before the two language bodies.
-    let mut english = english.lines();
-    let mut chinese = chinese.trim_start_matches('\u{feff}').lines();
-    accepted.lines().eq(english.next().into_iter().chain(chinese.next()).chain(english).chain(chinese))
+    accepted.lines().eq(english.lines()) || accepted.lines().eq(chinese.lines())
 }
 
 fn is_accepted(data: &Path) -> Result<bool> {
@@ -55,7 +49,7 @@ fn is_accepted(data: &Path) -> Result<bool> {
 }
 
 pub(crate) fn require_accepted(data: &Path) -> Result<()> {
-    ensure!(is_accepted(data)?, "Review and accept the current AI terms in AI settings before using AI.");
+    ensure!(is_accepted(data)?, "Open the main Zibblu window to see the current data notice before using AI.");
     Ok(())
 }
 
@@ -81,18 +75,24 @@ pub(crate) fn ai_terms(state: State<'_, Desktop>, language: Option<AppLanguage>)
 }
 
 #[tauri::command]
-pub(crate) fn ai_accept_terms(state: State<'_, Desktop>, text: String) -> CommandResult<()> {
-    let result = (|| -> Result<()> {
-        let (english, chinese) = terms();
-        let terms = [english, chinese].into_iter()
-            .find(|terms| text == terms.trim_start_matches('\u{feff}'))
-            .context("The AI terms changed. Review the current version.")?;
-        let mut file = tempfile::NamedTempFile::new_in(state.data_dir())?;
+pub(crate) fn ai_record_use(
+    window: tauri::WebviewWindow, state: State<'_, Desktop>, text: String,
+) -> CommandResult<()> {
+    Ok(record_use(state.data_dir(), window.label(), &text).context("Could not record AI terms acceptance")?)
+}
+
+fn record_use(data: &Path, window: &str, text: &str) -> Result<()> {
+    ensure!(window == "main", "Use the main window to view the AI notice.");
+    let (english, chinese) = terms();
+    let terms = [english, chinese].into_iter()
+        .find(|terms| text == terms.trim_start_matches('\u{feff}'))
+        .context("The AI terms changed. Review the current version.")?;
+    if !is_accepted(data)? {
+        let mut file = tempfile::NamedTempFile::new_in(data)?;
         file.write_all(terms.as_bytes())?;
-        file.persist(state.data_dir().join(ACCEPTED_FILE))?;
-        Ok(())
-    })();
-    Ok(result.context("Could not record AI terms acceptance")?)
+        file.persist(data.join(ACCEPTED_FILE))?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -125,6 +125,23 @@ mod tests {
     }
 
     #[test]
+    fn use_requires_the_current_notice_and_the_main_window() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        let data = profile.path();
+        let current = terms().1.trim_start_matches('\u{feff}');
+        for wrong in ["", LEGACY_TERMS, "read the text"] {
+            assert!(record_use(data, "main", wrong).is_err());
+        }
+        for secondary in ["settings", "about", "viewer", "chat-test"] {
+            assert!(record_use(data, secondary, current).is_err());
+        }
+        assert!(require_accepted(data).is_err());
+        record_use(data, "main", current)?;
+        record_use(data, "main", current)?;
+        require_accepted(data)
+    }
+
+    #[test]
     fn ios_acceptance_requires_its_own_current_disclosure() {
         for current in [IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS, ENGLISH_TERMS, CHINESE_TERMS] {
             assert!(!current.contains("your API key") && !current.contains("自配服务商"));
@@ -140,10 +157,10 @@ mod tests {
     #[test]
     fn missing_and_old_terms_fail_closed() -> Result<()> {
         let profile = tempfile::tempdir()?;
-        assert!(ENGLISH_TERMS.contains("Version 5") && ENGLISH_TERMS.contains("web search"));
-        assert!(CHINESE_TERMS.contains("第 5 版") && CHINESE_TERMS.contains("联网搜索"));
-        assert!(!ENGLISH_TERMS.contains("第 5 版"));
-        assert!(!CHINESE_TERMS.contains("Version 5"));
+        assert!(ENGLISH_TERMS.contains("Version 6") && ENGLISH_TERMS.contains("web search"));
+        assert!(CHINESE_TERMS.contains("第 6 版") && CHINESE_TERMS.contains("联网搜索"));
+        assert!(!ENGLISH_TERMS.contains("第 6 版"));
+        assert!(!CHINESE_TERMS.contains("Version 6"));
         assert!(require_accepted(profile.path()).is_err());
         let accepted = profile.path().join(ACCEPTED_FILE);
         fs::write(&accepted, "Zibblu Windows AI Terms and Privacy Notice · Version 1\n")?;
@@ -153,7 +170,7 @@ mod tests {
             fs::write(&accepted, terms)?;
             require_accepted(profile.path())?;
         }
-        for previous in [LEGACY_TERMS, &english.replace("Version 5", "Version 4"), &chinese.replace("第 5 版", "第 4 版")] {
+        for previous in [LEGACY_TERMS, &english.replace("Version 6", "Version 5"), &chinese.replace("第 6 版", "第 5 版")] {
             fs::write(&accepted, previous)?;
             assert!(require_accepted(profile.path()).is_err());
         }

@@ -224,7 +224,6 @@
   align-content: start; align-items: center;
 }
 .settings-detail[data-section="assistants"] > .settings-page-title { margin-inline: 0; grid-area: 1 / 1; }
-.settings-detail .ai-terms-link { grid-area: 1 / 2; margin: 0 0 13px auto; padding-inline: 7px; }
 .settings-detail > .ai-settings { width: 100%; grid-column: 1 / -1; min-width: 0; display: grid; gap: 26px; }
 .ai-provider-tabs { width: 100%; border-radius: 17px; }
 .ai-provider-tabs::before, .ai-provider-tabs .segmented-item { border-radius: 14px; }

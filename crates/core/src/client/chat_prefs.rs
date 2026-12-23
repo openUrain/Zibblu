@@ -493,7 +493,11 @@ mod tests {
         };
         client.insert_ai_prompt(&prompt).await?;
         assert_eq!(client.directory().await?.conversations[0].preview.as_deref(), Some("Private question"));
-        assert!(client.insert_ai_reply(&reply).await?);
+        let previous = client.ai_access().await?;
+        let access = client.change_ai_access(previous.revision, crate::AiData::Groups, false).await?;
+        assert!(client.insert_ai_reply(&previous, &reply).await.is_err());
+        assert!(client.list_ai_replies(conv).await?.is_empty());
+        assert!(client.insert_ai_reply(&access, &reply).await?);
         assert_eq!(client.directory().await?.conversations[0].preview.as_deref(), Some("Private answer"));
         let second_prompt = AiLocalPrompt { id: Uuid::new_v4(), ..prompt.clone() };
         client.insert_ai_prompt(&second_prompt).await?;
@@ -504,7 +508,7 @@ mod tests {
         assert!(client.list_ai_prompts(conv).await?.is_empty());
         assert_eq!(client.list_ai_replies(conv).await?, [reply.clone()]);
         client.delete_ai_reply_slot(conv, prompt.id).await?;
-        assert!(!client.insert_ai_reply(&reply).await?);
+        assert!(!client.insert_ai_reply(&access, &reply).await?);
         assert!(client.directory().await?.conversations[0].preview.is_none());
 
         let local = AiLocalPrompt { id: Uuid::new_v4(), conversation_id: ZIBBLU_ASSISTANT, ..prompt };
@@ -518,7 +522,7 @@ mod tests {
             }],
             ..reply
         };
-        assert!(client.insert_ai_reply(&web_reply).await?);
+        assert!(client.insert_ai_reply(&access, &web_reply).await?);
         client.set_conversation_pinned(ZIBBLU_ASSISTANT, true).await?;
         let update = client.local_update().await?;
         assert_eq!(update.directory.conversations.len(), 1);

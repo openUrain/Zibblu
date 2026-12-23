@@ -31,6 +31,9 @@
   padding-block: 12px clamp(22px, calc(100dvh - 452px), 56px);
 }
 .windows .signin-form:has(#confirm-password) { padding-bottom: 12px; }
+.windows .signin:has(+ .ai-use-notice) .signin-form:not(.signin-code) { padding-block: 7px; }
+.windows .signin:has(+ .ai-use-notice) :is(.signin-heading, .server-picker) { margin-bottom: 7px; }
+.windows .signin:has(+ .ai-use-notice) .signin-footer-links { margin-top: 6px; }
 .windows .signin-form > form { gap: 14px; }
 .windows .signin-form > form input { min-height: 38px; padding-block: 7px; }
 .windows .signin-form > form :is(.signin-submit, .saved-identity) { height: 40px; min-height: 40px; }

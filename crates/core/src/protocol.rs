@@ -96,6 +96,15 @@ pub struct Session {
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AiContextCheck {
+    /// Each ordinary chat is bound to the caller's last synced membership period.
+    pub chats: Vec<(Uuid, i64)>,
+    pub messages: Vec<i64>,
+    pub contacts: Vec<Uuid>,
+}
+
+#[derive(Serialize, Deserialize)]
 pub struct DeviceSession {
     pub user: User,
     pub device_id: Uuid,

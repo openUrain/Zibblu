@@ -83,17 +83,41 @@ impl Client {
         scope: AiScope,
     ) -> Result<Vec<AiContextMessage>> {
         self.ensure_open()?;
+        let access = self.ai_access().await?;
+        self.read_ai_context(&access, conversation, scope).await
+    }
+
+    pub async fn read_ai_context(&self, expected: &AiAccess, conversation: Uuid, scope: AiScope) -> Result<Vec<AiContextMessage>> {
         let now = self.server_now();
         let mut tx = self.db.begin().await?;
+        let access = self.ai_access_in_tx(&mut tx).await?;
+        ensure!(access == *expected, "AI data access changed. Ask again.");
         let joined_after = ensure_normal_chat(&mut tx, self.user.id, conversation).await?;
-        let messages =
-            scoped_context_messages(&mut tx, conversation, joined_after, scope, now).await?;
+        // Do not load stale content into AI while waiting for a remote recall
+        // or membership change to sync. Only local, visible sequence IDs go
+        // to the owning service. Never hold a SQLite transaction over HTTP.
+        let candidates = context_candidates(&access, &mut tx, conversation, joined_after, &scope, now).await?;
         tx.commit().await?;
+        if candidates.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.check_ai_context(expected, &[conversation], &candidates, &[]).await?;
+
+        let mut tx = self.db.begin().await?;
+        ensure!(self.ai_access_in_tx(&mut tx).await? == *expected, "AI data access changed. Ask again.");
+        ensure!(ensure_normal_chat(&mut tx, self.user.id, conversation).await? == joined_after,
+            "Conversation access changed. Ask again.");
+        let messages = checked_context_messages(
+            &access, &mut tx, conversation, joined_after, &scope, self.server_now(), &candidates,
+        ).await?;
+        tx.commit().await?;
+        self.check_ai_access(expected).await?;
         Ok(messages)
     }
 
     pub async fn is_attachment_cached_for_ai(
         &self,
+        expected: &AiAccess,
         conversation: Uuid,
         seq: i64,
         attachment: &Attachment,
@@ -104,6 +128,8 @@ impl Client {
         }
         let mut tx = self.db.begin().await?;
         let joined_after = ensure_normal_chat(&mut tx, self.user.id, conversation).await?;
+        ensure!(self.ai_access_in_tx(&mut tx).await? == *expected, "AI data access changed. Ask again.");
+        expected.require(AiData::Attachments)?;
         let ok = verify_message_attachment_in_tx(
             &mut tx,
             conversation,
@@ -118,7 +144,7 @@ impl Client {
         if !ok {
             return Ok(false);
         }
-        self.has_verified_media(
+        let cached = self.has_verified_media(
             conversation,
             seq,
             Some(attachment.id),
@@ -126,11 +152,14 @@ impl Client {
             &attachment.sha256,
             false,
         )
-        .await
+        .await?;
+        self.check_ai_access(expected).await?;
+        Ok(cached)
     }
 
     pub async fn fetch_authorized_attachment_for_ai(
         &self,
+        expected: &AiAccess,
         conversation: Uuid,
         seq: i64,
         attachment: &Attachment,
@@ -142,12 +171,14 @@ impl Client {
             media_store::is_valid_sha256(&attachment.sha256) && attachment.is_valid(),
             "This attachment has no valid integrity digest"
         );
+        expected.require(AiData::Attachments)?;
         let cancel_fut = cancel.notified();
         tokio::pin!(cancel_fut);
 
         // 1. Re-verify authorization, visibility, recall/deletion state, expiry, and attachment identity.
         {
             let mut tx = self.db.begin().await?;
+            ensure!(self.ai_access_in_tx(&mut tx).await? == *expected, "AI data access changed. Ask again.");
             let joined_after = ensure_normal_chat(&mut tx, self.user.id, conversation).await?;
             verify_message_attachment_in_tx(
                 &mut tx,
@@ -175,6 +206,7 @@ impl Client {
             .await?
             && size == attachment.size
         {
+            self.check_ai_access(expected).await?;
             let path_check = path.clone();
             let opened = tokio::task::spawn_blocking(move || -> Result<()> {
                 let meta = std::fs::symlink_metadata(&path_check)?;
@@ -187,6 +219,7 @@ impl Client {
             })
             .await?;
             if opened.is_ok() {
+                self.check_ai_access(expected).await?;
                 progress(attachment.size, attachment.size);
                 return Ok(AuthorizedAiAttachment::Cached(path));
             }
@@ -211,6 +244,7 @@ impl Client {
             progress(0, attachment.size);
 
             while offset < attachment.size {
+                self.check_ai_access(expected).await?;
                 let expected = (attachment.size - offset).min(CHUNK_SIZE) as usize;
                 let chunk = tokio::select! {
                     biased;
@@ -248,6 +282,7 @@ impl Client {
         self.ensure_ai_authorized(conversation, &[seq], &[(seq, attachment.clone())])
             .await?;
 
+        self.check_ai_access(expected).await?;
         let path = cleanup.disarm().expect("disarmed temp path");
         Ok(AuthorizedAiAttachment::Temporary {
             path,
@@ -266,8 +301,13 @@ impl Client {
         let now = self.server_now();
         let mut tx = self.db.begin().await?;
         let joined_after = ensure_normal_chat(&mut tx, self.user.id, conversation).await?;
+        let access = self.ai_access_in_tx(&mut tx).await?;
+        if !attachments.is_empty() { access.require(AiData::Attachments)?; }
+        if message_seqs.iter().any(|seq| !attachments.iter().any(|(file_seq, _)| file_seq == seq)) {
+            access.require(AiData::Messages)?;
+        }
         for &seq in message_seqs {
-            verify_visible_message_in_tx(&mut tx, conversation, joined_after, seq, now).await?;
+            verify_visible_message_in_tx(&mut tx, conversation, joined_after, seq, now, false).await?;
         }
         for (seq, attachment) in attachments {
             verify_message_attachment_in_tx(
@@ -297,6 +337,7 @@ pub(super) async fn ensure_normal_chat(
              json_each(chat.value, '$.members') AS member
          WHERE directory.id = 1
            AND json_extract(chat.value, '$.id') = ?1
+           AND NOT EXISTS (SELECT 1 FROM local_deleted_chats WHERE conversation_id = ?1)
            AND json_extract(member.value, '$.id') = ?2
          LIMIT 1",
     )
@@ -316,11 +357,15 @@ async fn verify_visible_message_in_tx(
     joined_after: Option<i64>,
     seq: i64,
     now: i64,
-) -> Result<Message> {
-    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "SELECT payload FROM inbox
-         WHERE seq = ",
-    );
+    attachment: bool,
+) -> Result<Option<Attachment>> {
+    // An authorization recheck needs only existence or the attachment's
+    // identity. Never hydrate text, sender, or previews to compare metadata.
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(if attachment {
+        "SELECT json_extract(payload, '$.attachment') FROM inbox WHERE seq = "
+    } else {
+        "SELECT NULL FROM inbox WHERE seq = "
+    });
     query.push_bind(seq);
     query
         .push(" AND conversation_id = ")
@@ -339,19 +384,9 @@ async fn verify_visible_message_in_tx(
         .push_bind(now)
         .push(")");
 
-    let payload: Option<String> = query.build_query_scalar().fetch_optional(db).await?;
-    let payload = payload.context("Some authorized messages are no longer available in the chat")?;
-    let message: Message =
-        serde_json::from_str(&payload).context("Could not read the authorized message")?;
-    ensure!(
-        !message.recalled && message.expired.is_none(),
-        "Some authorized messages are no longer available in the chat"
-    );
-    ensure!(
-        message.expires_at.is_none_or(|expires_at| expires_at > now),
-        "This content has expired and can no longer be sent to AI"
-    );
-    Ok(message)
+    let payload: Option<String> = query.build_query_scalar().fetch_optional(db).await?
+        .context("Some authorized messages are no longer available in the chat")?;
+    payload.as_deref().map(serde_json::from_str).transpose().context("Could not check the attachment")
 }
 
 async fn verify_message_attachment_in_tx(
@@ -362,29 +397,51 @@ async fn verify_message_attachment_in_tx(
     attachment: &Attachment,
     now: i64,
 ) -> Result<()> {
-    let message = verify_visible_message_in_tx(db, conversation, joined_after, seq, now).await?;
+    let current = verify_visible_message_in_tx(db, conversation, joined_after, seq, now, true).await?;
     ensure!(
-        message.attachment.as_ref() == Some(attachment),
+        current.as_ref() == Some(attachment),
         "Attachment metadata does not match the authorized message"
     );
     Ok(())
 }
 
-async fn scoped_context_messages(
-    db: &mut SqliteConnection,
+fn context_query(
+    access: &AiAccess,
     conversation: Uuid,
     joined_after: Option<i64>,
-    scope: AiScope,
+    scope: &AiScope,
     now: i64,
-) -> Result<Vec<AiContextMessage>> {
-    if matches!(scope, AiScope::Prompt) {
-        return Ok(Vec::new());
+    verified: Option<&[i64]>,
+) -> Result<(sqlx::QueryBuilder<'static, sqlx::Sqlite>, Option<usize>)> {
+    if let AiScope::Search(search) = scope {
+        access.require(if search.files_only { AiData::Attachments } else { AiData::Messages })?;
+        if search.sender.is_some() { access.require(AiData::Contacts)?; }
     }
-
-    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(
-        "SELECT payload FROM inbox
-         WHERE (json_type(payload, '$.text') = 'text' OR attachment_id IS NOT NULL)
-           AND coalesce(json_extract(payload, '$.recalled'), 0) = 0
+    // Filter and project in SQLite so that a mixed source cannot carry a
+    // denied attachment name or caption into search, preview or extraction.
+    let included = match scope {
+        // Search limits apply to the tool's own category. A page of recent
+        // files must not crowd out the latest text, even when both are on.
+        AiScope::Search(search) => (!search.files_only, search.files_only),
+        _ => (access.messages, access.attachments),
+    };
+    let (mut payload, available) = match included {
+        (true, true) => ("payload".to_owned(), "(json_type(payload, '$.text') = 'text' OR attachment_id IS NOT NULL)"),
+        (true, false) => ("json_remove(payload, '$.attachment')".to_owned(), "json_type(payload, '$.text') = 'text' AND length(json_extract(payload, '$.text')) > 0"),
+        (false, true) => ("json_remove(payload, '$.text')".to_owned(), "attachment_id IS NOT NULL"),
+        (false, false) => bail!("AI access to this data is off. Review AI data access in Settings."),
+    };
+    if !access.contacts { payload = format!("json_set({payload}, '$.sender.handle', '')"); }
+    let projection = if verified.is_some() { &payload } else { "seq" };
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!(
+        "SELECT {projection} FROM inbox WHERE seq > 0 AND {available}"
+    ));
+    if let Some(sequences) = verified {
+        query.push(" AND seq IN (SELECT value FROM json_each(")
+            .push_bind(serde_json::to_string(sequences)?).push("))");
+    }
+    query.push(
+        " AND coalesce(json_extract(payload, '$.recalled'), 0) = 0
            AND json_extract(payload, '$.expired') IS NULL
            AND (json_extract(payload, '$.expires_at') IS NULL OR json_extract(payload, '$.expires_at') > ",
     );
@@ -400,7 +457,6 @@ async fn scoped_context_messages(
         query.push(" AND seq > ").push_bind(cutoff);
     }
 
-    let newest_first = matches!(scope, AiScope::Search(_));
     let expected = match scope {
         AiScope::Prompt => unreachable!(),
         AiScope::Selected { sequences } => {
@@ -417,29 +473,26 @@ async fn scoped_context_messages(
             query.push(" AND seq IN (");
             let mut ids = query.separated(", ");
             for sequence in sequences {
-                ids.push_bind(sequence);
+                ids.push_bind(*sequence);
             }
             ids.push_unseparated(") ORDER BY json_extract(payload, '$.created_at'), seq");
             Some(count)
         }
         AiScope::Recent { limit } => {
             ensure!(
-                (1..=MAX_MESSAGES).contains(&limit),
+                (1..=MAX_MESSAGES).contains(limit),
                 "Choose up to 60 recent messages"
             );
             query
                 .push(" ORDER BY json_extract(payload, '$.created_at') DESC, seq DESC LIMIT ")
-                .push_bind(limit as i64);
+                .push_bind(*limit as i64);
             None
         }
         AiScope::Search(search) => {
             ensure!(search.query.len() <= MAX_AI_PROMPT_BYTES, "Search keyword is too long");
-            if search.files_only {
-                query.push(" AND attachment_id IS NOT NULL");
-            }
-            if let Some(sender) = search.sender {
+            if let Some(sender) = &search.sender {
                 query.push(" AND lower(json_extract(payload, '$.sender.handle')) = lower(")
-                    .push_bind(sender).push(")");
+                    .push_bind(sender.clone()).push(")");
             }
             if let Some(since) = search.since {
                 query.push(" AND json_extract(payload, '$.created_at') >= ").push_bind(since);
@@ -467,13 +520,40 @@ async fn scoped_context_messages(
         }
     };
 
+    Ok((query, expected))
+}
+
+async fn context_candidates(
+    access: &AiAccess,
+    db: &mut SqliteConnection,
+    conversation: Uuid,
+    joined_after: Option<i64>,
+    scope: &AiScope,
+    now: i64,
+) -> Result<Vec<i64>> {
+    if matches!(scope, AiScope::Prompt) {
+        return Ok(Vec::new());
+    }
+    let (mut query, expected) = context_query(access, conversation, joined_after, scope, now, None)?;
+    let ids: Vec<i64> = query.build_query_scalar().fetch_all(db).await?;
+    ensure!(expected.is_none_or(|count| ids.len() == count),
+        "Some selected messages are unavailable in this chat");
+    Ok(ids)
+}
+
+async fn checked_context_messages(
+    access: &AiAccess,
+    db: &mut SqliteConnection,
+    conversation: Uuid,
+    joined_after: Option<i64>,
+    scope: &AiScope,
+    now: i64,
+    verified: &[i64],
+) -> Result<Vec<AiContextMessage>> {
+    let (mut query, _) = context_query(access, conversation, joined_after, scope, now, Some(verified))?;
     let mut rows: Vec<String> = query.build_query_scalar().fetch_all(db).await?;
-    if let Some(count) = expected {
-        ensure!(
-            rows.len() == count,
-            "Some selected messages are unavailable in this chat"
-        );
-    } else if !newest_first {
+    ensure!(rows.len() == verified.len(), "Some selected messages are unavailable in this chat");
+    if matches!(scope, AiScope::Recent { .. }) {
         rows.reverse();
     }
 
@@ -481,6 +561,8 @@ async fn scoped_context_messages(
         .map(|row| {
             let message: Message =
                 serde_json::from_str(&row).context("Could not read a selected message")?;
+            ensure!(message.conversation_id == conversation && verified.contains(&message.seq),
+                "The selected context changed. Ask again.");
             ensure!(
                 !message.recalled && message.expired.is_none(),
                 "Some selected messages are unavailable in this chat"
@@ -511,10 +593,22 @@ async fn scoped_context_messages(
 mod tests {
     use super::*;
 
+    // Exercise both SQLite projections. The Online integration test covers
+    // fresh server authorization between these two queries.
+    async fn scoped_context_messages(
+        access: &AiAccess, db: &mut SqliteConnection, conversation: Uuid,
+        joined_after: Option<i64>, scope: AiScope, now: i64,
+    ) -> Result<Vec<AiContextMessage>> {
+        let ids = context_candidates(access, db, conversation, joined_after, &scope, now).await?;
+        if ids.is_empty() { return Ok(Vec::new()); }
+        checked_context_messages(access, db, conversation, joined_after, &scope, now, &ids).await
+    }
+
     async fn setup_schema(db: &mut SqliteConnection) -> Result<()> {
         sqlx::raw_sql(
             "CREATE TABLE inbox (seq INTEGER PRIMARY KEY, conversation_id TEXT, payload TEXT, attachment_id TEXT);
              CREATE TABLE hidden_messages (seq INTEGER PRIMARY KEY);
+             CREATE TABLE local_deleted_chats (conversation_id TEXT PRIMARY KEY);
              CREATE TABLE local_deleted_messages (seq INTEGER PRIMARY KEY, conversation_id TEXT, attachment_id TEXT);
              CREATE TABLE directory (id INTEGER PRIMARY KEY, payload TEXT NOT NULL);",
         )
@@ -550,6 +644,56 @@ mod tests {
             pending: None,
             local_file: false,
         }
+    }
+
+    #[tokio::test]
+    async fn search_limits_apply_after_projecting_the_requested_data_only() -> Result<()> {
+        use sqlx::Connection;
+        let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+        setup_schema(&mut db).await?;
+        let chat = Uuid::new_v4();
+        let user = User { id: Uuid::new_v4(), handle: "alice".into() };
+        let access = AiAccess {
+            revision: [Uuid::new_v4(), Uuid::new_v4()], messages: true, contacts: true, groups: true, attachments: true,
+        };
+        for seq in 1..=10 {
+            let attachment = Attachment {
+                id: Uuid::new_v4(), name: format!("{seq}.pdf"), kind: AttachmentKind::File,
+                size: 128, sha256: "a".repeat(64),
+            };
+            let caption = match seq {
+                1 => Some("caption"),
+                2 => Some(""),
+                _ => None,
+            };
+            let message = make_message(seq, chat, user.clone(), caption, Some(attachment.clone()), false, None);
+            sqlx::query("INSERT INTO inbox VALUES (?, ?, ?, ?)")
+                .bind(seq).bind(chat.to_string()).bind(serde_json::to_string(&message)?)
+                .bind(attachment.id.to_string()).execute(&mut db).await?;
+        }
+        let search = |files_only| AiScope::Search(AiSearch {
+            query: String::new(), sender: None, since: None, until: None, near: None, files_only,
+        });
+        let text = scoped_context_messages(&access, &mut db, chat, None, search(false), 100_000).await?;
+        assert_eq!(text.len(), 1);
+        assert_eq!(text[0].text.as_deref(), Some("caption"));
+        assert!(text[0].attachment.is_none());
+        let files = scoped_context_messages(&access, &mut db, chat, None, search(true), 100_000).await?;
+        assert_eq!(files.len(), 8);
+        assert!(files.iter().all(|msg| msg.text.is_none() && msg.attachment.is_some()));
+        // A new message arriving during the server check cannot replace a
+        // checked candidate, even if it sorts ahead of every earlier row.
+        let recent = AiScope::Recent { limit: 1 };
+        let ids = context_candidates(&access, &mut db, chat, None, &recent, 100_000).await?;
+        assert_eq!(ids, vec![10]);
+        let newer = make_message(11, chat, user, Some("newer"), None, false, None);
+        sqlx::query("INSERT INTO inbox VALUES (11, ?, ?, NULL)")
+            .bind(chat.to_string()).bind(serde_json::to_string(&newer)?).execute(&mut db).await?;
+        let checked = checked_context_messages(&access, &mut db, chat, None, &recent, 100_000, &ids).await?;
+        assert_eq!(checked[0].seq, 10);
+        sqlx::query("INSERT INTO hidden_messages VALUES (10)").execute(&mut db).await?;
+        assert!(checked_context_messages(&access, &mut db, chat, None, &recent, 100_000, &ids).await.is_err());
+        Ok(())
     }
 
     #[tokio::test]
@@ -623,8 +767,30 @@ mod tests {
             .execute(&mut db)
             .await?;
 
+        let access = AiAccess {
+            revision: [Uuid::new_v4(), Uuid::new_v4()], messages: true, contacts: true, groups: true, attachments: true,
+        };
+        let text_only = AiAccess { contacts: false, attachments: false, ..access };
+        let text = scoped_context_messages(&text_only, &mut db, chat, cutoff,
+            AiScope::Selected { sequences: vec![6] }, 100_000).await?;
+        assert!(text[0].attachment.is_none() && text[0].sender.is_empty());
+        assert_eq!(text[0].text.as_deref(), Some("adjacent text"));
+        assert!(scoped_context_messages(&text_only, &mut db, chat, cutoff,
+            AiScope::Selected { sequences: vec![5] }, 100_000).await.is_err());
+        let files_only = AiAccess { messages: false, ..access };
+        let files = scoped_context_messages(&files_only, &mut db, chat, cutoff,
+            AiScope::Selected { sequences: vec![6] }, 100_000).await?;
+        assert!(files[0].text.is_none() && files[0].attachment.is_some());
+        for (permissions, file_search) in [(&files_only, false), (&text_only, true)] {
+            let scope = AiScope::Search(AiSearch {
+                query: "hello".into(), sender: None, since: None, until: None, near: None, files_only: file_search,
+            });
+            assert!(scoped_context_messages(permissions, &mut db, chat, cutoff, scope, 100_000).await.is_err());
+        }
+
         // Selected [2] must NEVER pull in adjacent message 4 or attachment 5 or 6.
         let chosen = scoped_context_messages(
+            &access,
             &mut db,
             chat,
             cutoff,
@@ -639,6 +805,7 @@ mod tests {
 
         // Selecting [5] brings only attachment 5, not adjacent 6.
         let chosen_att = scoped_context_messages(
+            &access,
             &mut db,
             chat,
             cutoff,
@@ -654,6 +821,7 @@ mod tests {
         for forbidden in [1, 3, 7, 8, 9, 10] {
             assert!(
                 scoped_context_messages(
+                    &access,
                     &mut db,
                     chat,
                     cutoff,
@@ -671,21 +839,25 @@ mod tests {
         sqlx::query("UPDATE inbox SET payload = json_set(payload, '$.created_at', 5000) WHERE seq = 6")
             .execute(&mut db).await?;
         let latest = scoped_context_messages(
+            &access,
             &mut db, chat, cutoff, AiScope::Search(AiSearch {
                 query: String::new(), sender: None, since: Some(4000), until: Some(6000),
                 near: None, files_only: false,
             }), 100_000,
         ).await?;
-        assert_eq!(latest.iter().map(|message| message.seq).collect::<Vec<_>>(), vec![6, 5, 4]);
+        assert_eq!(latest.iter().map(|message| message.seq).collect::<Vec<_>>(), vec![6, 4]);
+        assert!(latest.iter().all(|message| message.attachment.is_none()));
         sqlx::query("UPDATE inbox SET payload = json_set(payload, '$.created_at', 4500) WHERE seq = 6")
             .execute(&mut db).await?;
-        let by_time = scoped_context_messages(&mut db, chat, cutoff, AiScope::Search(AiSearch {
-            query: String::new(), sender: None, since: Some(4500), until: Some(5000), near: None, files_only: false,
+        let by_time = scoped_context_messages(&access, &mut db, chat, cutoff, AiScope::Search(AiSearch {
+            query: String::new(), sender: None, since: Some(4500), until: Some(5000), near: None, files_only: true,
         }), 100_000).await?;
         assert_eq!(by_time.iter().map(|message| message.seq).collect::<Vec<_>>(), vec![5, 6]);
+        assert!(by_time.iter().all(|message| message.text.is_none()));
 
         // Recent respects cutoff and excludes recalled/expired/hidden/deleted while preserving attachments.
         let recent = scoped_context_messages(
+            &access,
             &mut db,
             chat,
             cutoff,
@@ -698,12 +870,12 @@ mod tests {
             vec![4, 6, 5]
         );
         assert!(
-            scoped_context_messages(&mut db, chat, cutoff, AiScope::Prompt, 100_000)
+            scoped_context_messages(&access, &mut db, chat, cutoff, AiScope::Prompt, 100_000)
                 .await?
                 .is_empty()
         );
         assert!(
-            scoped_context_messages(&mut db, chat, cutoff, AiScope::Recent { limit: 61 }, 100_000)
+            scoped_context_messages(&access, &mut db, chat, cutoff, AiScope::Recent { limit: 61 }, 100_000)
                 .await
                 .is_err()
         );
@@ -811,19 +983,31 @@ mod tests {
         .execute(&client.db)
         .await?;
 
-        assert!(client.is_attachment_cached_for_ai(chat, 1, &att).await?);
+        let first = client.ai_access().await?;
+        assert!(client.is_attachment_cached_for_ai(&first, chat, 1, &att).await?);
         let authorized = client
-            .fetch_authorized_attachment_for_ai(chat, 1, &att, Arc::new(Notify::new()), |_, _| {})
+            .fetch_authorized_attachment_for_ai(&first, chat, 1, &att, Arc::new(Notify::new()), |_, _| {})
             .await?;
         assert!(authorized.is_cached());
         client.ensure_ai_authorized(chat, &[1], &[(1, att.clone())]).await?;
+
+        let denied = client.change_ai_access(first.revision, AiData::Attachments, false).await?;
+        assert!(client.is_attachment_cached_for_ai(&denied, chat, 1, &att).await.is_err());
+        assert!(client.fetch_authorized_attachment_for_ai(&denied, chat, 1, &att, Arc::new(Notify::new()), |_, _| {}).await.is_err());
+        assert!(client.ensure_ai_authorized(chat, &[1], &[(1, att.clone())]).await.is_err());
+        let selected = client.ai_context_messages(chat, AiScope::Recent { limit: 3 }).await?;
+        assert!(selected.iter().all(|item| item.attachment.is_none()));
+        let restored = client.change_ai_access(denied.revision, AiData::Attachments, true).await?;
+        assert!(client.is_attachment_cached_for_ai(&first, chat, 1, &att).await.is_err());
+        assert!(client.fetch_authorized_attachment_for_ai(&first, chat, 1, &att, Arc::new(Notify::new()), |_, _| {}).await.is_err());
+        assert!(client.is_attachment_cached_for_ai(&restored, chat, 1, &att).await?);
 
         // Advance ONLY server_clock_offset past TTL without touching inbox payload.expired.
         client
             .server_clock_offset
             .fetch_add(120_000, std::sync::atomic::Ordering::Relaxed);
 
-        assert!(!client.is_attachment_cached_for_ai(chat, 1, &att).await?);
+        assert!(!client.is_attachment_cached_for_ai(&restored, chat, 1, &att).await?);
         assert!(
             client
                 .ai_context_messages(chat, AiScope::Selected { sequences: vec![1] })
@@ -838,7 +1022,7 @@ mod tests {
         );
         assert!(
             client
-                .fetch_authorized_attachment_for_ai(chat, 1, &att, Arc::new(Notify::new()), |_, _| {})
+                .fetch_authorized_attachment_for_ai(&restored, chat, 1, &att, Arc::new(Notify::new()), |_, _| {})
                 .await
                 .is_err()
         );

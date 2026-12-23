@@ -116,7 +116,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
   const busy = !!pending;
   const sendLabel = pending === "send" ? t("Sending question", "正在发送问题") : t("Send question", "发送问题");
   const [failure, setFailure] = useState("");
-  const terms = useAiTerms(() => setSearchTarget(undefined));
+  const requireAiNotice = useAiTerms();
   const openMenu = useMenu();
   const openEditMenu = useEditMenu();
   const menuAnchor = useMenuAnchor();
@@ -160,6 +160,15 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
     });
     return () => { current = false; void unlisten.then(stop => stop()); };
   }, [assistants]);
+
+  useEffect(() => {
+    const unlisten = listen("zibblu-ai-access-changed", () => {
+      requestScope.current += 1;
+      setAttachedIds([]);
+      setSearchTarget(undefined);
+    });
+    return () => { void unlisten.then(stop => stop()); };
+  }, []);
 
   useEffect(() => {
     discoverOrder.current += 1;
@@ -227,12 +236,8 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
     setDiscovering(true);
     setFailure("");
     try {
-      const resumeCatalog = () => {
-        if (!isCurrent()) return;
-        setPickerOpen(true);
-        void discover();
-      };
-      if (!await terms.requireAcceptance(isCurrent, resumeCatalog) || !isCurrent()) return;
+      await requireAiNotice();
+      if (!isCurrent()) return;
       const live = await ai.quota();
       if (!isCurrent()) return;
       setQuota(live);
@@ -265,7 +270,8 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
     setFailure("");
     setPending("send");
     try {
-      if (!await terms.requireAcceptance(isCurrent) || !isCurrent()) return;
+      await requireAiNotice();
+      if (!isCurrent()) return;
       setSearchTarget(undefined);
       await ai.startBuiltin(selection, trimmed,
         searchEnabled ? [] : attachedChats.map(chat => chat.id), searchEnabled);
@@ -476,7 +482,6 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
         </form>
       </div>
     </div>
-    {terms.dialog}
     {sharing && <ShareAiReply reply={sharing} members={[]} own={own.id} destinations={chats} close={() => setSharing(undefined)} published={async () => {
       await refresh(); setSharing(undefined);
     }} />}
