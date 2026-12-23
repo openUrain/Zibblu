@@ -22,10 +22,8 @@ pub(crate) fn init() -> TauriPlugin<Wry> {
                 api.register_android_plugin("com.zibblu.android", "ZibbluPlugin")?,
                 std::sync::Mutex::new(false),
             ));
-            Ok(())
-            });
-            handle.run_mobile_plugin::<()>("setAccountLinkReceiver", serde_json::json!({ "handler": callback }))?;
-            app.manage(Native(handle));
+            // The callback is installed lazily by install_account_link_receiver
+            // when an Account browser sign-in starts.
             Ok(())
         })
         .build()
