@@ -876,13 +876,6 @@ pub(crate) async fn ai_send(
     start_ai_job(app, &state, client, approved).await
 }
 
-fn ensure_current_assistant(client: &Client, assistant: &StoredAssistant) -> Result<()> {
-    ensure!(load_assistants(client.profile_dir())?.iter().any(|entry|
-        entry.info.provider == assistant.info.provider && entry.info.model == assistant.info.model
-            && entry.info.name == assistant.info.name), "The assistant configuration changed.");
-    Ok(())
-}
-
 async fn start_ai_job(
     app: AppHandle, state: &Desktop, client: Arc<Client>, approved: Approval,
 ) -> CommandResult<SentPrompt> {
@@ -1242,7 +1235,7 @@ async fn execute_ai_job(
         },
         || async {
             approved.check(&app.state::<Desktop>(), client, &[], &approved.message_seqs, &[]).await?;
-            ensure_current_assistant(client, &approved.assistant)?;
+            agent::ensure_assistant_unchanged(client, approved)?;
             client.ensure_ai_authorized(conversation_id, &approved.message_seqs, &granted).await?;
             ensure_available(&app.state::<Desktop>(), client, conversation_id, conversation_id).await
         },
@@ -1353,6 +1346,7 @@ async fn run_ai_job(
         crate::ai_terms::require_accepted(app.state::<Desktop>().data_dir())?;
         let quota = run_with_cancel(&mut cancel_rx, &cancelled, zibblu_core::AiQuota::load(&key)).await?;
         let live=quota.available_model(provider, &approved.assistant.info.model)?;
+        #[cfg(full_client)]
         if approved.task==AiTask::WebSearch {
             ensure!(live.capabilities.iter().any(|cap|cap=="web_search"),"Web search is unavailable for this model.");
         }
@@ -1379,7 +1373,7 @@ async fn run_ai_job(
                     &app, &client, job_id, &approved, &key, &cancelled, &cancel_notify, &mut cancel_rx,
                 ).await?;
                 approved.check(&app.state::<Desktop>(), &client, &[], &approved.message_seqs, &[]).await?;
-                ensure_current_assistant(&client, &approved.assistant)?;
+                agent::ensure_assistant_unchanged(&client, &approved)?;
                 Ok((text, Vec::new(), Vec::new()))
             }
         }

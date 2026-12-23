@@ -12,7 +12,7 @@ import type { FormEvent } from "react";
 import {
   ai, aiProviders, builtinAssistantId, familyModel, familyModels, hasCatalog, managedProviders, providerBrand, providerLabel,
 } from "./ai-api";
-import { requireAiNotice } from "./ai-terms";
+import { useAiTerms } from "./ai-terms";
 import type {
   AiAccess, AiData, AiFile, AiJob, AiPreview, AiPrompt, AiProvider, AiReply, AiScope, AiSource, Assistant,
 } from "./ai-api";
@@ -91,6 +91,7 @@ export function useAssistantDirectory() {
 type EditOperation = "test" | "save" | "remove";
 
 function AiDataAccess() {
+  const requireAiNotice = useAiTerms();
   const [access, setAccess] = useState<AiAccess>();
   const [pending, setPending] = useState<AiData>();
   const [failure, setFailure] = useState("");
@@ -213,6 +214,7 @@ function AssistantEditor({ provider, assistant, saved, busy, setBusy, quota, set
   busy?: EditOperation; setBusy: (operation?: EditOperation) => void;
 }) {
   const options = familyModels(quota, provider);
+  const requireAiNotice = useAiTerms();
   const [name, setName] = useState(assistant?.name ?? aiProviders[provider].name);
   const [model, setModel] = useState(assistant?.model ?? familyModel(quota, provider)?.id ?? aiProviders[provider].model);
   const offered = !!familyModel(quota, provider, model) && !!model;

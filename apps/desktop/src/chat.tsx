@@ -8,7 +8,7 @@ import { Fragment, useCallback, useContext, useEffect, useId, useLayoutEffect, u
 import type { FormEvent, KeyboardEvent, ReactNode } from "react";
 import { ai, assistantMention, builtinAssistantId, managed, providerBrand } from "./ai-api";
 import { listen } from "@tauri-apps/api/event";
-import { requireAiNotice } from "./ai-terms";
+import { useAiTerms } from "./ai-terms";
 import type { AiReply, Assistant } from "./ai-api";
 import type { ChatAiHistory } from "./chat-ai-history";
 import { AiHistoryNotice, AiJobBubble, AiPromptBubble, AiRequest, AiSources, AssistantMenu, builtinAssistantName, ProviderLogo, selectedText, ShareAiReply, useAiMessageMenu } from "./ai";
@@ -1095,6 +1095,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
   const [menu, setMenu] = useState(false);
   const [menuIndex, setMenuIndex] = useState(0);
   const [request, setRequest] = useState<{ id: string; assistant: Assistant; prompt: string; text: string }>();
+  const requireAiNotice = useAiTerms();
   const textarea = useRef<HTMLTextAreaElement>(null);
   const clipboardFileCheck = useRef<Promise<boolean> | undefined>(undefined);
   const menuId = useId();

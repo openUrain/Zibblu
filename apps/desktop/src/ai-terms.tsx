@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ai } from "./ai-api";
 import type { AiTerms } from "./ai-api";
 import { errorMessage } from "./api";
@@ -9,11 +9,14 @@ export const aiTermsLabel = () => t("AI terms and privacy", "AI 条款与隐私�
 
 let recording: Promise<void> | undefined;
 
-export async function requireAiNotice() {
-  await recording;
-  if (!(await ai.terms(appLanguage())).accepted) {
-    throw new Error(t("Open the main Zibblu window to see the current data notice before using AI.", "请先在 Zibblu 主窗口查看本版数据说明。"));
-  }
+export function useAiTerms() {
+  const language = appLanguage();
+  return useCallback(async () => {
+    await recording;
+    if (!(await ai.terms(language)).accepted) {
+      throw new Error(t("Open the main Zibblu window to see the current data notice before using AI.", "请先在 Zibblu 主窗口查看本版数据说明。"));
+    }
+  }, [language]);
 }
 
 // Mount only in the main window. Starting in the background, restoring a

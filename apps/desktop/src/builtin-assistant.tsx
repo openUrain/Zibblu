@@ -6,7 +6,7 @@ import { AiHistoryNotice, AiJobBubble, AiPromptBubble, AiSources, builtinAssista
 import { ai, aiProviders, builtinAssistantId, familyModels, hasCatalog, managed, managedProviders, providerLabel } from "./ai-api";
 import { PlatformQuotaView, limitMessage, modelLabel } from "./platform-quota";
 import type { PlatformQuota } from "./ai-api";
-import { requireAiNotice } from "./ai-terms";
+import { useAiTerms } from "./ai-terms";
 import type { AiReply, Assistant, BuiltinModel, BuiltinSelection } from "./ai-api";
 import type { ChatAiHistory } from "./chat-ai-history";
 import { errorMessage } from "./api";
@@ -116,6 +116,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
   const busy = !!pending;
   const sendLabel = pending === "send" ? t("Sending question", "正在发送问题") : t("Send question", "发送问题");
   const [failure, setFailure] = useState("");
+  const requireAiNotice = useAiTerms();
   const openMenu = useMenu();
   const openEditMenu = useEditMenu();
   const menuAnchor = useMenuAnchor();

@@ -481,14 +481,18 @@ fn cited_media_uses_an_authorized_parent_window() {
     assert_eq!(source_media_parent("main", target), "main");
 }
 
-fn ensure_assistant_unchanged(client: &Client, approved: &Approval) -> Result<()> {
+pub(super) fn ensure_assistant_unchanged(client: &Client, approved: &Approval) -> Result<()> {
     let assistant = &approved.assistant.info;
+    let builtin = approved.conversation_id == ZIBBLU_ASSISTANT;
+    let configured = load_assistants(client.profile_dir())?;
     assistant.provider.gateway_url()?;
-    if approved.conversation_id == ZIBBLU_ASSISTANT {
-        let configured = load_assistants(client.profile_dir())?;
-        return ensure_builtin_destination(client.profile_dir(), &configured, assistant.provider, &assistant.model);
+    if builtin {
+        return ensure_builtin_destination(client.profile_dir(),&configured,assistant.provider,&assistant.model);
     }
-    ensure_current_assistant(client, &approved.assistant)
+    ensure!(configured.into_iter().any(|stored|
+        stored.info.provider==assistant.provider && stored.info.model==assistant.model &&
+        stored.info.name==assistant.name), "The assistant configuration changed.");
+    Ok(())
 }
 
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {

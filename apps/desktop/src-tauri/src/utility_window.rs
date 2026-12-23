@@ -582,9 +582,11 @@ mod tests {
         assert!(allows(SETTINGS, "ai_change_data_access"));
         assert!(!allows(SETTINGS, "ai_record_use"));
         assert!(!allows(SERVER, "ai_change_data_access"));
-        assert!(allows(SETTINGS, "ai_platform_quota"));
-        assert!(!allows(SERVER, "ai_platform_quota"));
         assert!(!allows(SETTINGS, "submit_server"));
         assert!(allows(SETTINGS, "storage_stats"));
+        assert!(allows(SETTINGS, "ai_platform_quota"));
+        assert!(!allows(SERVER, "ai_platform_quota"));
+        assert!(!allows(SETTINGS, "ai_start_agent"));
+        assert!(!allows(SETTINGS, "ai_start_builtin"));
     }
 }
