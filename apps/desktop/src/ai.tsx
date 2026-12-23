@@ -90,7 +90,7 @@ export function useAssistantDirectory() {
 
 type EditOperation = "test" | "save" | "remove";
 
-function AiDataAccess() {
+function AiDataAccess({ official }: { official: boolean }) {
   const requireAiNotice = useAiTerms();
   const [access, setAccess] = useState<AiAccess>();
   const [pending, setPending] = useState<AiData>();
@@ -141,8 +141,11 @@ function AiDataAccess() {
   };
   return <section className="settings-group ai-data-access" aria-labelledby="ai-data-title">
     <header className="settings-group-head"><h2 id="ai-data-title">{t("AI data access", "AI 数据权限")}</h2></header>
-    <p className="muted">{t("Only when you ask, Zibblu can send relevant data to the chosen model provider. Private LAN chats are always excluded.",
-      "只有你主动提问时，才会向所选模型服务商发送相关内容。局域网私密聊天始终排除。")}</p>
+    <p className="muted">{official
+      ? t("Only when you ask, Zibblu can send relevant data to the chosen model provider. Private LAN chats are always excluded.",
+        "只有你主动提问时，才会向所选模型服务商发送相关内容。局域网私密聊天始终排除。")
+      : t("AI is unavailable on this server. These choices stay on this device. To use AI, sign in to Zibblu Online with openUrain Account.",
+        "当前服务器不提供 AI 服务。以下设置仅保存在本机。使用 AI 需通过 openUrain 账号登录 Zibblu 官方服务。")}</p>
     {!access && !failure && <p role="status">{t("Loading…", "正在读取…")}</p>}
     {access && (Object.keys(categories) as AiData[]).map(data => {
       const label = categories[data];
@@ -159,8 +162,11 @@ function AiDataAccess() {
       <p className="inline-error" role="alert">{failure}</p>
       <button type="button" className="button subtle small" onClick={refresh}>{actions.retry}</button>
     </div>}
-    <p className="muted">{t("Choices stay with this account on this device, even after signing in again. Changes stop current AI tasks here. Data already sent cannot be recalled.",
-      "选择保存在本机当前账号下，重新登录后仍然有效。修改会停止本机正在运行的 AI 任务，已发出的内容无法追回。")}</p>
+    <p className="muted">{official
+      ? t("Choices stay with this account on this device, even after signing in again. Changes stop current AI tasks here. Data already sent cannot be recalled.",
+        "选择保存在本机当前账号下，重新登录后仍然有效。修改会停止本机正在运行的 AI 任务，已发出的内容无法追回。")
+      : t("Revoking messages or attachments removes them from the local AI search index. Choices persist after signing in again. Private LAN chats are never indexed.",
+        "撤销消息或附件权限会移除相应的本机 AI 检索索引。重新登录后选择仍有效。局域网私密聊天始终不参与索引。")}</p>
   </section>;
 }
 
@@ -174,7 +180,7 @@ export function AssistantSettings({ server, assistants, loading, failure, retry,
   const preferred = managedProviders.find(id => familyModels(quota, id).some(m => m.id === quota?.default_model));
   const provider = selected ?? assistants[0]?.provider ?? preferred ?? managedProviders[0];
   const providers = managedProviders;
-  if (!official) return <p className="muted">{t("Sign in to Zibblu Online with openUrain Account to use AI.", "使用 openUrain 账号登录 Zibblu 在线服务后即可查看 AI 模型。")}</p>;
+  if (!official) return <AiDataAccess official={false} />;
   const assistant = assistants.find(entry => entry.provider === provider);
   return <>
     <section className="settings-group ai-settings">
@@ -204,7 +210,7 @@ export function AssistantSettings({ server, assistants, loading, failure, retry,
           }} />
       </>}
     </section>
-    <AiDataAccess />
+    <AiDataAccess official />
   </>;
 }
 
