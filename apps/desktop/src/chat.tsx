@@ -1306,7 +1306,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
       </div>}
       {assistant && !menu && <div className="ai-question-scope">
         <strong>{providerBrand(assistant.provider).label}{assistant.model_name && " · " + assistant.model_name}</strong>
-        <span>{t("Name another chat in quotes or use + to pick specific inputs.", "其他会话请写明「会话名」。点 + 可只发送选定内容。")}</span>
+        <span>{t("Type “chat @name” for another chat or use + to limit the selection.", "要查其他聊天，请写 会话「名称」。点 + 可只发送选定内容。")}</span>
       </div>}
       {ambiguous && <p className="inline-error" role="alert">{t("Two or more assistants share this name. Rename one in Settings.", "助理重名了，请在设置中修改名称。")}</p>}
       {menu && !waitingForAssistants && <AssistantMenu id={menuId} assistants={suggestions} active={menuIndex}

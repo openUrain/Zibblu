@@ -4,7 +4,7 @@ By using Zibblu you agree to these terms. This device records the current versio
 
 On this device, AI has ongoing, read-only access by default to ordinary messages, chat attachments, public contact names and handles, and group names and member counts available to your account. Revoke or restore each category in AI data access in Settings. Choices survive restarts and signing in again to this account. Manage other devices separately.
 
-Zibblu sends your question and retrieves relevant data only when you ask. In ordinary chats, assistants may search that chat and other ordinary chats you name in your question. To look up a contact or group, name it in the question. The file picker grants access only to the files you pick for this request.
+Zibblu sends your question and retrieves relevant data only when you ask. In ordinary chats, assistants may search that chat and other ordinary chats you name in your question. For example, write chat "Project" to search another chat, or contact @Alice or group "Project" for public details. The file picker grants access only to the files you pick for this request.
 
 Zibblu Assistant searches only the ordinary chats you attach to this question.
 
