@@ -857,7 +857,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
             setDraft={change => setDraft("private/" + privateId, previous => ({ text: change(previous.text) }))}
             back={backFromChat} showCode={showPrivateCode} onClosed={invalidated => privateClosed(privateId, viewSelection, invalidated)}
             switchMode={pairedPrivate && !exclusiveRoom ? returnToNormal : undefined} />
-          : builtinActive ? <BuiltinAssistant server={session.server} own={session.user} hidden={hidden} recalled={recalled} assistants={assistants} chats={directory.conversations}
+          : builtinActive ? <BuiltinAssistant key={session.server + "/" + session.user.id} server={session.server} own={session.user} hidden={hidden} recalled={recalled} assistants={assistants} chats={directory.conversations}
             {...aiHistory.history}
             settings={() => navigate("Settings", true)} refresh={refresh} back={() => setMobileChat(false)} />
           : active ? <ChatView key={active.id + ":" + (active.joined_after ?? "")} chat={active}

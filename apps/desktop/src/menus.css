@@ -26,11 +26,9 @@
   overflow-wrap: anywhere;
 }
 
-.app-menu-detail small, .builtin-popover-copy small,
+.app-menu-detail small,
 .ai-mention-option small, .signin-suggestions small { color: var(--menu-muted); }
 
-.builtin-family + .builtin-family { border-color: var(--menu-border); }
-.builtin-popover-divider { background: var(--menu-border); }
 .builtin-popover-item:hover:enabled, .ai-mention-option:hover:enabled,
 .media-split-options button:is(:hover, :focus-visible):enabled { background: var(--menu-hover); }
 

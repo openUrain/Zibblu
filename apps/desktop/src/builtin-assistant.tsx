@@ -2,10 +2,10 @@ import { listen } from "@tauri-apps/api/event";
 import { ArrowLeft, ChevronDown, MessageSquare, RefreshCw, Settings, X } from "./icons";
 import { Fragment, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
-import { AiHistoryNotice, AiJobBubble, AiPromptBubble, AiSources, builtinAssistantName, ProviderLogo, ShareAiReply, useAiMessageMenu } from "./ai";
+import { AiHistoryNotice, AiJobBubble, AiPromptBubble, AiSources, builtinAssistantName, ProviderLogo, ProviderTabs, ShareAiReply, useAiMessageMenu } from "./ai";
 import { ai, aiProviders, builtinAssistantId, familyModels, hasCatalog, managed, managedProviders, providerLabel } from "./ai-api";
 import { PlatformQuotaView, limitMessage, modelLabel } from "./platform-quota";
-import type { PlatformQuota } from "./ai-api";
+import type { AiProvider, PlatformQuota } from "./ai-api";
 import { useAiTerms } from "./ai-terms";
 import type { AiReply, Assistant, BuiltinModel, BuiltinSelection } from "./ai-api";
 import type { ChatAiHistory } from "./chat-ai-history";
@@ -23,6 +23,42 @@ import { RichMessage } from "./rich-message";
 import { windows } from "./window-chrome";
 
 const MAX_ATTACHED_CHATS = 8;
+
+export function modelEfforts(model?: PlatformQuota["models"][number]) {
+  const levels = ["none", "low", "medium", "high"].filter(level => model?.reasoning_efforts?.includes(level));
+  return levels.length ? ["auto", ...levels] : [];
+}
+
+export function AssistantModelChoices({ quota, selection, disabled, select }: {
+  quota: PlatformQuota; selection?: BuiltinSelection; disabled: boolean;
+  select: (choice: BuiltinSelection) => void;
+}) {
+  const [browsing, setBrowsing] = useState<AiProvider>();
+  const provider = browsing ?? selection?.provider
+    ?? managedProviders.find(id => familyModels(quota, id).some(m => m.id === quota.default_model))
+    ?? managedProviders.find(id => familyModels(quota, id).length) ?? managedProviders[0];
+  const choices = familyModels(quota, provider);
+  return <>
+    <ProviderTabs provider={provider} quota={quota} disabled={disabled} onChange={setBrowsing} />
+    <div className="builtin-popover-list" key={provider} role="group" aria-label={aiProviders[provider].label}>
+      {choices.map(item => {
+        const selected = selection?.provider === provider && selection.model === item.id;
+        return <button key={item.id} type="button" className="builtin-popover-item"
+          aria-pressed={selected} disabled={disabled || quota.ai_allowed === false}
+          onClick={() => select({ provider, model: item.id, effort: selected && selection.effort
+            && modelEfforts(item).includes(selection.effort) ? selection.effort : null })}>
+          <span className="builtin-popover-model-id" title={item.name}>{modelLabel(item, quota.default_model)}
+            {selected && !modelEfforts(item).length &&
+              <small>{t("Uses the model’s default thinking effort", "使用模型默认思考强度")}</small>}
+          </span>
+        </button>;
+      })}
+      {!choices.length && quota.ai_allowed !== false &&
+        <p className="builtin-popover-note" role="status">{t("No models available", "暂无可用模型")}</p>}
+    </div>
+    <PlatformQuotaView quota={quota} />
+  </>;
+}
 
 type ChatChoice = { id: string; label: string; detail?: string };
 const nameKey = (text: string) => text.normalize("NFKC").trim().replace(/\s+/g, " ").toLowerCase();
@@ -159,7 +195,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
       load();
     });
     return () => { current = false; void unlisten.then(stop => stop()); };
-  }, [assistants]);
+  }, [assistants, own.id, server]);
 
   useEffect(() => {
     discoverOrder.current += 1;
@@ -236,7 +272,6 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
       const live = await ai.quota();
       if (!isCurrent()) return;
       setQuota(live);
-      if (!live.models.length) setFailure(limitMessage(live) || t("No models available.", "暂无可用模型。"));
     } catch (error) {
       if (isCurrent()) {
         setQuota(undefined);
@@ -296,15 +331,16 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
     if (log.current && atBottom.current) log.current.scrollTop = log.current.scrollHeight;
   }, [prompts, replies, jobs]);
 
-  const hasEfforts = !!model?.efforts.length;
   const name = builtinAssistantName(remarks[builtinAssistantId]);
   const oversized = new TextEncoder().encode(question.trim()).length > 8192;
   const needsSetup = !retryHistory && !selection && timeline.length === 0;
   const active = selection && managed(selection.provider)
     ? familyModels(quota, selection.provider).find(item => item.id === selection.model) : undefined;
   const currentQuota = selection && managed(selection.provider) ? quota : undefined;
+  const efforts = modelEfforts(active);
+  const staleEffort = !!(active && selection?.effort && !efforts.includes(selection.effort));
   const unavailable = !!(selection && managed(selection.provider) &&
-    (!official || (currentQuota && (!active || currentQuota.paused || currentQuota.exhausted))));
+    (!official || staleEffort || (currentQuota && (!active || currentQuota.ai_allowed === false || currentQuota.paused || currentQuota.exhausted))));
   const label = selection
     ? active?.name ?? providerLabel(assistants, selection.provider)
     : t("Select model", "选择模型");
@@ -332,8 +368,8 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
             aria-haspopup="dialog" aria-expanded={pickerOpen} aria-controls={pickerOpen ? pickerId : undefined}
             disabled={busy} title={label} onClick={togglePicker}>
             {selection && <ProviderLogo provider={selection.provider} />}
-            <span className="builtin-model-label">{unavailable ? currentQuota?.exhausted || currentQuota?.paused
-              ? limitMessage(currentQuota) : t("Model unavailable", "模型暂不可用") : label}</span>
+            <span className="builtin-model-label">{unavailable ? currentQuota?.exhausted || currentQuota?.paused || currentQuota?.ai_allowed === false
+              ? limitMessage(currentQuota) : staleEffort ? t("Reselect model", "请重选模型") : t("Model unavailable", "模型暂不可用") : label}</span>
             <ChevronDown size={14} aria-hidden="true" />
           </button>
           {pickerOpen && <div id={pickerId} className="builtin-model-popover" role="dialog" aria-label={t("Model selection", "模型选择")}>
@@ -348,31 +384,13 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
                   </button>
                 </div>
               </div>
-              {quota && <>
-                <PlatformQuotaView quota={quota}/>
-                <div className="builtin-popover-list">
-                  {managedProviders.map(id => {
-                    const choices = familyModels(quota, id);
-                    if (!choices.length) return null;
-                    const label = providerLabel(assistants, id);
-                    return <div key={id} className="builtin-family" role="group" aria-label={label}>
-                      <div className="builtin-family-name"><ProviderLogo provider={id} decorative />{label}</div>
-                      <div className="builtin-family-models">{choices.map(item => {
-                        const selected = selection?.provider === id && selection.model === item.id;
-                        return <button key={item.id} type="button" className="builtin-popover-item"
-                          aria-pressed={selected} disabled={busy || discovering}
-                          onClick={() => {
-                            setPickerOpen(false);
-                            pickerButton.current?.focus({ preventScroll: true });
-                            if (!selected) void save({ provider: id, model: item.id, effort: null });
-                          }}>
-                          <span className="builtin-popover-model-id" title={item.name}>{modelLabel(item, quota.default_model)}</span>
-                        </button>;
-                      })}</div>
-                    </div>;
-                  })}
-                </div>
-              </>}
+              {quota && <AssistantModelChoices quota={quota} selection={selection} disabled={busy || discovering}
+                select={choice => {
+                  setPickerOpen(false);
+                  pickerButton.current?.focus({ preventScroll: true });
+                  if (choice.provider !== selection?.provider || choice.model !== selection.model
+                    || choice.effort !== selection.effort) void save(choice);
+                }} />}
             </div>
             {feedback}
           </div>}
@@ -425,6 +443,9 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
         </div>
         <form className="composer" onSubmit={event => void submit(event)}>
           {!pickerOpen && feedback}
+          {staleEffort && !failure && <p role="alert" className="inline-error">
+            {t("This effort is no longer available. Reselect the model to use its default.", "该思考强度已不可用。请重选模型以使用默认强度。")}
+          </p>}
           {oversized && <div className="inline-error" role="alert">{t("Question too long. Shorten it and try again.", "问题太长，请缩短后再发。")}</div>}
           <div className="composer-box">
             {attachedChats.length > 0 && <div className="builtin-attached-chats" role="list"
@@ -468,9 +489,10 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
               {provider && model && <WebSearchButton enabled={searchEnabled} supported={!!destination}
                 attached={!!attachedIds.length} busy={busy}
                 onToggle={() => setSearchTarget(searchEnabled ? undefined : destination)} />}
-              {hasEfforts && model && <ThinkingEffort key={model.selection.provider + "/" + model.selection.model}
-                efforts={model.efforts} effort={model.selection.effort} busy={busy}
-                save={effort => save({ ...model.selection, effort })} />}
+              {efforts.length > 0 && selection && !searchEnabled && !unavailable &&
+                <ThinkingEffort key={selection.provider + "/" + selection.model + "/" + efforts.join(",")}
+                  efforts={efforts} effort={selection.effort ?? "auto"} busy={busy}
+                  save={effort => save({ ...selection, effort: effort === "auto" ? null : effort })} />}
             </ComposerInput>
           </div>
         </form>

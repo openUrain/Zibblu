@@ -47,6 +47,14 @@ impl AiQuota {
 }
 
 impl PlatformModel {
+    pub fn check_effort(&self, effort: Option<&str>) -> Result<()> {
+        if let Some(level) = effort {
+            ensure!(valid_effort(level) && self.reasoning_efforts.iter().any(|item| item == level),
+                "Thinking effort unavailable. Select the model again.");
+        }
+        Ok(())
+    }
+
     pub fn require_tools(&self) -> Result<()> {
         ensure!(
             self.capabilities.iter().any(|s| s == "tools"),
@@ -93,8 +101,16 @@ pub(super) async fn quota(base: &Url, key: &str) -> Result<AiQuota> {
         .context("Invalid openUrain AI model list")
 }
 
-fn build(http: &Client, base: &Url, key: &str, body: Value) -> Result<Request> {
+fn valid_effort(level: &str) -> bool {
+    matches!(level, "none" | "low" | "medium" | "high")
+}
+
+fn build(http: &Client, base: &Url, key: &str, mut body: Value, effort: Option<&str>) -> Result<Request> {
     validate(base, key)?;
+    if let Some(level) = effort {
+        ensure!(valid_effort(level), "Unsupported thinking effort.");
+        body["reasoning_effort"] = json!(level);
+    }
     let payload = serde_json::to_vec(&body)?;
     ensure!(
         payload.len() <= BODY_LIMIT,
@@ -115,6 +131,7 @@ pub(super) fn selection(
     key: &str,
     model: &str,
     parts: &[AiInputPart],
+    effort: Option<&str>,
 ) -> Result<Request> {
     let content: Vec<_> = parts
         .iter()
@@ -138,6 +155,7 @@ pub(super) fn selection(
         json!({"model":model,"max_tokens":4096,"messages":[
             {"role":"system","content":INSTRUCTIONS},{"role":"user","content":content}
         ]}),
+        effort,
     )
 }
 
@@ -149,6 +167,7 @@ pub(super) fn agent_request(
     input: &[Value],
     tools: &[Value],
     require_tool: bool,
+    effort: Option<&str>,
 ) -> Result<Request> {
     let mut messages = Vec::new();
     for item in input {
@@ -182,7 +201,7 @@ pub(super) fn agent_request(
     } else {
         ensure!(!require_tool, "This request has no available tools.");
     }
-    build(http, base, key, body)
+    build(http, base, key, body, effort)
 }
 
 fn choice(bytes: &[u8]) -> Result<Value> {
@@ -312,6 +331,12 @@ mod tests {
         assert!(request.headers()["authorization"].is_sensitive());
         assert_eq!(request.headers()["idempotency-key"].to_str()?.len(), 32);
         let payload = body(&request);
+        assert!(payload.get("reasoning_effort").is_none());
+        let adjusted = provider.request_parts(&http, &base, "general", &key, &parts, Some("medium"))?;
+        assert_eq!(body(&adjusted)["reasoning_effort"], "medium");
+        for unsupported in ["auto", "max", ""] {
+            assert!(provider.request_parts(&http, &base, "general", &key, &parts, Some(unsupported)).is_err());
+        }
         assert!(!payload.to_string().contains(&key));
         assert!(!payload.to_string().contains("private-path"));
         assert_eq!(
@@ -324,11 +349,12 @@ mod tests {
                 &Url::parse("https://example.test/")?,
                 &key,
                 "general",
-                &parts
+                &parts,
+                None
             )
             .is_err()
         );
-        assert!(selection(&http, &base, "not-a-session", "general", &parts).is_err());
+        assert!(selection(&http, &base, "not-a-session", "general", &parts, None).is_err());
         assert!(
             AiProvider::OpenAi
                 .request_parts(&http, &base, "general", &key, &parts, None)
@@ -356,6 +382,13 @@ mod tests {
             }],
         ];
         let basic = live(&quota).available_model(AiProvider::ManagedDeepseek, "basic")?;
+        basic.check_effort(None)?;
+        assert!(basic.check_effort(Some("high")).is_err());
+        quota["models"][0]["reasoning_efforts"] = json!(["high", "low", "max"]);
+        let adjustable = live(&quota).available_model(AiProvider::ManagedDeepseek, "basic")?;
+        adjustable.check_effort(Some("high"))?;
+        assert!(adjustable.check_effort(Some("medium")).is_err());
+        assert!(adjustable.check_effort(Some("max")).is_err());
         assert!(basic.check_chunks(&chunks[..1]).is_ok());
         assert!(basic.check_chunks(&chunks).is_err());
         assert!(basic.require_tools().is_err());
@@ -436,8 +469,10 @@ mod tests {
             &replay,
             &tools,
             false,
+            Some("high"),
         )?;
         let payload = body(&request);
+        assert_eq!(payload["reasoning_effort"], "high");
         assert_eq!(
             payload["messages"][0]["tool_calls"][0]["function"]["name"],
             "search_files"

@@ -199,8 +199,34 @@ impl Relay {
     }
 
     async fn quota(&self, access: &Access) -> Result<AiQuota> {
-        self.request(access, self.http.get(format!("{BASE}/me")))
-            .await
+        let mut quota = self.request(access, self.http.get(format!("{BASE}/me"))).await?;
+        project_efforts(&mut quota);
+        Ok(quota)
+    }
+}
+
+// Gateway IDs are opaque. Only advertise the intersection of documented
+// provider levels and Gateway's chat contract for exact catalog names.
+fn project_efforts(quota: &mut AiQuota) {
+    const STANDARD: &[&str] = &["low", "medium", "high"];
+    const OPTIONAL: &[&str] = &["none", "low", "medium", "high"];
+    const TWO: &[&str] = &["low", "high"];
+    for model in &mut quota.models {
+        let levels: &[&str] = match (model.family.as_str(), model.name.as_str()) {
+            ("openai", "gpt-5.6" | "gpt-5.6-sol" | "gpt-5.5" | "gpt-5.5-2026-04-23"
+                | "gpt-5.4" | "gpt-5.4-2026-03-05" | "gpt-5.4-mini" | "gpt-5.4-mini-2026-03-17"
+                | "gpt-5.4-nano" | "gpt-5.4-nano-2026-03-17"
+                | "gpt-5.2" | "gpt-5.2-2025-12-11" | "gpt-5.1" | "gpt-5.1-2025-11-13") => OPTIONAL,
+            ("openai", "gpt-5" | "gpt-5-mini" | "gpt-5-nano" | "o3") => STANDARD,
+            ("deepseek", "deepseek-flash" | "deepseek-v4-pro") => TWO,
+            ("gemini", "gemini-3-pro-preview") => TWO,
+            ("gemini", "gemini-3-flash-preview" | "gemini-3.1-pro-preview" | "gemini-3.1-flash-lite"
+                | "gemini-2.5-flash-lite") => STANDARD,
+            ("grok", "grok-4.7" | "grok-4.6" | "grok-4.5") => STANDARD,
+            ("grok", "grok-4.3") => &["none", "low", "medium"],
+            _ => &[],
+        };
+        model.reasoning_efforts = levels.iter().map(|level| (*level).to_owned()).collect();
     }
 }
 
@@ -225,7 +251,7 @@ fn prepare(payload: &[u8], quota: &AiQuota) -> Result<Vec<u8>> {
     if body.as_object().ok_or_else(invalid)?.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "messages" | "model" | "max_tokens" | "tools" | "tool_choice"
+            "messages" | "model" | "max_tokens" | "tools" | "tool_choice" | "reasoning_effort"
         )
     }) || body["messages"].as_array().is_none_or(Vec::is_empty)
     {
@@ -238,6 +264,11 @@ fn prepare(payload: &[u8], quota: &AiQuota) -> Result<Vec<u8>> {
         .ok_or_else(invalid)?;
     if body.get("tools").is_some() && !model.capabilities.iter().any(|s| s == "tools") {
         return Err(invalid());
+    }
+    if let Some(level) = body.get("reasoning_effort") {
+        if !model.reasoning_efforts.iter().any(|item| Some(item.as_str()) == level.as_str()) {
+            return Err(invalid());
+        }
     }
     let limit = body["max_tokens"]
         .as_u64()
@@ -425,6 +456,47 @@ async fn dispatch(
             "role":"assistant","content":choice["message"]["content"],"tool_calls":choice["message"]["tool_calls"]
         }}]}),
     ))
+}
+
+#[cfg(test)]
+mod effort_tests {
+    use super::*;
+
+    #[test]
+    fn relay_binds_adjustable_effort_to_the_live_model_and_rejects_unknown_levels() {
+        let mut quota: AiQuota = serde_json::from_value(json!({
+            "used_percent":1,"reserved_percent":0,"reset_at":"2026-12-21T00:00:00+08:00",
+            "paused":false,"exhausted":false,"ai_allowed":true,
+            "models":[
+                {"id":"opaque","name":"gpt-5.4-mini-2026-03-17","family":"openai","capabilities":[],"max_output":512},
+                {"id":"gpt-5.4-mini","name":"Custom","family":"openai","capabilities":[],"max_output":256},
+                {"id":"third","name":"gpt-5.4-mini","family":"gemini","capabilities":[],"max_output":512},
+                {"id":"fourth","name":"deepseek-v4-pro","family":"deepseek","capabilities":[],"max_output":512}
+            ]
+        })).unwrap();
+        let make = |id: &str, level: Value| json!({
+            "model":id, "messages":[{"role":"user","content":"synthetic"}],
+            "max_tokens":4096, "reasoning_effort":level
+        }).to_string();
+        project_efforts(&mut quota);
+        let projected = &mut quota;
+        assert_eq!(projected.models[0].reasoning_efforts, ["none","low","medium","high"]);
+        assert!(projected.models[1].reasoning_efforts.is_empty());
+        assert!(projected.models[2].reasoning_efforts.is_empty());
+        assert_eq!(projected.models[3].reasoning_efforts, ["low","high"]);
+        let body = prepare(make("opaque", json!("medium")).as_bytes(), projected).ok().unwrap();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(body["reasoning_effort"], "medium");
+        assert_eq!(body["max_tokens"], 512);
+        for id in ["gpt-5.4-mini","third","fourth","not-in-catalog"] {
+            assert!(prepare(make(id, json!("medium")).as_bytes(), projected).is_err());
+        }
+        for invalid in [json!(null), json!("max"), json!("auto"), json!({"level": "high"})] {
+            assert!(prepare(make("opaque", invalid).as_bytes(), projected).is_err());
+        }
+        projected.ai_allowed = Some(false);
+        assert!(prepare(make("opaque", json!("high")).as_bytes(), projected).is_err());
+    }
 }
 
 #[cfg(all(test, unix))]

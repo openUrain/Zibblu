@@ -89,8 +89,7 @@ impl AiProvider {
             "AI retrieval reached its context limit. Ask a narrower question.");
         let http = provider_client(Duration::from_secs(120))?;
         ensure!(self.is_managed(), "Choose an openUrain AI model.");
-        ensure!(effort.is_none(), "Unsupported thinking effort.");
-        let request = gateway::agent_request(&http, base, key, model, input, tools, require_tool)?;
+        let request = gateway::agent_request(&http, base, key, model, input, tools, require_tool, effort)?;
         let response = http.execute(request).await.map_err(|_| anyhow::anyhow!("Could not reach openUrain AI"))?;
         gateway::turn(&response_body(response).await?, tools, require_tool)
     }
@@ -106,8 +105,7 @@ impl AiProvider {
     ) -> Result<Request> {
         ensure!(!parts.is_empty(), "AI request requires at least one input part");
         ensure!(self.is_managed(), "Choose an openUrain AI model.");
-        ensure!(effort.is_none(), "Unsupported thinking effort.");
-        gateway::selection(http, base, key, model, parts)
+        gateway::selection(http, base, key, model, parts, effort)
     }
 }
 

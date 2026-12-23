@@ -156,6 +156,7 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["AI is busy. Try again later.", "请稍后再试。"],
   ["The weekly AI limit has been reached.", "当前可用额度不足。", "Not enough quota available."],
   ["This model is no longer available. Refresh the model list.", "请重新选择模型。", "Choose a model again."],
+  ["Thinking effort unavailable. Select the model again.", "该思考强度已不可用，请重新选择模型。", "Thinking effort unavailable. Select the model again."],
   ["Select a model with retrieval support for this task.", "请选择支持检索的模型。"],
   ["Select a model that supports the attached files.", "这个模型不支持所选附件。", "This model doesn't support these files."],
   ["Invalid openUrain AI model list", "模型暂不可用。", "Models are unavailable."],

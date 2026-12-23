@@ -19,6 +19,7 @@ const vite = await createServer({
 after(() => vite.close());
 const { ComposerInput } = await vite.ssrLoadModule("/src/composer-input.tsx");
 const { ThinkingEffort, effortPosition } = await vite.ssrLoadModule("/src/thinking-effort.tsx");
+const { AssistantModelChoices, modelEfforts } = await vite.ssrLoadModule("/src/builtin-assistant.tsx");
 const { WebSearchButton, WebSources } = await vite.ssrLoadModule("/src/assistant-web.tsx");
 const { applyAppLanguage, forwardNotice } = await vite.ssrLoadModule("/src/locale.ts");
 const attach = { label: "Attach", disabled: false, expanded: true, onClick() {} };
@@ -80,15 +81,43 @@ test("thinking controls show real provider levels and no controls for unsupporte
   applyAppLanguage("en");
   const openai = display(["low", "medium", "high"], "medium");
   assert.match(openai, /Thinking effort · Medium/);
+  assert.match(openai, /<output[^>]*>Thinking effort · Medium<\/output>.*role="slider"/);
   assert.match(openai, /role="slider".*aria-valuemax="3".*aria-valuenow="2".*aria-valuetext="Medium"/);
   assert.doesNotMatch(openai, /Instant|type="range"/);
   applyAppLanguage("zh-CN");
   const deepseek = display(["low", "high", "max"], "high");
   assert.match(deepseek, /思考强度 · 高/);
+  assert.match(deepseek, /<output[^>]*>思考强度 · 高<\/output>.*role="slider"/);
   assert.equal(deepseek.match(/<i /g)?.length, 3);
   assert.match(deepseek, /aria-valuetext="高"/);
   assert.match(display(["low", "high", "max"], "max"), /aria-valuetext="最高"/);
   assert.doesNotMatch(deepseek, /即时|>中</);
+});
+
+test("assistant model chooser lists one vendor's live choices above the shared weekly usage", () => {
+  applyAppLanguage("en");
+  const quota = { used_percent: 27, reset_at: "2026-12-28T00:00:00+08:00", default_model: "b", models: [
+    { family: "openai", name: "Active model", id: "a" }, { family: "gemini", name: "Other vendor", id: "b" },
+  ] };
+  const render = (selection, data = quota) => renderToStaticMarkup(h(AssistantModelChoices, {
+    quota: data, selection, disabled: false, select() {},
+  }));
+  const html = render({ provider: "managed_openai", model: "a" });
+  assert.equal(html.match(/type="radio"/g)?.length, 4);
+  assert.match(html, /ai-provider-tabs.*OpenAI.*aria-pressed="true".*Active model.*Weekly usage.*27%/);
+  assert.match(html, /default thinking effort/);
+  assert.doesNotMatch(html, /Other vendor/);
+  assert.match(render(undefined), /Other vendor · Default/);
+  assert.match(render(undefined, { ...quota, models: [] }), /No models available/);
+  assert.match(render(undefined, { ...quota, ai_allowed: false }), /not authorized/);
+});
+
+test("only supported effort levels are selectable and default omits the Gateway field", () => {
+  assert.deepEqual(modelEfforts(undefined), []);
+  assert.deepEqual(modelEfforts({}), []);
+  assert.deepEqual(modelEfforts({ reasoning_efforts: ["max", "custom"] }), []);
+  assert.deepEqual(modelEfforts({ reasoning_efforts: ["high", "low", "high", "max"] }), ["auto", "low", "high"]);
+  assert.deepEqual(modelEfforts({ reasoning_efforts: ["none", "medium"] }), ["auto", "none", "medium"]);
 });
 
 test("a web search stays unavailable when a chat is attached or the provider is busy or unsupported", () => {

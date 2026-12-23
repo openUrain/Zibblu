@@ -5,6 +5,8 @@ import { useDelayedStatus } from "./use-delayed-status";
 
 function effortLabel(value: string) {
   switch (value) {
+    case "auto": return t("Model default", "模型默认");
+    case "none": return t("Off", "关闭");
     case "low": return t("Low", "低");
     case "medium": return t("Medium", "中");
     case "high": return t("High", "高");
@@ -39,6 +41,8 @@ export function ThinkingEffort({ efforts, effort, busy, save }: {
 }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
+  const slider = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLDivElement>(null);
   const rail = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointer: number; position: number } | null>(null);
   const [preview, setPreview] = useState<number>();
@@ -85,40 +89,42 @@ export function ThinkingEffort({ efforts, effort, busy, save }: {
       {slow ? <LoaderCircle className="preview-spinner" size={18} aria-hidden="true" />
         : <Gauge degrees={rotation} />}
     </button>
-    <div className="builtin-effort-popover" id={id} popover="auto" role="slider" tabIndex={0}
-      aria-label={label} aria-valuemin={1} aria-valuemax={efforts.length} aria-valuenow={index + 1}
-      aria-valuetext={value} aria-disabled={locked} data-dragging={preview !== undefined || undefined}
+    <div className="builtin-effort-popover" id={id} popover="auto" role="group" ref={card}
+      aria-label={label} data-dragging={preview !== undefined || undefined}
       onToggle={event => {
-        if (event.newState === "open") event.currentTarget.focus({ preventScroll: true });
+        if (event.newState === "open") slider.current?.focus({ preventScroll: true });
         else cancel();
-      }}
-      onBlur={cancel} onPointerDown={move} onPointerMove={move}
-      onPointerCancel={cancel} onLostPointerCapture={event => { if (drag.current?.pointer === event.pointerId) cancel(); }}
-      onPointerUp={event => {
-        if (drag.current?.pointer !== event.pointerId) return;
-        move(event);
-        commit(Math.round(drag.current.position));
-      }}
-      onKeyDown={event => {
-        const key = event.key;
-        if (key === "Enter" || key === "Escape" || key === " ") {
-          event.preventDefault();
-          cancel();
-          event.currentTarget.hidePopover();
-          trigger.current?.focus({ preventScroll: true });
-          return;
-        }
-        const step = key === "ArrowUp" || key === "ArrowRight" ? 1 : key === "ArrowDown" || key === "ArrowLeft" ? -1 : 0;
-        if (!step && key !== "Home" && key !== "End") return;
-        event.preventDefault();
-        commit(key === "Home" ? 0 : key === "End" ? last : index + step);
       }}>
-      <div ref={rail} className="effort-rail" aria-hidden="true">
-        <div className="effort-fill" style={{ width: fraction * 100 + "%" }} />
-        {efforts.map((item, i) => <i key={item} className={i <= position ? "passed" : undefined}
-          style={{ left: (last ? i / last : .5) * 100 + "%" }} />)}
-        <div className="effort-knob" style={{ left: fraction * 100 + "%" }}>
-          <span>{value}</span>
+      <output aria-hidden="true">{title}</output>
+      <div className="effort-slider" ref={slider} role="slider" tabIndex={0}
+        aria-label={label} aria-valuemin={1} aria-valuemax={efforts.length} aria-valuenow={index + 1}
+        aria-valuetext={value} aria-disabled={locked}
+        onBlur={cancel} onPointerDown={move} onPointerMove={move}
+        onPointerCancel={cancel} onLostPointerCapture={event => { if (drag.current?.pointer === event.pointerId) cancel(); }}
+        onPointerUp={event => {
+          if (drag.current?.pointer !== event.pointerId) return;
+          move(event);
+          commit(Math.round(drag.current.position));
+        }}
+        onKeyDown={event => {
+          const key = event.key;
+          if (key === "Enter" || key === "Escape" || key === " ") {
+            event.preventDefault();
+            cancel();
+            card.current?.hidePopover();
+            trigger.current?.focus({ preventScroll: true });
+            return;
+          }
+          const step = key === "ArrowUp" || key === "ArrowRight" ? 1 : key === "ArrowDown" || key === "ArrowLeft" ? -1 : 0;
+          if (!step && key !== "Home" && key !== "End") return;
+          event.preventDefault();
+          commit(key === "Home" ? 0 : key === "End" ? last : index + step);
+        }}>
+        <div ref={rail} className="effort-rail" aria-hidden="true">
+          <div className="effort-fill" style={{ width: fraction * 100 + "%" }} />
+          {efforts.map((item, i) => <i key={item} className={i <= position ? "passed" : undefined}
+            style={{ left: (last ? i / last : .5) * 100 + "%" }} />)}
+          <div className="effort-knob" style={{ left: fraction * 100 + "%" }} />
         </div>
       </div>
     </div>

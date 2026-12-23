@@ -94,6 +94,7 @@ pub(crate) fn allows(label: &str, command: &str) -> bool {
                 | "ai_terms"
                 | "ai_accept_terms"
                 | "ai_assistants"
+                | "ai_platform_quota"
                 | "ai_save_assistant"
                 | "ai_remove_assistant"
                 | "preview_image_bytes"
@@ -578,5 +579,9 @@ mod tests {
         assert!(!allows(SERVER, "settings_data"));
         assert!(!allows(SETTINGS, "submit_server"));
         assert!(allows(SETTINGS, "storage_stats"));
+        assert!(allows(SETTINGS, "ai_platform_quota"));
+        assert!(!allows(SERVER, "ai_platform_quota"));
+        assert!(!allows(SETTINGS, "ai_start_agent"));
+        assert!(!allows(SETTINGS, "ai_start_builtin"));
     }
 }

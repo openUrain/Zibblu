@@ -30,6 +30,6 @@ export function PlatformQuotaView({ quota }: { quota: PlatformQuota }) {
     <div><span>{label}</span><strong>{quota.used_percent}%</strong></div>
     <progress max={100} value={Math.min(100, quota.used_percent)} aria-label={label}/>
     <small>{t("Resets", "下次重置")} {reset} {t("Beijing time", "北京时间")}</small>
-    {(quota.exhausted || quota.paused) && <span role="status">{limitMessage(quota)}</span>}
+    {(quota.ai_allowed === false || quota.exhausted || quota.paused) && <span role="status">{limitMessage(quota)}</span>}
   </div>;
 }
