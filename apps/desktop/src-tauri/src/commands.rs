@@ -57,6 +57,7 @@ pub(crate) struct Desktop {
     #[cfg(desktop)]
     pub(crate) image_window: Mutex<Option<crate::image_viewer::EditorLayout>>,
     last_sync_revision: std::sync::atomic::AtomicI64,
+    saved_identity: StdMutex<Option<(User, Option<String>)>>,
     #[cfg(desktop)]
     pub(crate) qr_sign_in: Mutex<Option<crate::qr_sign_in::Pending>>,
 }
@@ -153,6 +154,7 @@ impl Desktop {
             #[cfg(desktop)]
             image_window: Mutex::new(None),
             last_sync_revision: std::sync::atomic::AtomicI64::new(0),
+            saved_identity: StdMutex::new(None),
             #[cfg(desktop)]
             qr_sign_in: Mutex::new(None),
         }
@@ -274,12 +276,15 @@ impl Desktop {
         self.data.join("webview")
     }
 
-    fn remember(&self, client: &Client, avatar: Option<Vec<u8>>) -> anyhow::Result<()> {
+    fn remember(
+        &self, client: &Client, display_name: Option<String>, avatar: Option<Vec<u8>>,
+    ) -> anyhow::Result<()> {
         saved_session::save(
             &self.data,
             SavedSession {
                 account: SavedAccount {
-                    user: client.user.clone(),
+                    user: client.current_user(),
+                    display_name,
                     server: client.server().into(),
                     avatar,
                 },
@@ -288,12 +293,48 @@ impl Desktop {
         )
     }
 
+    // Update only the display metadata of an existing saved session. Do not
+    // recreate a forgotten sign-in or overwrite a newer public ID on avatar load.
+    fn update_saved_account(&self, client: &Client, update: impl FnOnce(&mut SavedAccount) -> bool) -> anyhow::Result<()> {
+        if let Some(mut saved) = saved_session::find(&self.data, client.server(), client.user.id)?
+            && update(&mut saved.account)
+        {
+            saved_session::save(&self.data, saved)?;
+        }
+        Ok(())
+    }
+
+    // Called under the active session lock. Polling must not unseal the store on every sync.
+    fn remember_identity(&self, client: &Client, display_name: Option<String>) {
+        let identity = (client.current_user(), display_name);
+        let mut last = self.saved_identity.lock().expect("saved identity");
+        if last.as_ref() == Some(&identity) {
+            return;
+        }
+        let result = self.update_saved_account(client, |account| {
+            if account.user == identity.0 && account.display_name == identity.1 {
+                return false;
+            }
+            account.user = identity.0.clone();
+            account.display_name.clone_from(&identity.1);
+            true
+        });
+        if result.is_ok() {
+            *last = Some(identity);
+        } else {
+            eprintln!("Could not update the saved sign-in.");
+        }
+    }
+
     pub(crate) async fn remember_avatar(&self, client: &Arc<Client>, avatar: Vec<u8>) {
         let session = self.session.lock().await;
         if session
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, client))
-            && self.remember(client, Some(avatar)).is_err()
+            && self.update_saved_account(client, |account| {
+                account.avatar = Some(avatar);
+                true
+            }).is_err()
         {
             eprintln!("Could not update the saved account avatar.");
         }
@@ -307,7 +348,7 @@ impl Desktop {
         notice: Option<&'static str>,
     ) -> SignedIn {
         let result = SignedIn {
-            user: client.user.clone(),
+            user: client.current_user(),
             server: client.server().into(),
             notice: notice.or_else(|| {
                 client.device_re_registered().then_some(
@@ -396,6 +437,7 @@ impl Desktop {
         }
         self.video_exports.cancel_all().await;
         self.ai.lock().expect("AI state").clear();
+        *self.saved_identity.lock().expect("saved identity") = None;
         self.last_sync_revision
             .store(0, std::sync::atomic::Ordering::Relaxed);
         let workers = std::mem::take(&mut *self.session_workers.lock().await);
@@ -688,7 +730,7 @@ pub(crate) async fn preferences(
     #[cfg(target_os = "android")]
     let active_session = if window.label() == "main" {
         state.session.lock().await.as_ref().map(|client| SignedIn {
-            user: client.user.clone(),
+            user: client.current_user(),
             server: client.server().to_owned(),
             notice: None,
         })
@@ -915,17 +957,15 @@ impl Desktop {
             .update_preferences(|value| value.server = client.server().into())
             .is_ok();
         let notice = if cfg!(any(full_client, target_os = "ios")) {
+            let cached = client.cached_profile(client.user.id).await;
+            let display_name = cached.as_ref().and_then(|card| card.profile.display_name.clone());
             let avatar = async {
-                let version = client
-                    .cached_profile(client.user.id)
-                    .await?
-                    .profile
-                    .avatar?;
+                let version = cached?.profile.avatar?;
                 let bytes = client.cached_profile_image(client.user.id, version).await?;
                 crate::images::saved_avatar(&bytes).ok()
             }
             .await;
-            if (address_saved || cfg!(desktop)) && self.remember(&client, avatar).is_ok() {
+            if (address_saved || cfg!(desktop)) && self.remember(&client, display_name, avatar).is_ok() {
                 (!address_saved).then_some("The server address could not be saved.")
             } else if saved_session::remove(&self.data, client.server(), client.user.id).is_ok() {
                 Some("This sign-in could not be saved for next time.")
@@ -970,10 +1010,11 @@ pub(crate) async fn restore_session(
     if selected != saved.account.server {
         return Err(invalid_saved_session());
     }
-    let client = match Client::restore(
+    let client = match Client::restore_saved(
         &state.data,
         &saved.account.server,
         saved.account.user.id,
+        &saved.account.user.handle,
         &saved.token,
     )
     .await
@@ -996,7 +1037,7 @@ pub(crate) async fn restore_session(
             .is_ok();
         // Promote the selected card without losing its thumbnail while the profile refreshes.
         if state
-            .remember(&client, saved.account.avatar.clone())
+            .remember(&client, saved.account.display_name.clone(), saved.account.avatar.clone())
             .is_err()
         {
             Some("The saved sign-in could not be updated.")
@@ -1047,7 +1088,8 @@ pub(crate) async fn switch_account(
         if !cfg!(full_client) {
             return Err(anyhow!(UNSAVED).into());
         }
-        state.remember(client, None).context(UNSAVED)?;
+        let name = client.membership_directory().await?.names.remove(&client.user.id);
+        state.remember(client, name, None).context(UNSAVED)?;
     }
     pending.take();
     drop(pending);
@@ -1093,6 +1135,9 @@ pub(crate) async fn sync(app: AppHandle, state: State<'_, Desktop>) -> Result<Sy
         }
         result => result?,
     };
+    if update.revision == client.history_revision() {
+        state.remember_identity(&client, update.directory.names.get(&client.user.id).cloned());
+    }
     #[cfg(windows)]
     state.update_tray(&app, Some(&update.directory)).await;
     if let Some(lobby) = state.private.lock().await.as_ref() {
@@ -1286,8 +1331,28 @@ pub(crate) async fn cached_profile(state: State<'_, Desktop>, id: Uuid) -> Resul
 }
 
 #[tauri::command]
+pub(crate) async fn set_public_handle(state: State<'_, Desktop>, expected: String, handle: String) -> Result<zibblu_core::Profile> {
+    let client = state.client().await?;
+    let profile = client.set_public_handle(expected, handle).await?;
+    let session = state.session.lock().await;
+    if !session.as_ref().is_some_and(|current| Arc::ptr_eq(current, &client)) {
+        return Err(anyhow!("The session has ended").into());
+    }
+    state.remember_identity(&client, profile.display_name.clone());
+    Ok(profile)
+}
+
+#[tauri::command]
 pub(crate) async fn set_display_name(state: State<'_, Desktop>, name: String) -> Result<()> {
-    Ok(state.client().await?.set_display_name(name).await?)
+    let client = state.client().await?;
+    let name = name.trim();
+    client.set_display_name(name.to_owned()).await?;
+    let session = state.session.lock().await;
+    if !session.as_ref().is_some_and(|current| Arc::ptr_eq(current, &client)) {
+        return Err(anyhow!("The session has ended").into());
+    }
+    state.remember_identity(&client, (!name.is_empty()).then(|| name.to_owned()));
+    Ok(())
 }
 
 #[tauri::command]

@@ -825,6 +825,7 @@ mod tests {
             remarks: Default::default(),
             names: Default::default(),
             avatars: Default::default(),
+            own_handle: None,
             read_receipts: true,
         };
         sqlx::query("INSERT INTO directory (id, payload) VALUES (1, ?)")

@@ -108,8 +108,49 @@ impl Client {
         ensure!(ensure_normal_chat(&mut tx, self.user.id, conversation).await? == joined_after,
             "Conversation access changed. Ask again.");
         let messages = checked_context_messages(
-            &access, &mut tx, conversation, joined_after, &scope, self.server_now(), &candidates,
+            &access, &mut tx, &[(conversation,joined_after)], &scope, self.server_now(), &candidates,
         ).await?;
+        tx.commit().await?;
+        self.check_ai_access(expected).await?;
+        Ok(messages)
+    }
+
+    /// A single bounded page across ordinary chats, with only IDs crossing
+    /// the authorization gate. No chat names, list or directory go to a model.
+    pub async fn search_ai_context(
+        &self, expected: &AiAccess, search: AiSearch, restrict: Option<&[Uuid]>,
+        ordinary: impl Fn(Uuid) -> bool, mut track: impl FnMut(Uuid) -> Result<()>,
+    ) -> Result<Vec<AiContextMessage>> {
+        let scope = AiScope::Search(search);
+        let mut tx = self.db.begin().await?;
+        ensure!(self.ai_access_in_tx(&mut tx).await? == *expected, "AI data access changed. Ask again.");
+        let targets = search_targets(&mut tx, self.user.id, restrict, &ordinary).await?;
+        if targets.is_empty() { return Ok(Vec::new()); }
+        let (mut query, _) = context_query(expected, &targets, &scope, self.server_now(), None)?;
+        let rows: Vec<(i64,String)> = query.build_query_as().fetch_all(&mut *tx).await?;
+        tx.commit().await?;
+        if rows.is_empty() { return Ok(Vec::new()); }
+        let mut chats = Vec::new();
+        let mut seqs = Vec::new();
+        for (seq,id) in rows {
+            let id = Uuid::parse_str(&id)?;
+            if !chats.contains(&id) {
+                track(id)?;
+                ensure!(ordinary(id), "Private chats cannot be used with AI.");
+                chats.push(id);
+            }
+            seqs.push(seq);
+        }
+        self.check_ai_context(expected,&chats,&seqs,&[]).await?;
+        let mut tx = self.db.begin().await?;
+        ensure!(self.ai_access_in_tx(&mut tx).await? == *expected, "AI data access changed. Ask again.");
+        let mut checked = Vec::new();
+        for id in chats {
+            let cutoff = ensure_normal_chat(&mut tx,self.user.id,id).await?;
+            ensure!(ordinary(id) && targets.contains(&(id,cutoff)), "Conversation access changed. Ask again.");
+            checked.push((id,cutoff));
+        }
+        let messages = checked_context_messages(expected,&mut tx,&checked,&scope,self.server_now(),&seqs).await?;
         tx.commit().await?;
         self.check_ai_access(expected).await?;
         Ok(messages)
@@ -405,10 +446,30 @@ async fn verify_message_attachment_in_tx(
     Ok(())
 }
 
+async fn search_targets(
+    db: &mut SqliteConnection, user: Uuid, restrict: Option<&[Uuid]>, ordinary: impl Fn(Uuid) -> bool,
+) -> Result<Vec<(Uuid,Option<i64>)>> {
+    let rows: Vec<(String,i64)> = sqlx::query_as(
+        "SELECT json_extract(chat.value, '$.id'), json_extract(chat.value, '$.joined_after')
+         FROM directory, json_each(directory.payload, '$.conversations') AS chat
+         WHERE directory.id=1 AND json_type(chat.value, '$.joined_after')='integer'
+           AND EXISTS (SELECT 1 FROM json_each(chat.value, '$.members') AS member
+                       WHERE json_extract(member.value, '$.id')=?1)
+           AND NOT EXISTS (SELECT 1 FROM local_deleted_chats WHERE conversation_id=json_extract(chat.value,'$.id'))")
+        .bind(user.to_string()).fetch_all(db).await?;
+    let mut targets = Vec::new();
+    for (id,cutoff) in rows {
+        let id = Uuid::parse_str(&id)?;
+        if !id.is_nil() && restrict.is_none_or(|allowed|allowed.contains(&id)) && ordinary(id) {
+            targets.push((id,Some(cutoff)));
+        }
+    }
+    Ok(targets)
+}
+
 fn context_query(
     access: &AiAccess,
-    conversation: Uuid,
-    joined_after: Option<i64>,
+    targets: &[(Uuid, Option<i64>)],
     scope: &AiScope,
     now: i64,
     verified: Option<&[i64]>,
@@ -432,10 +493,13 @@ fn context_query(
         (false, false) => bail!("AI access to this data is off. Review AI data access in Settings."),
     };
     if !access.contacts { payload = format!("json_set({payload}, '$.sender.handle', '')"); }
-    let projection = if verified.is_some() { &payload } else { "seq" };
-    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!(
-        "SELECT {projection} FROM inbox WHERE seq > 0 AND {available}"
-    ));
+    let projection = if verified.is_some() { &payload } else { "seq, conversation_id" };
+    let mut query = sqlx::QueryBuilder::<sqlx::Sqlite>::new(format!("SELECT {projection} FROM inbox"));
+    if targets.len() != 1 {
+        query.push(" JOIN json_each(").push_bind(serde_json::to_string(targets)?)
+            .push(") AS allowed ON conversation_id=json_extract(allowed.value,'$[0]') AND seq>json_extract(allowed.value,'$[1]')");
+    }
+    query.push(" WHERE seq > 0 AND ").push(available);
     if let Some(sequences) = verified {
         query.push(" AND seq IN (SELECT value FROM json_each(")
             .push_bind(serde_json::to_string(sequences)?).push("))");
@@ -449,12 +513,13 @@ fn context_query(
     query.push(
         ")
            AND seq NOT IN (SELECT seq FROM hidden_messages)
-           AND seq NOT IN (SELECT seq FROM local_deleted_messages)
-           AND conversation_id = ",
+           AND seq NOT IN (SELECT seq FROM local_deleted_messages)",
     );
-    query.push_bind(conversation.to_string());
-    if let Some(cutoff) = joined_after {
-        query.push(" AND seq > ").push_bind(cutoff);
+    if let [(conversation, joined_after)] = targets {
+        query.push(" AND conversation_id = ").push_bind(conversation.to_string());
+        if let Some(cutoff) = joined_after {
+            query.push(" AND seq > ").push_bind(*cutoff);
+        }
     }
 
     let expected = match scope {
@@ -534,7 +599,7 @@ async fn context_candidates(
     if matches!(scope, AiScope::Prompt) {
         return Ok(Vec::new());
     }
-    let (mut query, expected) = context_query(access, conversation, joined_after, scope, now, None)?;
+    let (mut query, expected) = context_query(access, &[(conversation,joined_after)], scope, now, None)?;
     let ids: Vec<i64> = query.build_query_scalar().fetch_all(db).await?;
     ensure!(expected.is_none_or(|count| ids.len() == count),
         "Some selected messages are unavailable in this chat");
@@ -544,13 +609,12 @@ async fn context_candidates(
 async fn checked_context_messages(
     access: &AiAccess,
     db: &mut SqliteConnection,
-    conversation: Uuid,
-    joined_after: Option<i64>,
+    targets: &[(Uuid, Option<i64>)],
     scope: &AiScope,
     now: i64,
     verified: &[i64],
 ) -> Result<Vec<AiContextMessage>> {
-    let (mut query, _) = context_query(access, conversation, joined_after, scope, now, Some(verified))?;
+    let (mut query, _) = context_query(access, targets, scope, now, Some(verified))?;
     let mut rows: Vec<String> = query.build_query_scalar().fetch_all(db).await?;
     ensure!(rows.len() == verified.len(), "Some selected messages are unavailable in this chat");
     if matches!(scope, AiScope::Recent { .. }) {
@@ -561,7 +625,7 @@ async fn checked_context_messages(
         .map(|row| {
             let message: Message =
                 serde_json::from_str(&row).context("Could not read a selected message")?;
-            ensure!(message.conversation_id == conversation && verified.contains(&message.seq),
+            ensure!(targets.iter().any(|(id,_)| *id == message.conversation_id) && verified.contains(&message.seq),
                 "The selected context changed. Ask again.");
             ensure!(
                 !message.recalled && message.expired.is_none(),
@@ -577,6 +641,7 @@ async fn checked_context_messages(
                 "The selected message contains no readable content"
             );
             Ok(AiContextMessage {
+                conversation_id:message.conversation_id,
                 seq: message.seq,
                 sender: message.sender.handle,
                 text: message.text,
@@ -601,7 +666,7 @@ mod tests {
     ) -> Result<Vec<AiContextMessage>> {
         let ids = context_candidates(access, db, conversation, joined_after, &scope, now).await?;
         if ids.is_empty() { return Ok(Vec::new()); }
-        checked_context_messages(access, db, conversation, joined_after, &scope, now, &ids).await
+        checked_context_messages(access, db, &[(conversation,joined_after)], &scope, now, &ids).await
     }
 
     async fn setup_schema(db: &mut SqliteConnection) -> Result<()> {
@@ -647,6 +712,41 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn cross_chat_page_excludes_lan_deleted_unjoined_and_revoked_sources() -> Result<()> {
+        use sqlx::Connection;
+        let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+        setup_schema(&mut db).await?;
+        let own = User { id: Uuid::new_v4(), handle: "account".into() };
+        let ids = [();5].map(|_|Uuid::new_v4());
+        let mut chats = Vec::new();
+        for (i,id) in ids.iter().enumerate() {
+            let sender = if i == 3 {Uuid::new_v4()} else {own.id};
+            chats.push(serde_json::json!({"id":id,"members":[{"id":sender}],"joined_after":i}));
+            let msg = make_message(i as i64 + 1,*id,own.clone(),Some("visible"),None,false,None);
+            sqlx::query("INSERT INTO inbox VALUES (?, ?, ?, NULL)").bind(msg.seq).bind(id.to_string())
+                .bind(serde_json::to_string(&msg)?).execute(&mut db).await?;
+        }
+        sqlx::query("INSERT INTO directory VALUES (1,?)").bind(serde_json::json!({"conversations":chats}).to_string()).execute(&mut db).await?;
+        sqlx::query("INSERT INTO local_deleted_chats VALUES (?)").bind(ids[2].to_string()).execute(&mut db).await?;
+        let targets = search_targets(&mut db,own.id,None,|id|id!=ids[4]).await?;
+        assert_eq!(targets.len(),2);
+        let mut access = AiAccess {revision:[Uuid::new_v4(),Uuid::new_v4()],messages:true,contacts:false,groups:false,attachments:false};
+        let scope = AiScope::Search(serde_json::from_str("{}")?);
+        let (mut query,_) = context_query(&access,&targets,&scope,6000,None)?;
+        let rows:Vec<(i64,String)> = query.build_query_as().fetch_all(&mut db).await?;
+        assert_eq!(rows,[(2,ids[1].to_string()),(1,ids[0].to_string())]);
+        let verified = checked_context_messages(&access,&mut db,&targets,&scope,6000,&[1,2]).await?;
+        assert!(verified.iter().all(|row|row.sender.is_empty()));
+        assert_eq!(verified[0].conversation_id,ids[1]);
+        assert_eq!(search_targets(&mut db,own.id,Some(&ids[..1]),|_|true).await?.len(),1);
+        sqlx::query("INSERT INTO hidden_messages VALUES (1)").execute(&mut db).await?;
+        assert!(checked_context_messages(&access,&mut db,&targets,&scope,6000,&[1,2]).await.is_err());
+        access.messages=false;
+        assert!(context_query(&access,&targets,&scope,6000,None).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn search_limits_apply_after_projecting_the_requested_data_only() -> Result<()> {
         use sqlx::Connection;
         let mut db = SqliteConnection::connect("sqlite::memory:").await?;
@@ -689,10 +789,10 @@ mod tests {
         let newer = make_message(11, chat, user, Some("newer"), None, false, None);
         sqlx::query("INSERT INTO inbox VALUES (11, ?, ?, NULL)")
             .bind(chat.to_string()).bind(serde_json::to_string(&newer)?).execute(&mut db).await?;
-        let checked = checked_context_messages(&access, &mut db, chat, None, &recent, 100_000, &ids).await?;
+        let checked = checked_context_messages(&access, &mut db, &[(chat,None)], &recent, 100_000, &ids).await?;
         assert_eq!(checked[0].seq, 10);
         sqlx::query("INSERT INTO hidden_messages VALUES (10)").execute(&mut db).await?;
-        assert!(checked_context_messages(&access, &mut db, chat, None, &recent, 100_000, &ids).await.is_err());
+        assert!(checked_context_messages(&access, &mut db, &[(chat,None)], &recent, 100_000, &ids).await.is_err());
         Ok(())
     }
 

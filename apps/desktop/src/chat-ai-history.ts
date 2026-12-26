@@ -40,8 +40,21 @@ export function useChatAiHistory(conversation?: string) {
     const unlisten = listen<string | undefined>("zibblu-ai-changed", event => {
       if (active && (!event.payload || event.payload === conversation)) void load();
     });
+    let progress = 0;
+    const unlistenProgress = listen<string>("zibblu-ai-progress", event => {
+      if (!active || event.payload !== conversation) return;
+      const ticket = ++progress;
+      const history = pending.current;
+      void ai.jobs(conversation).then(rows => {
+        if (!active || history !== pending.current || ticket !== progress) return;
+        const jobs = rows.filter(row => row.conversation_id === conversation);
+        setSnapshot(previous => previous?.id === conversation
+          ? { ...previous, items: { ...previous.items, jobs } } : previous);
+      }).catch(() => { /* A later progress or terminal event replaces this transient view. */ });
+    });
     void load();
     return () => {
+      void unlistenProgress.then(stop => stop());
       active = false;
       pending.current = undefined;
       void unlisten.then(stop => stop());

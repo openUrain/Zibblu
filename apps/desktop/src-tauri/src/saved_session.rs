@@ -16,6 +16,8 @@ use std::{
 #[derive(Clone, Deserialize, Serialize)]
 pub(crate) struct SavedAccount {
     pub user: User,
+    #[serde(default)]
+    pub display_name: Option<String>,
     pub server: String,
     pub avatar: Option<Vec<u8>>,
 }
@@ -243,6 +245,7 @@ mod tests {
                     id,
                     handle: "FixtureAccount".into(),
                 },
+                display_name: Some(format!("Name {tag}")),
                 server: server.into(),
                 avatar: Some(vec![tag]),
             },
@@ -257,7 +260,10 @@ mod tests {
         let server = "https://example.com";
         let other = "https://example.com:8443";
         let initial = fixture("https://Example.com:443/", id, 1);
-        let mut entries = decode(&serde_json::to_vec(&initial)?)?;
+        let mut legacy = serde_json::to_value(&initial)?;
+        legacy["account"].as_object_mut().unwrap().remove("display_name");
+        let mut entries = decode(&serde_json::to_vec(&legacy)?)?;
+        assert_eq!(entries[0].account.display_name, None);
         assert_eq!(entries[0].account.server, server);
         upsert(&mut entries, fixture(other, id, 2))?;
         upsert(&mut entries, fixture(server, second, 3))?;
@@ -271,6 +277,7 @@ mod tests {
         assert_eq!(decoded[2].account.server, other);
         assert!(decoded[2].token == fixture(other, id, 2).token);
         let card = serde_json::to_value(&decoded[0].account)?;
+        assert_eq!(card["display_name"], "Name 4");
         assert!(card.get("token").is_none());
         assert!(!card.to_string().contains(&decoded[0].token));
         Ok(())

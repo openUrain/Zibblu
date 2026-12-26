@@ -32,6 +32,9 @@ pub struct DeviceLogin {
     #[serde(flatten)]
     pub credentials: Credentials,
     pub device_key: String,
+    /// Previous owner of this local installation. A hint, never authentication.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_account: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform: Option<ClientPlatform>,
 }
@@ -74,6 +77,16 @@ pub struct QrLoginChallenge {
     pub approve_key: String,
     pub poll_key: String,
     pub expires_in: u64,
+}
+
+/// Keep id and handle at the top level for older clients. Only an approved
+/// challenge can return this account's display name.
+#[derive(Serialize, Deserialize)]
+pub struct QrLoginIdentity {
+    #[serde(flatten)]
+    pub user: User,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -172,6 +185,8 @@ pub enum ProfileRelation {
 #[derive(Serialize, Deserialize)]
 pub struct Profile {
     pub user: User,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_handle_change_at: Option<i64>,
     #[serde(default)]
     pub display_name: Option<String>,
     pub relation: ProfileRelation,
@@ -400,6 +415,8 @@ impl AiProvider {
 /// Explicit public projection. No rates, account token, provider or budget fields.
 #[derive(Serialize, Deserialize)]
 pub struct AiQuota {
+    #[serde(default)]
+    pub relay_stream: bool,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub ai_allowed: Option<bool>,
     pub used_percent: f64,
@@ -412,7 +429,7 @@ pub struct AiQuota {
     pub exhausted: bool,
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PlatformModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created: Option<u64>,
@@ -422,6 +439,16 @@ pub struct PlatformModel {
     pub capabilities: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reasoning_efforts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasoning_modes: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub context: u32,
+    #[serde(default)]
+    pub max_attachment_bytes: Option<u64>,
     pub max_output: u32,
 }
 
@@ -558,6 +585,8 @@ pub struct UploadProgress {
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Directory {
+    #[serde(default)]
+    pub own_handle: Option<String>,
     #[serde(default, serialize_with = "serialize_directory_map")]
     pub names: std::collections::HashMap<Uuid, String>,
     pub contacts: Vec<User>,

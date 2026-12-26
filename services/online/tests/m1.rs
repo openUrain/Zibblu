@@ -13,6 +13,8 @@ use zibblu_core::{
 
 #[path = "m1/local_first.rs"]
 mod local_first;
+#[path = "m1/upload_recovery.rs"]
+mod upload_recovery;
 #[path = "m1/ai_access.rs"]
 mod ai_access;
 #[path = "m1/platform_sign_in.rs"]
@@ -187,6 +189,47 @@ async fn normal_chat_and_files() -> Result<()> {
         );
     }
     let destination = second.path().join("download.bin");
+    // A public ID edit must not change either side of the existing chat or its file.
+    let rename = |next: String| alice.set_public_handle(alice_handle.clone(), next);
+    assert!(rename("1bad".into()).await.is_err());
+    assert!(rename(bob_handle.to_ascii_uppercase()).await.is_err());
+    let (first_edit, second_edit) = tokio::join!(
+        rename(format!("new_{suffix}")),
+        rename(format!("other_{suffix}")),
+    );
+    assert_ne!(first_edit.is_ok(), second_edit.is_ok());
+    let changed = first_edit.or(second_edit)?;
+    let deadline = changed.next_handle_change_at.context("missing cooldown")?;
+    let renamed = changed.user;
+    assert_eq!(renamed.id, alice.user.id);
+    assert!(bob.find_user(&alice_handle).await.is_err());
+    assert_eq!(bob.find_user(&renamed.handle.to_ascii_uppercase()).await?, renamed);
+    let next_handle = format!("later_{suffix}");
+    let cached = alice.cached_profile(renamed.id).await.context("missing own profile")?;
+    assert_eq!(cached.profile.next_handle_change_at, Some(deadline));
+    assert!(bob.profile(renamed.id).await?.next_handle_change_at.is_none());
+    assert_eq!(alice.set_public_handle(renamed.handle.clone(), renamed.handle.clone()).await?.user, renamed);
+    assert_eq!(alice.profile(renamed.id).await?.next_handle_change_at, Some(deadline));
+    let rejected = alice.set_public_handle(renamed.handle.clone(), next_handle.clone()).await.err().context("expected 7-day cooldown")?;
+    assert!(rejected.to_string().contains("7 days"));
+    let third = tempfile::tempdir()?;
+    // The released ID is neither a login alias nor a grant on the old account.
+    assert!(sign_in(third.path(), &server, &alice_handle, &password, false).await.is_err());
+    let other_password = format!("different-{suffix}");
+    let new_owner = sign_in(third.path(), &server, &alice_handle, &other_password, true).await?;
+    assert_ne!(new_owner.user.id, renamed.id);
+    assert_eq!(bob.find_user(&alice_handle).await?, new_owner.user);
+    let fresh = new_owner.sync().await?;
+    assert!(fresh.contacts.is_empty() && fresh.conversations.is_empty());
+    assert!(new_owner.attachment(id).await.is_err());
+    new_owner.logout().await?;
+    alice.set_display_name("新昵称".into()).await?;
+    let directory = bob.sync().await?;
+    assert_eq!(directory.contacts, [renamed.clone()]);
+    assert_eq!(directory.names[&renamed.id], "新昵称");
+    assert!(directory.conversations.iter().any(|c| c.id == chat && c.members.contains(&renamed)));
+    assert_eq!(bob.profile(renamed.id).await?.user, renamed);
+    assert_eq!(alice.sync().await?.own_handle.as_deref(), Some(renamed.handle.as_str()));
     bob.queue_download(id, destination.clone()).await?;
     wait_transfer(&bob, id, Direction::Download, |transfer| {
         transfer.status == TransferStatus::Complete
@@ -198,6 +241,15 @@ async fn normal_chat_and_files() -> Result<()> {
         expected
     );
     assert_eq!(upload.attachment.sha256, expected);
+    // Simulate both sides of the seven-day boundary on the disposable DB.
+    for (interval, allowed) in [("167 hours 59 minutes", false), ("168 hours", true)] {
+        sqlx::query("UPDATE accounts SET public_id_changed_at = now() - $2::text::interval WHERE id = $1")
+            .bind(renamed.id).bind(interval).execute(&db).await?;
+        let result = alice.set_public_handle(renamed.handle.clone(), next_handle.clone()).await;
+        assert_eq!(result.is_ok(), allowed);
+    }
+    assert_eq!(bob.find_user(&next_handle).await?.id, renamed.id);
+    assert!(bob.find_user(&renamed.handle).await.is_err());
     assert!(
         bob.queue_download(id, destination).await.is_err(),
         "Protect an existing destination"
@@ -268,6 +320,7 @@ async fn normal_chat_and_files() -> Result<()> {
                 password: password.clone(),
             },
             device_key: device_key(),
+            device_account: None,
             platform: None,
         })
         .send()
@@ -348,6 +401,7 @@ async fn normal_chat_and_files() -> Result<()> {
                 password: password.clone(),
             },
             device_key: device_key(),
+            device_account: None,
             platform: Some(ClientPlatform::Android),
         })
         .send()
@@ -429,6 +483,7 @@ async fn normal_chat_and_files() -> Result<()> {
                 password,
             },
             device_key: device_key(),
+            device_account: None,
             platform: Some(ClientPlatform::Linux),
         })
         .send()
@@ -906,6 +961,7 @@ async fn desktop_experience_permissions_and_sync() -> Result<()> {
                 password: password.clone(),
             },
             device_key: device_key(),
+            device_account: None,
             platform: Some(ClientPlatform::Android),
         })
         .send()

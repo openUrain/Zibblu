@@ -4,7 +4,7 @@ use tauri::AppHandle;
 use tauri::{State, WebviewWindow};
 use uuid::Uuid;
 #[cfg(desktop)]
-use zibblu_core::{Client, User};
+use zibblu_core::{Client, QrLoginIdentity};
 
 fn require(allowed: bool, message: &str) -> Result<()> {
     if !allowed {
@@ -64,14 +64,14 @@ pub(crate) async fn qr_sign_in_status(
     window: WebviewWindow,
     state: State<'_, Desktop>,
     id: Uuid,
-) -> Result<Option<User>> {
+) -> Result<Option<QrLoginIdentity>> {
     require(window.label() == "main", "Open sign-in in the main window")?;
     let pending = state.qr_sign_in.lock().await;
     let pending = pending
         .as_ref()
         .filter(|entry| entry.id == id)
         .ok_or_else(|| anyhow::anyhow!("Show a new sign-in code"))?;
-    Ok(Client::qr_sign_in_user(&pending.server, pending.id, &pending.key).await?)
+    Ok(Client::qr_sign_in_identity(&pending.server, pending.id, &pending.key).await?)
 }
 
 #[cfg(desktop)]

@@ -11,7 +11,8 @@ export type Device = { id: string; last_seen_at: number; current: boolean };
 export type LoginServer = { address: string; note: string; icon?: number[] };
 export type SettingsCover = { version: string; expires_at: number };
 export type SettingsData = { user: User; server: string; assistants: boolean; directory: Directory; own_cover: SettingsCover | null };
-export type SavedAccount = { user: User; server: string; avatar: number[] | null };
+export type QrLoginIdentity = { id: string; display_name?: string };
+export type SavedAccount = { user: User; display_name?: string | null; server: string; avatar: number[] | null };
 export type CloseAction = "exit" | "tray";
 export type Preferences = { server: string; official_server: string; private_quiet: boolean; close_action?: CloseAction; saved_account?: SavedAccount; saved_accounts?: SavedAccount[]; active_session?: Session; app_language?: AppLanguage };
 export type Conversation = {
@@ -45,11 +46,13 @@ export type CacheCleanupReport = {
 export type MessageReceipt = { seq: number; status: "delivered" | "read" };
 export type PendingContact = { user: User; incoming: boolean; request_id: string | null; greeting: string };
 export type Directory = {
+  own_handle?: string | null;
   contacts: User[]; conversations: Conversation[]; pending_contacts: PendingContact[];
   remarks: Record<string, string>; names: Record<string, string>; avatars: Record<string, string>; read_receipts: boolean;
 };
 export type ContactNotes = { remark: string; contact_info: string };
 export type Profile = {
+  next_handle_change_at?: number | null;
   user: User; relation: "own" | "contact" | "incoming" | "outgoing" | "stranger";
   display_name: string | null; avatar: string | null; cover: string | null; bio: string | null; notes: ContactNotes | null;
 };
@@ -211,6 +214,7 @@ export const api = {
   removeContact: (userId: string) => invoke<void>("remove_contact", { userId }),
   profile: (id: string) => invoke<CachedProfile>("profile", { id }),
   cachedProfile: (id: string) => invoke<CachedProfile | null>("cached_profile", { id }),
+  setPublicHandle: (expected: string, handle: string) => invoke<Profile>("set_public_handle", { expected, handle }),
   setDisplayName: (name: string) => invoke<void>("set_display_name", { name }),
   setBio: (bio: string) => invoke<void>("set_bio", { bio }),
   setContactNotes: (id: string, notes: ContactNotes) => invoke<void>("set_contact_notes", { id, notes }),
@@ -225,7 +229,7 @@ export const api = {
   loginWithOpenUrain: () => invoke<Session>("login_with_openurain"),
   cancelOpenUrainSignIn: () => invoke<void>("cancel_openurain_sign_in"),
   startQrSignIn: (server: string) => invoke<{ id: string; value: string; server: string; expires_in: number }>("qr_sign_in_start", { server }),
-  qrSignInStatus: (id: string) => invoke<User | null>("qr_sign_in_status", { id }),
+  qrSignInStatus: (id: string) => invoke<QrLoginIdentity | null>("qr_sign_in_status", { id }),
   finishQrSignIn: (id: string, account: string) => invoke<Session>("qr_sign_in_finish", { id, account }),
   cancelQrSignIn: (id: string) => invoke<void>("qr_sign_in_cancel", { id }),
   approveQrSignIn: (server: string, id: string, key: string) => invoke<void>("qr_sign_in_approve", { server, id, key }),
@@ -290,8 +294,11 @@ export const api = {
   addDroppedFiles: (conversation: string, ticket: string) => invoke<AddDraftsResult>("add_dropped_files", { conversation, ticket }),
   pickDraftAttachments: (conversation: string, kind: "file" | "folder") =>
     invoke<AddDraftsResult | null>("pick_draft_attachments", { conversation, kind }),
-  addPastedImageDraft: (conversation: string, bytes: ArrayBuffer) =>
-    invoke<DraftAttachment>("add_pasted_image_draft", bytes, { headers: { "zibblu-conversation": conversation } }),
+  addPastedDraft: (conversation: string, bytes: ArrayBuffer, name?: string) =>
+    invoke<DraftAttachment>("add_pasted_draft", bytes, { headers: {
+      "zibblu-conversation": conversation,
+      ...(name ? { "zibblu-file": new URLSearchParams({ name }).toString() } : {}),
+    } }),
   removeDraftAttachment: (id: string) => invoke<void>("remove_draft_attachment", { id }),
   enqueueDraftAttachment: (conversation: string, id: string) =>
     invoke<Transfer>("enqueue_draft_attachment", { conversation, id }),

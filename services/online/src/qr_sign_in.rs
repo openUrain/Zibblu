@@ -8,7 +8,7 @@ use axum::{
     http::StatusCode,
 };
 use uuid::Uuid;
-use zibblu_core::{ClientPlatform, QrLoginChallenge, QrLoginProof, QrLoginRedeem, Session, User};
+use zibblu_core::{ClientPlatform, QrLoginChallenge, QrLoginIdentity, QrLoginProof, QrLoginRedeem, Session, User};
 
 fn unavailable() -> Error {
     Error(
@@ -89,7 +89,7 @@ pub(crate) async fn status(
     State(app): State<App>,
     Path(id): Path<Uuid>,
     Json(proof): Json<QrLoginProof>,
-) -> Result<Json<Option<User>>> {
+) -> Result<Json<Option<QrLoginIdentity>>> {
     let approved: Option<Vec<u8>> = sqlx::query_scalar(
         "SELECT approved_token_hash FROM qr_sign_ins
         WHERE id = $1 AND poll_hash = $2 AND expires_at > clock_timestamp()",
@@ -106,17 +106,19 @@ pub(crate) async fn status(
     Ok(Json(Some(approved_user(&mut connection, approved).await?)))
 }
 
-async fn approved_user(db: &mut sqlx::PgConnection, token_hash: Vec<u8>) -> Result<User> {
+async fn approved_user(db: &mut sqlx::PgConnection, token_hash: Vec<u8>) -> Result<QrLoginIdentity> {
     let (id, _, _, _): (Uuid, i64, Uuid, String) = sqlx::query_as(ACTIVE_SESSION)
         .bind(token_hash)
         .fetch_optional(&mut *db)
         .await?
         .ok_or_else(unavailable)?;
-    let handle = sqlx::query_scalar("SELECT handle FROM accounts WHERE id = $1")
-        .bind(id)
-        .fetch_one(db)
-        .await?;
-    Ok(User { id, handle })
+    let (handle, display_name) = sqlx::query_as(
+        "SELECT handle, nullif(display_name, '') FROM accounts WHERE id = $1",
+    )
+    .bind(id)
+    .fetch_one(db)
+    .await?;
+    Ok(QrLoginIdentity { user: User { id, handle }, display_name })
 }
 
 pub(crate) async fn redeem(
@@ -130,7 +132,7 @@ pub(crate) async fn redeem(
     let (platform, approved): (String, Vec<u8>) = sqlx::query_as("SELECT platform, approved_token_hash FROM qr_sign_ins
         WHERE id = $1 AND poll_hash = $2 AND expires_at > clock_timestamp() AND approved_token_hash IS NOT NULL FOR UPDATE")
         .bind(id).bind(credential_hash(&proof.key)?).fetch_optional(&mut *tx).await?.ok_or_else(unavailable)?;
-    let user = approved_user(&mut tx, approved).await?;
+    let user = approved_user(&mut tx, approved).await?.user;
     let session = issue_session(&mut tx, &app, user, &key, &platform).await?;
     sqlx::query("DELETE FROM qr_sign_ins WHERE id = $1")
         .bind(id)

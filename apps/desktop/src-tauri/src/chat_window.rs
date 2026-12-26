@@ -172,7 +172,7 @@ pub(crate) async fn chat_window_session(
         return Err(anyhow::anyhow!("This conversation is no longer available").into());
     }
     Ok(ChatWindowSession {
-        user: client.user.clone(),
+        user: client.current_user(),
         server: client.server().to_owned(),
         conversation_id,
     })

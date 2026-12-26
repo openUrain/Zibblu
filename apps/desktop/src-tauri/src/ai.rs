@@ -11,7 +11,6 @@ use std::{
     },
 };
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
-use tauri_plugin_dialog::DialogExt;
 use tokio::sync::{Notify, watch};
 use uuid::Uuid;
 use zeroize::Zeroizing;
@@ -21,7 +20,7 @@ use zibblu_core::{
         AiCancelledError, AiFile, AiMessage, AiProvider, AiSnapshot, valid_model_id,
     },
     assistant_extract::{
-        AuthorizedAiAttachment, ExtractError, ExtractedAttachment, attachment_type_label,
+        AuthorizedAiAttachment, ExtractError, ExtractedAttachment, SupportedAttachmentKind, attachment_type_label, classify_attachment,
         build_chunked_requests, check_supported_attachment_for_provider, extract_attachment,
     },
 };
@@ -34,19 +33,17 @@ pub(crate) mod agent;
 mod windows;
 
 #[cfg(windows)]
-use windows::read_text_file;
+use windows::read_ai_file;
 
 #[cfg(target_os = "ios")]
-use crate::ios::read_text_file;
+use crate::ios::read_ai_file;
 
-#[cfg(not(any(full_client, target_os = "ios")))]
-fn read_text_file(_: &Path) -> Result<AiFile> {
+#[cfg(not(any(windows,target_os = "android",target_os = "linux", target_os = "ios")))]
+fn read_ai_file(_: &Path) -> Result<LocalFile> {
     anyhow::bail!("AI file selection is unavailable on this platform")
 }
 
 const MAX_FILES: usize = 3;
-#[cfg(any(full_client, target_os = "ios"))]
-pub(crate) const MAX_FILE_BYTES: u64 = 32 * 1024;
 const AI_CHANGED_EVENT: &str = "zibblu-ai-changed";
 
 #[derive(Clone, Serialize, Deserialize)]
@@ -111,6 +108,7 @@ pub(crate) async fn ai_platform_quota(state: State<'_, Desktop>) -> CommandResul
         if !Arc::ptr_eq(&client, &state.client().await?) {
             return Err(anyhow::anyhow!("The sign-in state changed.").into());
         }
+        state.ai.lock().expect("AI state").remember_catalog(&client, &quota);
         Ok(quota)
     }).await
 }
@@ -152,8 +150,8 @@ pub(crate) async fn ai_save_assistant(
     provider.gateway_url()?;
     let model=model.trim().to_owned();
     validate_gateway_model(&model)?;
-    let live=zibblu_core::AiQuota::load(platform_session(&client)?).await?;
-    let model_name=Some(live.model_for(provider,&model)?.name);
+    platform_session(&client)?;
+    let model_name=state.ai.lock().expect("AI state").cached_model(&client,provider,&model).map(|m|m.name);
     if !Arc::ptr_eq(&client,&state.client().await?) {
         return Err(anyhow::anyhow!("The sign-in state changed.").into());
     }
@@ -191,6 +189,7 @@ pub(crate) async fn ai_remove_assistant(
 pub(crate) struct AiState {
     views: HashMap<Uuid, NormalView>,
     jobs: HashMap<Uuid, ActiveAiJob>,
+    catalog: Option<(std::sync::Weak<Client>, std::time::Instant, Vec<zibblu_core::PlatformModel>)>,
 }
 
 struct NormalView {
@@ -200,7 +199,7 @@ struct NormalView {
 
 struct Draft {
     id: Uuid,
-    files: Vec<(Uuid, AiFile)>,
+    files: Vec<(Uuid, LocalFile)>,
     approval: Option<Approval>,
     preparing: Option<Uuid>,
 }
@@ -227,10 +226,11 @@ struct Approval {
     prompt: String,
     message_seqs: Vec<i64>,
     messages: Vec<AiMessage>,
-    files: Vec<AiFile>,
+    files: Vec<LocalFile>,
     attachments: Vec<ApprovedAttachment>,
     task: AiTask,
     effort: Option<String>,
+    mode: Option<String>,
     authorized_chats: Vec<agent::AuthorizedChat>,
 }
 
@@ -248,7 +248,11 @@ impl Approval {
         for &chat in &chats {
             ensure_available(state, client, origin, chat).await?;
         }
-        client.check_ai_context(&self.access, &chats, sequences, contacts).await?;
+        // A standalone question has no chat data to validate. Online still authenticates
+        // this device and its grant on every request. Never skip a visibility check for data.
+        if !chats.is_empty() || !sequences.is_empty() || !contacts.is_empty() {
+            client.check_ai_context(&self.access, &chats, sequences, contacts).await?;
+        }
         // A private-chat transition or account switch can occur during the request.
         for &chat in &chats {
             ensure_available(state, client, origin, chat).await?;
@@ -257,13 +261,21 @@ impl Approval {
         client.check_ai_access(&self.access).await
     }
 
+    async fn recheck_selected(&self, state:&Desktop, client:&Arc<Client>, granted:&[(i64, Attachment)]) -> Result<()> {
+        self.check(state, client, &[], &self.message_seqs, &[]).await?;
+        agent::ensure_assistant_unchanged(client, self)?;
+        let origin = self.conversation_id;
+        if origin != zibblu_core::ZIBBLU_ASSISTANT {
+            client.ensure_ai_authorized(origin, &self.message_seqs, granted).await?;
+        }
+        ensure_available(state, client, origin, origin).await
+    }
+
     fn initial_phase(&self) -> &'static str {
         match self.task {
             AiTask::WebSearch => "web_searching",
-            AiTask::Agent if self.conversation_id != zibblu_core::ZIBBLU_ASSISTANT
-                || !self.authorized_chats.is_empty() => "searching",
             _ if self.attachments.iter().any(|item| !item.cached) => "downloading",
-            _ if !self.attachments.is_empty() => "preparing",
+            _ if !self.attachments.is_empty() || !self.files.is_empty() => "preparing",
             _ => "generating",
         }
     }
@@ -321,6 +333,16 @@ pub(crate) struct AiJobView {
 }
 
 impl AiState {
+    fn remember_catalog(&mut self, client: &Arc<Client>, quota:&zibblu_core::AiQuota) {
+        self.catalog = Some((Arc::downgrade(client),std::time::Instant::now(),quota.models.clone()));
+    }
+
+    fn cached_model(&self, client:&Arc<Client>, provider:AiProvider, id:&str) -> Option<zibblu_core::PlatformModel> {
+        let (owner,at,models) = self.catalog.as_ref()?;
+        if !owner.ptr_eq(&Arc::downgrade(client)) || at.elapsed().as_secs() >= 60 { return None; }
+        models.iter().find(|m| m.id == id && provider.family() == Some(m.family.as_str()) && m.max_output > 0).cloned()
+    }
+
     fn suspend_conversation(&mut self, conversation: Uuid) -> Vec<Uuid> {
         self.views.retain(|_, view| view.conversation != conversation);
         let mut origins = Vec::new();
@@ -356,6 +378,7 @@ impl AiState {
     }
 
     pub(crate) fn clear(&mut self) {
+        self.catalog = None;
         for (_, job) in self.jobs.drain() {
             job.cancel();
         }
@@ -507,9 +530,6 @@ pub(crate) fn ai_open_view(
     view: Uuid,
     conversation: Uuid,
 ) -> CommandResult<()> {
-    if conversation == zibblu_core::ZIBBLU_ASSISTANT {
-        return Err(anyhow::anyhow!("Open the Zibblu Assistant conversation.").into());
-    }
     ensure_normal_chat_window(&window, conversation)?;
     state.ai.lock().expect("AI state").views.insert(
         view,
@@ -553,6 +573,105 @@ pub(crate) struct PickedFile {
     id: Uuid,
     name: String,
     bytes: usize,
+    preview: Option<String>,
+    thumbnail: Option<String>,
+}
+
+// OS files are opened once via a trusted picker/drop. Neither a path nor the
+// full byte buffer is returned to the webview or entered in a chat outbox.
+#[derive(Clone)]
+pub(crate) struct LocalFile {
+    name: String,
+    data: Arc<[u8]>,
+}
+
+impl LocalFile {
+    pub(crate) fn read(name:String, source:impl std::io::Read) -> Result<Self> {
+        use std::io::Read;
+        use zibblu_core::assistant_extract::{check_supported_attachment,MAX_AI_DOC_BYTES};
+        ensure!(!name.is_empty() && name.len()<=512 && !name.contains(['/', '\\']) && !name.chars().any(char::is_control),
+            "Choose a regular local file");
+        let mut data = Vec::new();
+        source.take(MAX_AI_DOC_BYTES + 1).read_to_end(&mut data).context("Could not read the selected file")?;
+        ensure!(!data.is_empty(), "The selected file is empty.");
+        ensure!(data.len() as u64 <= MAX_AI_DOC_BYTES, "The document exceeds the processing limits.");
+        let file=Self {name,data:data.into()};
+        check_supported_attachment(&file.description())?;
+        Ok(file)
+    }
+
+    fn description(&self) -> Attachment {
+        Attachment {id:Uuid::nil(),kind:AttachmentKind::File,name:self.name.clone(),size:self.data.len() as u64,sha256:String::new()}
+    }
+
+    fn preview(&self) -> AiFile {
+        use SupportedAttachmentKind::{Csv, Markdown, Txt};
+        let text = match classify_attachment(&self.description()) {
+            Ok(Csv | Markdown | Txt) => std::str::from_utf8(&self.data)
+                .ok().filter(|s| !s.contains('\0')).unwrap_or_default(),
+            _ => "",
+        };
+        AiFile { name: self.name.clone(), text: text.chars().take(2048).collect() }
+    }
+
+    async fn thumbnail(&self) -> Result<Option<String>> {
+        use SupportedAttachmentKind::{ImageJpeg, ImagePng, ImageWebp};
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        if !matches!(classify_attachment(&self.description()), Ok(ImageJpeg | ImagePng | ImageWebp)) {
+            return Ok(None);
+        }
+        let data = self.data.clone();
+        let permit = crate::media::IMAGE_JOBS.acquire().await?;
+        tauri::async_runtime::spawn_blocking(move || {
+            let _permit = permit;
+            crate::images::preview_image(&data)
+                .map(|(_, png)| Some(format!("data:image/png;base64,{}", STANDARD.encode(png))))
+        }).await?
+    }
+}
+
+async fn add_local_files(
+    state: &Desktop, window: &WebviewWindow, client: &Arc<Client>, access: &AiAccess,
+    view: Uuid, draft: Uuid, files: Vec<LocalFile>
+) -> Result<Vec<PickedFile>> {
+    let mut picked = Vec::with_capacity(files.len());
+    for file in &files {
+        let preview = file.preview().text;
+        picked.push(PickedFile {
+            id: Uuid::new_v4(), name: file.name.clone(), bytes: file.data.len(),
+            preview: (!preview.is_empty()).then_some(preview), thumbnail: file.thumbnail().await?,
+        });
+    }
+    // Thumbnail decoding may finish after revocation, cancellation or a profile switch.
+    client.check_ai_access(access).await?;
+    let conversation = state.ai.lock().expect("AI state").view(view)?.conversation;
+    ensure_normal_chat_window(window, conversation)?;
+    ensure_available(state, client, conversation, conversation).await?;
+    let mut ai = state.ai.lock().expect("AI state");
+    let request = ai.draft(view, draft)?;
+    ensure!(request.files.len() + files.len() <= MAX_FILES, "Select up to three files.");
+    request.approval = None;
+    request.preparing = None;
+    request.files.extend(picked.iter().map(|entry| entry.id).zip(files));
+    Ok(picked)
+}
+
+async fn check_picker(state:&Desktop,window:&WebviewWindow,client:&Arc<Client>,access:&AiAccess,view:Uuid,draft:Uuid)->Result<()> {
+    let conversation = {
+        let mut ai=state.ai.lock().expect("AI state");
+        ensure!(ai.draft(view,draft)?.files.len()<MAX_FILES,"Select up to three files.");
+        ai.view(view)?.conversation
+    };
+    ensure_normal_chat_window(window,conversation)?;
+    crate::ai_terms::require_accepted(state.data_dir())?;
+    platform_session(client)?;
+    access.require(AiData::Attachments)?;
+    ensure_available(state,client,conversation,conversation).await?;
+    let chats = (conversation != zibblu_core::ZIBBLU_ASSISTANT).then_some(conversation);
+    client.check_ai_context(access,chats.as_slice(),&[],&[]).await?;
+    ensure_available(state,client,conversation,conversation).await?;
+    state.ai.lock().expect("AI state").draft(view,draft)?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -561,91 +680,56 @@ pub(crate) async fn ai_pick_file(
     state: State<'_, Desktop>,
     view: Uuid,
     draft: Uuid,
-) -> CommandResult<Option<PickedFile>> {
+    ticket: Option<Uuid>,
+) -> CommandResult<Vec<PickedFile>> {
     let client = state.client().await?;
-    let conversation = {
-        let mut ai = state.ai.lock().expect("AI state");
-        check_file_limit(ai.draft(view, draft)?)?;
-        ai.view(view)?.conversation
+    let access=client.ai_access().await?;
+    check_picker(&state,&window,&client,&access,view,draft).await?;
+    let paths = if let Some(ticket)=ticket {
+        state.take_attachment_offer(ticket)?.into_iter().map(tauri_plugin_dialog::FilePath::Path).collect()
+    } else {
+        let picker=window.clone();
+        tauri::async_runtime::spawn_blocking(move ||crate::attachment_drafts::choose_files(&picker))
+            .await.context("File selection was interrupted")?
     };
-    ensure_normal_chat_window(&window, conversation)?;
-    crate::ai_terms::require_accepted(state.data_dir())?;
-    platform_session(&client)?;
-    let access = client.ai_access().await?;
-    access.require(AiData::Attachments)?;
-    ensure_available(&state, &client, conversation, conversation).await?;
-    client.check_ai_context(&access, &[conversation], &[], &[]).await?;
-    let picker = window.clone();
-    let selected = tauri::async_runtime::spawn_blocking(move || {
-        let window = picker;
-        let dialog = window.dialog().file();
-        #[cfg(desktop)]
-        let dialog = dialog.set_parent(&window);
-        dialog
-            .set_title("Choose a text file for this AI request")
-            .blocking_pick_file()
-    }).await.context("File selection was interrupted")?;
-    let Some(path) = selected else { return Ok(None); };
-    // Opening the system picker may outlive a grant, draft or session.
-    crate::ai_terms::require_accepted(state.data_dir())?;
-    client.check_ai_context(&access, &[conversation], &[], &[]).await?;
-    ensure_available(&state, &client, conversation, conversation).await?;
-    state.ai.lock().expect("AI state").draft(view, draft)?;
-    let chosen = tauri::async_runtime::spawn_blocking(move || -> Result<Option<AiFile>> {
-        #[cfg(target_os = "android")]
-        let file = {
-            let (name, file) = crate::android::open_picked(window.app_handle(), path)?;
-            read_local_text(name, file)?
-        };
-        #[cfg(target_os = "linux")]
-        let file = {
+    if paths.is_empty() {return Ok(Vec::new())}
+    if paths.len()>MAX_FILES {return Err(anyhow::anyhow!("Select up to three files.").into())}
+    check_picker(&state,&window,&client,&access,view,draft).await?;
+    let files=tauri::async_runtime::spawn_blocking(move || paths.into_iter().map(|path| -> Result<LocalFile> {
+        #[cfg(target_os="android")]
+        {
+            let (name,file)=crate::android::open_picked(window.app_handle(),path)?;
+            LocalFile::read(name,file)
+        }
+        #[cfg(target_os="linux")]
+        {
             use std::os::unix::fs::OpenOptionsExt;
-            let path = path.into_path().context("Choose a local file")?;
-            let file = fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(&path)?;
+            let path=path.into_path().context("Choose a local file")?;
+            let file=fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK).open(&path)?;
             ensure!(file.metadata()?.is_file(), "Choose a regular file");
-            let name = path.file_name().context("Choose a regular file")?.to_string_lossy().into_owned();
-            read_local_text(name, file)?
-        };
-        #[cfg(not(any(target_os = "android", target_os = "linux")))]
-        let file = read_text_file(&path.into_path().context("Choose a local file")?)?;
-        Ok(Some(file))
-    })
-    .await
-    .context("File selection was interrupted")??;
-    client.check_ai_access(&access).await?;
-    let Some(file) = chosen else {
-        return Ok(None);
-    };
-    let mut ai = state.ai.lock().expect("AI state");
-    let request = ai.draft(view, draft)?;
-    check_file_limit(request)?;
-    let id = Uuid::new_v4();
-    let picked = PickedFile {
-        id,
-        name: file.name.clone(),
-        bytes: file.text.len(),
-    };
-    request.approval = None;
-    request.preparing = None;
-    request.files.push((id, file));
-    Ok(Some(picked))
+            let name=path.file_name().context("Choose a regular file")?.to_string_lossy().into_owned();
+            LocalFile::read(name,file)
+        }
+        #[cfg(not(any(target_os="android",target_os="linux")))]
+        read_ai_file(&path.into_path().context("Choose a local file")?)
+    }).collect::<Result<Vec<_>>>()).await.context("File selection was interrupted")??;
+    Ok(add_local_files(&state, &window, &client, &access, view, draft, files).await?)
 }
 
-#[cfg(any(target_os = "android", target_os = "linux"))]
-fn read_local_text(name: String, file: std::fs::File) -> Result<AiFile> {
-    use std::io::Read;
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
-    ensure!(bytes.len() as u64 <= MAX_FILE_BYTES && !bytes.contains(&0), "Select a UTF-8 text file of up to 32 KiB");
-    Ok(AiFile { name, text: String::from_utf8(bytes).context("Select a UTF-8 text file")? })
-}
-
-fn check_file_limit(request: &Draft) -> Result<()> {
-    ensure!(
-        request.files.len() < MAX_FILES,
-        "Select up to three text files"
-    );
-    Ok(())
+#[tauri::command]
+pub(crate) async fn ai_paste_file(
+    window:WebviewWindow,state:State<'_,Desktop>,request:tauri::ipc::Request<'_>,
+) -> CommandResult<Vec<PickedFile>> {
+    let header=|key:&str|request.headers().get(key).and_then(|v|v.to_str().ok()).context("Open a new AI request");
+    let view=Uuid::parse_str(header("zibblu-view")?).context("Open a new AI request")?;
+    let draft=Uuid::parse_str(header("zibblu-draft")?).context("Open a new AI request")?;
+    let name=crate::attachment_drafts::pasted_filename(&request)?;
+    let client=state.client().await?;
+    let access=client.ai_access().await?;
+    check_picker(&state,&window,&client,&access,view,draft).await?;
+    let tauri::ipc::InvokeBody::Raw(data)=request.body() else {return Err(anyhow::anyhow!("Choose a regular file").into())};
+    let file=LocalFile::read(name,data.as_slice())?;
+    Ok(add_local_files(&state, &window, &client, &access, view, draft, vec![file]).await?)
 }
 
 #[tauri::command]
@@ -663,7 +747,7 @@ pub(crate) fn ai_remove_file(
     Ok(())
 }
 
-fn select_files(request: &Draft, ids: Vec<Uuid>) -> Result<Vec<AiFile>> {
+fn select_files(request: &Draft, ids: Vec<Uuid>) -> Result<Vec<LocalFile>> {
     let files: Vec<_> = request
         .files
         .iter()
@@ -675,6 +759,14 @@ fn select_files(request: &Draft, ids: Vec<Uuid>) -> Result<Vec<AiFile>> {
         "Some files are unavailable for this request. Select them again."
     );
     Ok(files)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct LocalSelection {
+    view: Uuid,
+    draft: Uuid,
+    files: Vec<Uuid>,
 }
 
 #[derive(Deserialize)]
@@ -742,6 +834,7 @@ pub(crate) async fn ai_prepare(
     crate::ai_terms::require_accepted(state.data_dir())?;
     platform_session(&client)?;
     let access = client.ai_access().await?;
+    if conversation == zibblu_core::ZIBBLU_ASSISTANT {return Err(anyhow::anyhow!("Open a normal chat to ask an AI assistant").into())}
     if !selection.files.is_empty() { access.require(AiData::Attachments)?; }
     client.check_ai_context(&access, &[conversation], &[], &[]).await?;
     ensure_available(&state, &client, conversation, conversation).await?;
@@ -818,7 +911,7 @@ pub(crate) async fn ai_prepare(
         AiSnapshot {
             prompt: prompt.clone(),
             messages: encoded_messages.clone(),
-            files: files.clone(),
+            files: files.iter().map(LocalFile::preview).collect(),
         }
         .encode()?;
         let endpoint = selection.provider.gateway_url()?.join("chat/completions")
@@ -831,7 +924,7 @@ pub(crate) async fn ai_prepare(
                 prompt: prompt.clone(),
                 messages: prepared_messages,
                 attachments: prepared_attachments,
-                files: files.clone(),
+                files: files.iter().map(LocalFile::preview).collect(),
             },
         };
         request.approval = Some(Approval {
@@ -846,6 +939,7 @@ pub(crate) async fn ai_prepare(
             attachments: approved_attachments,
             task: AiTask::Selected,
             effort: None,
+            mode: None,
             authorized_chats: Vec::new(),
         });
         Ok(prepared)
@@ -1119,7 +1213,18 @@ fn update_job_status(
         }
     };
     if updated {
-        let _ = app.emit(AI_CHANGED_EVENT, conversation_id);
+        // Progress only changes the in-memory job. Never broadcast partial text or reload history.
+        let _ = app.emit("zibblu-ai-progress", conversation_id);
+    }
+}
+
+fn stream_text(app:&AppHandle, job:Uuid, origin:Uuid) -> impl FnMut(&str) + '_ {
+    let mut last = None::<std::time::Instant>;
+    move |text| {
+        if last.is_none_or(|at| at.elapsed().as_millis() >= 45) {
+            last = Some(std::time::Instant::now());
+            update_job_status(app,job,origin,"streaming",text.to_owned(),None);
+        }
     }
 }
 
@@ -1145,16 +1250,31 @@ async fn execute_ai_job(
         .collect();
     let model = &approved.assistant.info.model;
     let base_ref = &base;
+    let live = platform.context("This model is no longer available. Refresh the model list.")?;
+    let generation = live.generation(approved.effort.as_deref(),approved.mode.as_deref())?;
     let mut extract_cancel_rx = cancel_rx.clone();
     extract_and_send(
         platform,
         &approved.prompt,
         &approved.messages,
-        &approved.files,
+        &[],
         cancelled,
         || async {
             let mut extracted: Vec<ExtractedAttachment> =
                 Vec::with_capacity(approved.attachments.len());
+            for local in &approved.files {
+                approved.access.require(AiData::Attachments)?;
+                approved.recheck_selected(&app.state::<Desktop>(),client,&granted).await?;
+                update_job_status(app,job_id,conversation_id,"preparing",local.name.clone(),None);
+                let local = local.clone();
+                let item = tauri::async_runtime::spawn_blocking(move ||
+                    zibblu_core::assistant_extract::extract_open_file(local.data.as_ref(),&local.description(),provider))
+                    .await.context("Attachment extraction was interrupted")??;
+                if matches!(item,ExtractedAttachment::Document{..}) {
+                    approved.recheck_selected(&app.state::<Desktop>(),client,&granted).await?;
+                }
+                extracted.extend(run_with_cancel(&mut extract_cancel_rx,cancelled,item.resolve(live,key)).await?);
+            }
             for item in &approved.attachments {
                 if cancelled.load(Ordering::Acquire) {
                     return Err(AiCancelledError.into());
@@ -1229,16 +1349,14 @@ async fn execute_ai_job(
                     })
                 })
                 .await?;
-                extracted.push(extracted_item);
+                if matches!(extracted_item, ExtractedAttachment::Document{..}) {
+                    approved.recheck_selected(&app.state::<Desktop>(),client,&granted).await?;
+                }
+                extracted.extend(run_with_cancel(&mut extract_cancel_rx, cancelled, extracted_item.resolve(live,key)).await?);
             }
             Ok(extracted)
         },
-        || async {
-            approved.check(&app.state::<Desktop>(), client, &[], &approved.message_seqs, &[]).await?;
-            agent::ensure_assistant_unchanged(client, approved)?;
-            client.ensure_ai_authorized(conversation_id, &approved.message_seqs, &granted).await?;
-            ensure_available(&app.state::<Desktop>(), client, conversation_id, conversation_id).await
-        },
+        || async { approved.recheck_selected(&app.state::<Desktop>(), client, &granted).await },
         |idx, total, parts| {
             let status_text = if total > 1 {
                 format!("{}/{}", idx + 1, total)
@@ -1253,7 +1371,10 @@ async fn execute_ai_job(
                     run_with_cancel(
                         &mut rx,
                         cancelled,
-                        provider.answer_parts(base_ref, model, key, parts, Arc::clone(cancel_notify), None),
+                        provider.answer_parts(base_ref, model, key, parts, Arc::clone(cancel_notify), generation, {
+                            let mut partial = stream_text(app,job_id,conversation_id);
+                            move |text| if approved.task == AiTask::Selected {partial(text)}
+                        }),
                     )
                     .await
                 })
@@ -1344,11 +1465,17 @@ async fn run_ai_job(
     let outcome: Result<_> = async {
         ensure_available(&app.state::<Desktop>(), &client, conversation_id, conversation_id).await?;
         crate::ai_terms::require_accepted(app.state::<Desktop>().data_dir())?;
-        let quota = run_with_cancel(&mut cancel_rx, &cancelled, zibblu_core::AiQuota::load(&key)).await?;
-        let live=quota.available_model(provider, &approved.assistant.info.model)?;
-        #[cfg(full_client)]
-        live.check_effort(approved.effort.as_deref())?;
-        #[cfg(full_client)]
+        let cached = app.state::<Desktop>().ai.lock().expect("AI state")
+            .cached_model(&client, provider, &approved.assistant.info.model);
+        let live = match cached {
+            Some(model) => model,
+            None => {
+                let quota = run_with_cancel(&mut cancel_rx, &cancelled, zibblu_core::AiQuota::load(&key)).await?;
+                app.state::<Desktop>().ai.lock().expect("AI state").remember_catalog(&client,&quota);
+                quota.available_model(provider, &approved.assistant.info.model)?
+            }
+        };
+        live.generation(approved.effort.as_deref(),approved.mode.as_deref())?;
         if approved.task==AiTask::WebSearch {
             ensure!(live.capabilities.iter().any(|cap|cap=="web_search"),"Web search is unavailable for this model.");
         }
@@ -1405,6 +1532,7 @@ async fn run_ai_job(
                 match saved {
                     Ok(_) => { ai.jobs.remove(&job_id); }
                     Err(error) => if let Some(job) = ai.jobs.get_mut(&job_id) {
+                        job.status_text.clear();
                         job.phase = "failed".into();
                         job.progress = None;
                         job.error = Some(error.to_string());
@@ -1423,7 +1551,10 @@ async fn run_ai_job(
         } else {
             if outcome.is::<AiCancelledError>() || outcome.to_string() == "Cancelled" {
                 ai.jobs.remove(&job_id);
-            } else if let Some(job) = ai.jobs.get_mut(&job_id) {
+            } else {
+                ai.catalog = None;
+                let job = ai.jobs.get_mut(&job_id).expect("active job");
+                job.status_text.clear();
                 job.phase = "failed".into();
                 job.progress = None;
                 job.error = Some(outcome.to_string());
@@ -1486,6 +1617,7 @@ mod tests {
             attachments: vec![],
             task: AiTask::Selected,
             effort: None,
+            mode: None,
             authorized_chats: vec![],
         }
     }
@@ -1516,7 +1648,7 @@ mod tests {
         approved.messages.push(AiMessage { sender: "Test".into(), text: "local".into() });
         assert!(agent::validate_web_search(&approved).is_err());
         approved.messages.clear();
-        approved.files.push(AiFile { name: "unit.txt".into(), text: "local".into() });
+        approved.files.push(LocalFile::read("unit.txt".into(), b"local".as_slice())?);
         assert!(agent::validate_web_search(&approved).is_err());
         approved.files.clear();
         approved.attachments.push(ApprovedAttachment {
@@ -1527,6 +1659,18 @@ mod tests {
             },
         });
         assert!(agent::validate_web_search(&approved).is_err());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn local_previews_keep_binary_data_out_of_the_text_snapshot() -> Result<()> {
+        let pdf = LocalFile::read("page.pdf".into(), b"%PDF-1.7 hidden objects".as_slice())?;
+        assert!(pdf.preview().text.is_empty() && pdf.thumbnail().await?.is_none());
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::RgbaImage::new(2, 2).write_to(&mut png, image::ImageFormat::Png)?;
+        let file = LocalFile::read("photo.png".into(), png.into_inner().as_slice())?;
+        assert!(file.preview().text.is_empty());
+        assert!(file.thumbnail().await?.unwrap().starts_with("data:image/png;base64,iVBOR"));
         Ok(())
     }
 
@@ -1542,16 +1686,13 @@ mod tests {
             preparing: None,
             files: vec![(
                 file,
-                AiFile {
-                    name: "selected.txt".into(),
-                    text: "selected".into(),
-                },
+                LocalFile::read("selected.txt".into(),b"selected".as_slice())?,
             )],
             approval: Some(fixture_approval(conversation, approved)),
         };
         assert!(select_files(&request, vec![Uuid::new_v4()]).is_err());
         assert!(select_files(&request, vec![file, file]).is_err());
-        assert_eq!(select_files(&request, vec![file])?[0].text, "selected");
+        assert_eq!(select_files(&request, vec![file])?[0].preview().text, "selected");
         let mut ai = AiState::default();
         ai.views.insert(
             view,

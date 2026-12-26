@@ -152,8 +152,6 @@
   display: block; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
 .signin-account strong { font-weight: 600; line-height: 20px; }
-.signin-account .account-handle { display: flex; }
-.account-handle > span { overflow: hidden; text-overflow: ellipsis; }
 .signin-account small { color: var(--muted); font-size: 11px; line-height: 18px; }
 .forget-account {
   width: 24px; height: 24px; display: grid; place-items: center; padding: 0; border: 0;
@@ -220,18 +218,8 @@
   .account-tile .forget-account { opacity: 1; pointer-events: auto; }
 }
 
-.signin-account-provider { display: grid; justify-items: center; gap: 8px; margin-top: 12px; text-align: center; }
-
-.windows .signin-form > form > .signin-account-provider {
-  margin-top: 0;
-}
-.windows .signin-form > form > .signin-account-provider > .button {
-  width: 100%; min-height: 40px; border-radius: 10px;
-}
-.windows .signin-account-mark { width: 18px; height: 18px; object-fit: contain; flex: none; }
-
+.signin-account-provider { display: grid; justify-items: center; gap: 8px; text-align: center; }
 .signin-unified { display: grid; gap: 18px; padding-block: 12px; text-align: center; }
-.signin-unified .muted { line-height: 1.65; text-wrap: pretty; }
-.signin-unified .signin-account-provider { margin-top: 0; }
+.signin-unified .muted { line-height: 1.65; text-wrap: balance; }
 .signin-unified .signin-submit { width: 100%; display: flex; justify-content: center; align-items: center; gap: 8px; }
 .signin-unified .signin-account-mark { width: 20px; height: 20px; }

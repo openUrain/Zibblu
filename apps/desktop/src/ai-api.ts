@@ -26,7 +26,12 @@ export function assistantMention(draft: string) {
 }
 
 export type AiTerms = { text: string; accepted: boolean };
-export type AiFile = { id: string; name: string; bytes: number };
+export type AiFile = { id: string; name: string; bytes: number; preview?: string | null; thumbnail?: string | null };
+export type LocalSelection = { view: string; draft: string; files: string[] };
+
+export function routeAiDrop(ticket: string) {
+  return !window.dispatchEvent(new CustomEvent("zibblu-ai-drop", { cancelable: true, detail: ticket }));
+}
 export type AiScope =
   | { kind: "prompt" }
   | { kind: "selected"; sequences: number[] }
@@ -63,7 +68,7 @@ export type AiJob = {
   prompt_id: string;
   conversation_id: string;
   provider: AiProvider;
-  phase: "downloading" | "preparing" | "searching" | "web_searching" | "generating" | "failed";
+  phase: "downloading" | "preparing" | "searching" | "web_searching" | "generating" | "streaming" | "saving" | "failed";
   status_text: string;
   progress?: [number, number] | null;
   error?: string | null;
@@ -89,7 +94,7 @@ export type PlatformQuota = {
   ai_allowed?: boolean;
   used_percent: number; reserved_percent: number; product_percent?: number | null;
   reset_at: string; paused: boolean; exhausted: boolean; default_model: string | null;
-  models: { id: string; name: string; family: string; created?: number | null; capabilities: string[]; max_output: number; reasoning_efforts?: string[] }[];
+  models: { id: string; name: string; family: string; created?: number | null; capabilities: string[]; max_output: number; reasoning_efforts?: string[]; reasoning_modes?: string[]; default_reasoning_effort?: string | null; default_reasoning_mode?: string | null }[];
 };
 
 // Do not use opaque Gateway IDs or the active model as a freshness signal.
@@ -147,8 +152,8 @@ export const aiProviders = {
 
 export const builtinAssistantId = "00000000-0000-0000-0000-000000000000";
 
-export type BuiltinSelection = { provider: AiProvider; model: string; effort: string | null };
-export type BuiltinModel = { selection: BuiltinSelection; web_search: boolean };
+export type BuiltinSelection = { provider: AiProvider; model: string; effort: string | null; mode?: string | null };
+export type BuiltinModel = { selection: BuiltinSelection };
 
 export const ai = {
   quota: () => invoke<PlatformQuota>("ai_platform_quota"),
@@ -158,9 +163,9 @@ export const ai = {
   changeDataAccess: (revision: AiAccess["revision"], data: AiData, allow: boolean) =>
     invoke<AiAccess>("ai_change_data_access", { revision, data, allow }),
   openBuiltinSettings: () => invoke<void>("ai_open_builtin_settings"),
-  builtinModel: (selection?: BuiltinSelection) => invoke<BuiltinModel | null>("ai_builtin_model", { selection }),
-  startBuiltin: (selection: BuiltinSelection, prompt: string, conversations: string[] = [], webSearch = false) =>
-    invoke<void>("ai_start_builtin", { selection, prompt, conversations, ...(webSearch && { webSearch }) }),
+  builtinModel: (selection?: BuiltinSelection, owner?: string) => invoke<BuiltinModel | null>("ai_builtin_model", { selection, owner }),
+  startBuiltin: (selection: BuiltinSelection, prompt: string, conversations: string[], webSearch: boolean, owner: string, local?: LocalSelection) =>
+    invoke<void>("ai_start_builtin", { selection, prompt, conversations, webSearch, owner, local }),
   locateSource: (conversation: string, seq: number) => invoke<Message>("ai_locate_source", { conversation, seq }),
   deleteLocal: (conversation: string, id: string, kind: "prompt" | "reply" | "job") =>
     invoke<void>("ai_delete_local", { conversation, id, kind }),
@@ -180,7 +185,11 @@ export const ai = {
   closeView: (view: string) => invoke<void>("ai_close_view", { view }),
   begin: (view: string, draft: string) => invoke<void>("ai_begin", { view, draft }),
   cancel: (view: string, draft: string) => invoke<void>("ai_cancel", { view, draft }),
-  pickFile: (view: string, draft: string) => invoke<AiFile | null>("ai_pick_file", { view, draft }),
+  pickFile: (view: string, draft: string, ticket?: string) => invoke<AiFile[]>("ai_pick_file", { view, draft, ticket }),
+  pasteFile: (view: string, draft: string, name: string, bytes: ArrayBuffer) =>
+    invoke<AiFile[]>("ai_paste_file", bytes, { headers: {
+      "zibblu-view": view, "zibblu-draft": draft, "zibblu-file": new URLSearchParams({ name }).toString(),
+    } }),
   removeFile: (view: string, draft: string, id: string) => invoke<void>("ai_remove_file", { view, draft, id }),
   prepare: (view: string, draft: string, selection: { provider: AiProvider; prompt: string; scope: AiScope; files: string[] }) =>
     invoke<AiPreview>("ai_prepare", { view, draft, selection }),

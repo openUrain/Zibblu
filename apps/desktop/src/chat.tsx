@@ -1,4 +1,4 @@
-import { ComposerInput } from "./composer-input";
+import { ComposerInput, useClipboardFileCheck } from "./composer-input";
 import { FloatingField } from "./floating-field";
 import {
   ArrowLeft, BellOff, Clock, Check, CheckCheck, ChevronLeft, ChevronRight, CircleAlert, Copy, Download, FolderOpen, Ghost, LockKeyhole,
@@ -959,6 +959,8 @@ function ChatMessages({ chat, own, revision, latestAiSeq, recalled, transfers, v
                     .then(original => { if (original) setLocalSource({ seq: original.seq }); }).catch(reportSource);
                 }} />}
                 <div className={reply ? "message-meta ai-reply-meta" : "message-meta"}>
+                  {transfer && transfer.status !== "complete" &&
+                    <UploadFeedback transfer={transfer} change={changeTransfer} />}
                   {inlineFailure && <>
                     <small role="alert">{inlineFailure.error ? errorMessage(inlineFailure.error) : t("Could not send", "发送失败")}</small>
                     {inlineFailure.blocked && message?.nonce && <button className="text-button" type="button"
@@ -1027,10 +1029,41 @@ function receiptLabel(status: MessageReceipt["status"]) {
   return status === "read" ? t("Read", "已读") : t("Delivered", "已送达");
 }
 
+function UploadFeedback({ transfer, change }: {
+  transfer: Transfer; change: (action: "discard" | "resume") => Promise<void>;
+}) {
+  const [changing, setChanging] = useState(false);
+  const visible = useDelayedStatus(true);
+  const { error, status, received, attachment } = transfer;
+  const retry = status === "failed" || status === "paused";
+  if (!visible && !retry && !error && status !== "expired") return null;
+  const info = status === "expired" ? t("Upload expired. Add the file again.", "上传已过期，请重新添加文件。")
+    : status === "queued" ? (error ? t("Queued for retry", "等待重试") : t("Queued", "排队中"))
+      : status === "paused" ? t("Paused", "已暂停")
+        : status === "failed" ? t("Upload failed", "上传失败")
+          : received === attachment.size ? t("Verifying upload…", "正在校验文件…")
+            : t("Uploading", "上传中") + " · " + transferPercent(transfer) + "%";
+  async function action(type: "discard" | "resume") {
+    setChanging(true);
+    try { await change(type); } finally { setChanging(false); }
+  }
+  return <div className="upload-feedback">
+    <small role="status" className={status === "failed" || status === "expired" ? "danger" : undefined}>
+      {info}{error && " · " + errorMessage(error)}
+    </small>
+    {retry && <button className="text-button" type="button" disabled={changing} onClick={() => void action("resume")}>
+      {status === "paused" ? t("Resume", "继续") : actionLabels.retry}
+    </button>}
+    <button className="text-button" type="button" disabled={changing} onClick={() => void action("discard")}>
+      {t("Cancel upload", "取消上传")}
+    </button>
+  </div>;
+}
+
 function MessageDelivery({ pending, upload, receipt, ended, retry }: {
   pending?: Message["pending"]; upload?: Transfer; receipt?: MessageReceipt["status"]; ended?: boolean; retry?: () => void;
 }) {
-  const error = pending?.error || upload?.error;
+  const error = pending?.error || (upload?.status === "queued" ? undefined : upload?.error);
   const busy = !!pending && !pending.blocked && !error || upload?.status === "queued"
     || upload?.status === "running" || upload?.status === "complete";
   const failed = !!error || pending?.blocked || upload?.status === "failed" || upload?.status === "expired";
@@ -1097,7 +1130,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
   const [request, setRequest] = useState<{ id: string; assistant: Assistant; prompt: string; text: string }>();
   const requireAiNotice = useAiTerms();
   const textarea = useRef<HTMLTextAreaElement>(null);
-  const clipboardFileCheck = useRef<Promise<boolean> | undefined>(undefined);
+  const clipboardFileCheck = useClipboardFileCheck();
   const menuId = useId();
   const mention = assistantMention(draft);
   const prefix = mention?.prefix ?? "";
@@ -1137,8 +1170,25 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
     setRequest(undefined);
   }
   const [preparing, setPreparing] = useState(false);
-  const [checkingImage, setCheckingImage] = useState(false);
+  const [checkingPaste, setCheckingPaste] = useState(false);
   const [failure, setFailure] = useState("");
+  // The ordinary chat outbox must never adopt a file meant for an AI question.
+  const privateIntent = !!assistant || waitingForAssistants || ambiguous || menu;
+  const privateFileHint = t(
+    "Enter your question, then use + to attach files for AI only.",
+    "输入问题后，点 + 选择仅用于本次 AI 提问的文件。",
+  );
+  useLayoutEffect(() => {
+    if (!privateIntent || request) return;
+    const reject = (event: Event) => {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      void api.cancelAttachmentOffer((event as CustomEvent<string>).detail).catch(() => {});
+      setFailure(privateFileHint);
+    };
+    window.addEventListener("zibblu-ai-drop", reject);
+    return () => window.removeEventListener("zibblu-ai-drop", reject);
+  }, [privateIntent, privateFileHint, request]);
   const maxTextKiB = assistant ? 8 : 64;
   const oversized = new TextEncoder().encode(draft.trim()).length > maxTextKiB * 1024;
   const previewItem = previewId ? attachments.find(item => item.id === previewId) : undefined;
@@ -1189,7 +1239,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
     event.preventDefault();
     const text = draft.trim();
     const pendingAttachments = attachments;
-    if (oversized || sending || checkingImage || request || waitingForAssistants || ambiguous || quoteUnavailable || (!text && pendingAttachments.length === 0)) return;
+    if (oversized || sending || checkingPaste || request || waitingForAssistants || ambiguous || quoteUnavailable || (!text && pendingAttachments.length === 0)) return;
     if (desktop) textarea.current?.focus({ preventScroll: true });
     if (assistant) {
       if (pendingAttachments.length > 0) {
@@ -1254,18 +1304,21 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
     finally { setPreparing(false); }
   }
 
-  async function preparePastedImage(file: File) {
+  async function preparePastedFiles(files: File[]) {
     setFailure("");
-    setCheckingImage(true);
+    setCheckingPaste(true);
     try {
-      if (file.size > MAX_IMAGE_BYTES) {
-        setFailure(t("Pasted images can be up to 16 MiB.", "粘贴的图片不能超过 16 MiB。"));
-        return;
+      for (const file of files) {
+        if (file.size > MAX_IMAGE_BYTES) {
+          setFailure(t("For files over 16 MiB, use Add file.", "超过 16 MiB 的文件请使用“添加文件”。"));
+          return;
+        }
+        const image = /^image\/(png|jpeg|gif|webp|bmp)$/i.test(file.type);
+        const added = await api.addPastedDraft(conversation, await file.arrayBuffer(), image ? undefined : file.name);
+        setDraft(previous => ({ ...previous, attachments: [...(previous.attachments ?? []), added] }));
       }
-      const added = await api.addPastedImageDraft(conversation, await file.arrayBuffer());
-      setDraft(previous => ({ ...previous, attachments: [...(previous.attachments ?? []), added] }));
     } catch (error) { setFailure(errorMessage(error)); }
-    finally { setCheckingImage(false); }
+    finally { setCheckingPaste(false); }
   }
 
   async function checkClipboardFiles() {
@@ -1277,19 +1330,20 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
   }
 
   async function pasteClipboardAttachment() {
-    if (sending || checkingImage || await checkClipboardFiles()) return;
+    if (privateIntent) { setFailure(privateFileHint); return; }
+    if (sending || checkingPaste || await checkClipboardFiles()) return;
     setFailure("");
-    setCheckingImage(true);
+    setCheckingPaste(true);
     try {
       const bytes = await api.readClipboardImage();
       if (!bytes.byteLength) {
         setFailure(t("Nothing to paste.", "没有可粘贴的内容。"));
         return;
       }
-      const added = await api.addPastedImageDraft(conversation, bytes);
+      const added = await api.addPastedDraft(conversation, bytes);
       setDraft(previous => ({ ...previous, attachments: [...(previous.attachments ?? []), added] }));
     } catch (error) { setFailure(errorMessage(error)); }
-    finally { setCheckingImage(false); }
+    finally { setCheckingPaste(false); }
   }
 
   return <>
@@ -1306,7 +1360,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
       </div>}
       {assistant && !menu && <div className="ai-question-scope">
         <strong>{providerBrand(assistant.provider).label}{assistant.model_name && " · " + assistant.model_name}</strong>
-        <span>{t("Type chat @handle or chat “Group name”. Use + to send only selected items.", "查其他聊天可写 会话「群名」 或 会话 @账号。点 + 只发送选定内容。")}</span>
+        <span>{t("AI can search authorized chats. Use + to send only selected items.", "可按需跨会话检索已授权的普通聊天。点 + 只发送选定内容。")}</span>
       </div>}
       {ambiguous && <p className="inline-error" role="alert">{t("Two or more assistants share this name. Rename one in Settings.", "助理重名了，请在设置中修改名称。")}</p>}
       {menu && !waitingForAssistants && <AssistantMenu id={menuId} assistants={suggestions} active={menuIndex}
@@ -1331,7 +1385,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
         <ComposerInput inputRef={textarea} id={menuId + "-message"}
           label={assistant ? t("Ask AI", "问 AI") : t("Message", "消息")}
           sendLabel={sendLabel} sending={sending}
-          sendDisabled={(!draft.trim() && attachments.length === 0) || waitingForAssistants || ambiguous || quoteUnavailable || oversized || checkingImage || (!!assistant && (!view || !prompt))}
+          sendDisabled={(!draft.trim() && attachments.length === 0) || waitingForAssistants || ambiguous || quoteUnavailable || oversized || checkingPaste || (!!assistant && (!view || !prompt))}
           variant="chat" attach={assistant ? {
             label: t("Pick specific messages or files for this question", "为本次提问选择消息或文件"),
             disabled: sending || !view || !prompt || oversized || !!attachments.length || !!request,
@@ -1356,24 +1410,26 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
             setMenuIndex(0);
           }}
           onPaste={event => {
-            const file = Array.from(event.clipboardData.items).find(item => item.kind === "file" && item.type.startsWith("image/"))?.getAsFile();
-            if (!file) return;
+            if (privateIntent && event.clipboardData.files.length) {
+              event.preventDefault();
+              setFailure(privateFileHint);
+              return;
+            }
+            const pasted = Array.from(event.clipboardData.files);
+            if (!pasted.length) return;
             event.preventDefault();
-            if (sending || checkingImage) return;
-            const files = clipboardFileCheck.current;
+            if (sending || checkingPaste) return;
+            const pending = clipboardFileCheck.current;
+            clipboardFileCheck.current = undefined;
             void (async () => {
-              if (!windows || !(await (files ?? checkClipboardFiles()))) await preparePastedImage(file);
+              if (!pending || !(await pending)) await preparePastedFiles(pasted);
             })();
           }}
           onKeyDown={event => {
-            if (windows && event.nativeEvent.isTrusted && event.ctrlKey && !event.altKey && !event.shiftKey
-                && event.key.toLowerCase() === "v" && !event.repeat && !sending && !checkingImage) {
+            if (!privateIntent && windows && event.nativeEvent.isTrusted && event.ctrlKey && !event.altKey && !event.shiftKey
+                && event.key.toLowerCase() === "v" && !event.repeat && !sending && !checkingPaste) {
               // Explorer's native file list may not reach the WebView's paste event.
-              const files = checkClipboardFiles();
-              clipboardFileCheck.current = files;
-              void files.then(() => {
-                if (clipboardFileCheck.current === files) clipboardFileCheck.current = undefined;
-              });
+              clipboardFileCheck.current = checkClipboardFiles();
             }
             if (menu && event.key === "Escape") {
               event.preventDefault();
@@ -1399,7 +1455,7 @@ function Composer({ conversation, refresh, pickAttachments, pasteFiles, changed,
             onClick={() => setDraft(previous => ({ ...previous, quote: undefined, nonce: undefined }))}><X size={15} /></button>
         </div>}
         {preparing && <span className="drop-hint" role="status">{t("Preparing attachment…", "正在准备附件…")}</span>}
-        {checkingImage && <span className="drop-hint" role="status">{t("Checking image…", "正在检查图片…")}</span>}
+        {checkingPaste && <span className="drop-hint" role="status">{t("Checking image…", "正在检查图片…")}</span>}
       </div>
     </form>
     {previewItem && <DraftPreviewDialog item={previewItem} items={attachments}

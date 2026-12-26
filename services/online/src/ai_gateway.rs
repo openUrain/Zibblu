@@ -3,9 +3,10 @@
 use crate::{App, Auth, Error, Result};
 use axum::{
     Json,
-    body::Bytes,
+    body::{Body, Bytes},
     extract::State,
     http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
 };
 use reqwest::RequestBuilder;
 use serde::de::DeserializeOwned;
@@ -17,7 +18,7 @@ use std::{
 };
 use uuid::Uuid;
 use zeroize::Zeroizing;
-use zibblu_core::AiQuota;
+use zibblu_core::{AiQuota, PlatformModel};
 
 pub(crate) const MAX_BODY: usize = 12 * 1024 * 1024;
 const MAX_RESPONSE: usize = 512 * 1024;
@@ -46,6 +47,8 @@ pub(crate) struct Access {
     subject: String,
     user: Uuid,
     expires: Instant,
+    verified: tokio::sync::OnceCell<()>,
+    catalog: Mutex<Option<(Instant, Vec<PlatformModel>)>>,
 }
 
 impl Access {
@@ -60,6 +63,8 @@ impl Access {
         Some(Self {
             bearer: Zeroizing::new(token),
             renewal: None,
+            verified: Default::default(),
+            catalog: Default::default(),
             subject,
             user,
             expires: Instant::now() + Duration::from_secs(seconds.min(86400)),
@@ -144,39 +149,75 @@ impl Relay {
             .ok_or_else(reconnect)
     }
 
+    async fn send(&self, grant: &Access, http: RequestBuilder) -> Result<reqwest::Response> {
+        if grant.expires <= Instant::now() {
+            return Err(reconnect());
+        }
+        let mut response = http
+            .header("X-Zibblu-Subject", &grant.subject)
+            .bearer_auth(grant.bearer.as_str())
+            .send()
+            .await
+            .map_err(|_| unavailable())?;
+        let status = response.status();
+        if status == StatusCode::OK {
+            return Ok(response);
+        }
+        let mut detail = Vec::new();
+        while let Ok(Some(part)) = response.chunk().await {
+            if part.len() > 2048 - detail.len() {
+                return Err(unavailable());
+            }
+            detail.extend_from_slice(&part);
+        }
+        let info = serde_json::from_slice::<Value>(&detail).unwrap_or(Value::Null);
+        let message = match info["error"].as_str().unwrap_or("") {
+            "ai_not_authorized" => "Platform AI is not authorized.",
+            "tool_protocol" | "tool_state_unavailable" => "AI tool interaction failed. Ask again.",
+            "unsupported_capability" | "unsupported_reasoning" | "output_too_large" => {
+                "This model cannot process that request."
+            }
+            "document_needs_vision" => "This document requires a vision model.",
+            "document_incomplete" => "This document contains unsupported content.",
+            "document_empty" => "No readable content was found in the document.",
+            "document_limit" => "The document exceeds the processing limits.",
+            "invalid_document" => "This document cannot be opened.",
+            "platform_exhausted" | "product_exhausted" | "quota_exhausted" => {
+                "The weekly AI limit has been reached."
+            }
+            "service_paused" => "openUrain AI is paused.",
+            "upstream_unconfirmed" => "AI reply was interrupted. Usage may be pending.",
+            _ => match status {
+                StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(reconnect()),
+                StatusCode::TOO_MANY_REQUESTS => "AI is busy. Try again later.",
+                StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST => {
+                    "This model cannot process that request."
+                }
+                StatusCode::CONFLICT => "This AI request was already submitted.",
+                StatusCode::NOT_FOUND => {
+                    "This model is no longer available. Refresh the model list."
+                }
+                _ => return Err(unavailable()),
+            },
+        };
+        Err(Error(status, message))
+    }
+
     async fn request<T: DeserializeOwned>(
         &self,
         grant: &Access,
         http: RequestBuilder,
     ) -> Result<T> {
-        if grant.expires <= Instant::now() {
-            return Err(reconnect());
-        }
-        let mut response = http
-            .bearer_auth(grant.bearer.as_str())
-            .send()
-            .await
-            .map_err(|_| unavailable())?;
-        match response.status() {
-            StatusCode::OK => {}
-            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(reconnect()),
-            StatusCode::TOO_MANY_REQUESTS => {
-                return Err(Error(StatusCode::TOO_MANY_REQUESTS, "AI limit reached."));
-            }
-            StatusCode::UNPROCESSABLE_ENTITY | StatusCode::BAD_REQUEST => {
-                return Err(Error(
-                    StatusCode::UNPROCESSABLE_ENTITY,
-                    "This model cannot process that request.",
-                ));
-            }
-            StatusCode::CONFLICT => {
-                return Err(Error::conflict("This AI request was already submitted."));
-            }
-            _ => return Err(unavailable()),
-        }
+        Self::decode(self.send(grant, http).await?, MAX_RESPONSE).await
+    }
+
+    async fn decode<T: DeserializeOwned>(
+        mut response: reqwest::Response,
+        limit: usize,
+    ) -> Result<T> {
         let mut bytes = Vec::new();
         while let Some(part) = response.chunk().await.map_err(|_| unavailable())? {
-            if part.len() > MAX_RESPONSE - bytes.len() {
+            if part.len() > limit - bytes.len() {
                 return Err(unavailable());
             }
             bytes.extend_from_slice(&part);
@@ -186,47 +227,46 @@ impl Relay {
 
     async fn verified(&self, auth: &Auth) -> Result<Arc<Access>> {
         let access = self.access(auth)?;
-        let session: Value = self
-            .request(&access, self.http.get(format!("{BASE}/session")))
+        // Only the immutable binding is memoized. The Gateway revalidates the
+        // bearer, subject, product and revocation on every request.
+        access
+            .verified
+            .get_or_try_init(|| async {
+                let session: Value = self
+                    .request(&access, self.http.get(format!("{BASE}/session")))
+                    .await?;
+                if session["isolated"] != false
+                    || session["product"] != "zibblu"
+                    || session["subject"].as_str() != Some(access.subject.as_str())
+                {
+                    return Err(reconnect());
+                }
+                Ok(())
+            })
             .await?;
-        if session["isolated"] != false
-            || session["product"] != "zibblu"
-            || session["subject"].as_str() != Some(access.subject.as_str())
-        {
-            return Err(reconnect());
-        }
         Ok(access)
     }
 
     async fn quota(&self, access: &Access) -> Result<AiQuota> {
-        let mut quota = self.request(access, self.http.get(format!("{BASE}/me"))).await?;
-        project_efforts(&mut quota);
+        let mut quota: AiQuota = self
+            .request(access, self.http.get(format!("{BASE}/me")))
+            .await?;
+        quota.relay_stream = true;
+        *access.catalog.lock().map_err(|_| unavailable())? =
+            Some((Instant::now(), quota.models.clone()));
         Ok(quota)
     }
-}
 
-// Gateway IDs are opaque. Only advertise the intersection of documented
-// provider levels and Gateway's chat contract for exact catalog names.
-fn project_efforts(quota: &mut AiQuota) {
-    const STANDARD: &[&str] = &["low", "medium", "high"];
-    const OPTIONAL: &[&str] = &["none", "low", "medium", "high"];
-    const TWO: &[&str] = &["low", "high"];
-    for model in &mut quota.models {
-        let levels: &[&str] = match (model.family.as_str(), model.name.as_str()) {
-            ("openai", "gpt-5.6" | "gpt-5.6-sol" | "gpt-5.5" | "gpt-5.5-2026-04-23"
-                | "gpt-5.4" | "gpt-5.4-2026-03-05" | "gpt-5.4-mini" | "gpt-5.4-mini-2026-03-17"
-                | "gpt-5.4-nano" | "gpt-5.4-nano-2026-03-17"
-                | "gpt-5.2" | "gpt-5.2-2025-12-11" | "gpt-5.1" | "gpt-5.1-2025-11-13") => OPTIONAL,
-            ("openai", "gpt-5" | "gpt-5-mini" | "gpt-5-nano" | "o3") => STANDARD,
-            ("deepseek", "deepseek-flash" | "deepseek-v4-pro") => TWO,
-            ("gemini", "gemini-3-pro-preview") => TWO,
-            ("gemini", "gemini-3-flash-preview" | "gemini-3.1-pro-preview" | "gemini-3.1-flash-lite"
-                | "gemini-2.5-flash-lite") => STANDARD,
-            ("grok", "grok-4.7" | "grok-4.6" | "grok-4.5") => STANDARD,
-            ("grok", "grok-4.3") => &["none", "low", "medium"],
-            _ => &[],
-        };
-        model.reasoning_efforts = levels.iter().map(|level| (*level).to_owned()).collect();
+    async fn models(&self, access: &Access) -> Result<Vec<PlatformModel>> {
+        if let Some((at, models)) = access.catalog.lock().map_err(|_| unavailable())?.as_ref()
+            && at.elapsed() < Duration::from_secs(60)
+            && !models.is_empty()
+        {
+            return Ok(models.clone());
+        }
+        let quota = self.quota(access).await?;
+        require_quota(&quota)?;
+        Ok(quota.models)
     }
 }
 
@@ -244,29 +284,52 @@ pub(crate) async fn quota(State(app): State<App>, auth: Auth) -> Result<Json<AiQ
     ai.quota(&access).await.map(Json)
 }
 
-fn prepare(payload: &[u8], quota: &AiQuota) -> Result<Vec<u8>> {
+fn prepare(payload: &[u8], models: &[PlatformModel]) -> Result<Vec<u8>> {
     let invalid = || Error::bad("Unsupported AI request.");
     let mut body: Value = serde_json::from_slice(payload).map_err(|_| invalid())?;
-    require_quota(quota)?;
     if body.as_object().ok_or_else(invalid)?.keys().any(|key| {
         !matches!(
             key.as_str(),
-            "messages" | "model" | "max_tokens" | "tools" | "tool_choice" | "reasoning_effort"
+            "messages"
+                | "model"
+                | "max_tokens"
+                | "tools"
+                | "tool_choice"
+                | "reasoning_effort"
+                | "reasoning_mode"
+                | "stream"
         )
     }) || body["messages"].as_array().is_none_or(Vec::is_empty)
     {
         return Err(invalid());
     }
-    let model = quota
-        .models
+    let model = models
         .iter()
         .find(|m| Some(m.id.as_str()) == body["model"].as_str())
         .ok_or_else(invalid)?;
     if body.get("tools").is_some() && !model.capabilities.iter().any(|s| s == "tools") {
         return Err(invalid());
     }
+    if body.get("stream").is_some_and(|v| {
+        v.as_bool().is_none() || v == true && !model.capabilities.iter().any(|s| s == "stream")
+    }) {
+        return Err(invalid());
+    }
+    if let Some(mode) = body.get("reasoning_mode")
+        && (!model
+            .reasoning_modes
+            .iter()
+            .any(|m| Some(m.as_str()) == mode.as_str())
+            || mode == "disabled" && body.get("reasoning_effort").is_some())
+    {
+        return Err(invalid());
+    }
     if let Some(level) = body.get("reasoning_effort") {
-        if !model.reasoning_efforts.iter().any(|item| Some(item.as_str()) == level.as_str()) {
+        if !model
+            .reasoning_efforts
+            .iter()
+            .any(|item| Some(item.as_str()) == level.as_str())
+        {
             return Err(invalid());
         }
     }
@@ -379,18 +442,13 @@ fn public_search(reply: &Value) -> Result<Value> {
     ]}))
 }
 
-enum Operation {
-    Chat,
-    Search,
-}
-
 pub(crate) async fn search(
     State(app): State<App>,
     auth: Auth,
     headers: HeaderMap,
     payload: Bytes,
-) -> Result<Json<Value>> {
-    dispatch(app, auth, headers, payload, Operation::Search).await
+) -> Result<Response> {
+    dispatch(app, auth, headers, payload, true).await
 }
 
 pub(crate) async fn complete(
@@ -398,8 +456,58 @@ pub(crate) async fn complete(
     auth: Auth,
     headers: HeaderMap,
     payload: Bytes,
-) -> Result<Json<Value>> {
-    dispatch(app, auth, headers, payload, Operation::Chat).await
+) -> Result<Response> {
+    dispatch(app, auth, headers, payload, false).await
+}
+
+async fn still_current(ai: &Relay, app: &App, auth: &Auth, access: &Arc<Access>) -> Result<()> {
+    auth.require(&mut *app.db.acquire().await?).await?;
+    if !Arc::ptr_eq(access, &ai.access(auth)?) {
+        return Err(reconnect());
+    }
+    Ok(())
+}
+
+pub(crate) async fn document(
+    State(app): State<App>,
+    auth: Auth,
+    axum::extract::Path((kind, model)): axum::extract::Path<(String, String)>,
+    headers: HeaderMap,
+    payload: Bytes,
+) -> Result<Response> {
+    if !matches!(kind.as_str(), "pdf" | "docx" | "xlsx")
+        || payload.is_empty()
+        || headers.get("content-type").and_then(|h| h.to_str().ok())
+            != Some("application/octet-stream")
+        || model.is_empty()
+        || model.len() > 48
+        || !model
+            .bytes()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_'))
+    {
+        return Err(Error::bad("Invalid AI document."));
+    }
+    let ai = relay(&app)?;
+    ai.ensure_access(&app, &auth).await?;
+    let access = ai.verified(&auth).await?;
+    if !ai.models(&access).await?.iter().any(|m| m.id == model) {
+        return Err(Error::bad(
+            "This model is no longer available. Refresh the model list.",
+        ));
+    }
+    still_current(ai, &app, &auth, &access).await?;
+    let reply = ai
+        .send(
+            &access,
+            ai.http
+                .post(format!("{BASE}/documents/{kind}/{model}"))
+                .header("Content-Type", "application/octet-stream")
+                .body(payload),
+        )
+        .await?;
+    let content: Value = Relay::decode(reply, 8 * 1024 * 1024).await?;
+    still_current(ai, &app, &auth, &access).await?;
+    Ok(Json(json!({"sections":content["sections"],"images":content["images"]})).into_response())
 }
 
 async fn dispatch(
@@ -407,16 +515,14 @@ async fn dispatch(
     auth: Auth,
     headers: HeaderMap,
     payload: Bytes,
-    op: Operation,
-) -> Result<Json<Value>> {
-    if headers.get_all("idempotency-key").iter().count() != 1 {
-        return Err(Error::bad("Missing AI request ID."));
-    }
+    search: bool,
+) -> Result<Response> {
     let key = headers
         .get("idempotency-key")
         .and_then(|v| v.to_str().ok())
         .filter(|k| {
-            k.len() == 32
+            headers.get_all("idempotency-key").iter().count() == 1
+                && k.len() == 32
                 && k.bytes()
                     .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
         })
@@ -424,18 +530,20 @@ async fn dispatch(
     let ai = relay(&app)?;
     ai.ensure_access(&app, &auth).await?;
     let access = ai.verified(&auth).await?;
-    let quota = ai.quota(&access).await?;
-    let (path, request) = match op {
-        Operation::Chat => ("chat/completions", prepare(&payload, &quota)?),
-        Operation::Search => ("web-search", prepare_search(&payload, &quota)?),
+    let (path, request) = if search {
+        (
+            "web-search",
+            prepare_search(&payload, &ai.quota(&access).await?)?,
+        )
+    } else {
+        (
+            "chat/completions",
+            prepare(&payload, &ai.models(&access).await?)?,
+        )
     };
-    // Do not let a logout or revocation during discovery authorize delivery.
-    auth.require(&mut *app.db.acquire().await?).await?;
-    if !Arc::ptr_eq(&access, &ai.access(&auth)?) {
-        return Err(reconnect());
-    }
-    let result: Value = ai
-        .request(
+    still_current(ai, &app, &auth, &access).await?;
+    let reply = ai
+        .send(
             &access,
             ai.http
                 .post(format!("{BASE}/{path}"))
@@ -444,18 +552,47 @@ async fn dispatch(
                 .body(request),
         )
         .await?;
-    if matches!(op, Operation::Search) {
-        return public_search(&result).map(Json);
+    if !search
+        && reply
+            .headers()
+            .get("content-type")
+            .and_then(|h| h.to_str().ok())
+            .is_some_and(|v| v.split(';').next() == Some("text/event-stream"))
+    {
+        // The private Gateway has already projected SDK data. Forward its
+        // bounded SSE body with backpressure, dropping the upstream on cancel.
+        let events =
+            futures_util::stream::try_unfold((reply, 0usize), |(mut reply, size)| async move {
+                let Some(bytes) = reply.chunk().await.map_err(std::io::Error::other)? else {
+                    return Ok::<_, std::io::Error>(None);
+                };
+                let total = size + bytes.len();
+                if total > 4 * 1024 * 1024 {
+                    return Err(std::io::Error::other("AI stream limit"));
+                }
+                Ok(Some((bytes, (reply, total))))
+            });
+        return Ok((
+            [
+                ("content-type", "text/event-stream"),
+                ("x-accel-buffering", "no"),
+            ],
+            Body::from_stream(events),
+        )
+            .into_response());
+    }
+    let result: Value = Relay::decode(reply, MAX_RESPONSE).await?;
+    if search {
+        return Ok(Json(public_search(&result)?).into_response());
     }
     let choice = &result["choices"][0];
     if choice["message"]["role"] != "assistant" {
         return Err(unavailable());
     }
-    Ok(Json(
-        json!({"choices":[{"finish_reason":choice["finish_reason"],"message":{
-            "role":"assistant","content":choice["message"]["content"],"tool_calls":choice["message"]["tool_calls"]
-        }}]}),
-    ))
+    let msg = &choice["message"];
+    Ok(Json(json!({"choices":[{"finish_reason":choice["finish_reason"],"message":{
+        "role":"assistant","content":msg["content"],"tool_calls":msg["tool_calls"],"replay_state":msg["replay_state"]
+    }}]})).into_response())
 }
 
 #[cfg(test)]
@@ -463,39 +600,31 @@ mod effort_tests {
     use super::*;
 
     #[test]
-    fn relay_binds_adjustable_effort_to_the_live_model_and_rejects_unknown_levels() {
-        let mut quota: AiQuota = serde_json::from_value(json!({
-            "used_percent":1,"reserved_percent":0,"reset_at":"2026-12-21T00:00:00+08:00",
-            "paused":false,"exhausted":false,"ai_allowed":true,
-            "models":[
-                {"id":"opaque","name":"gpt-5.4-mini-2026-03-17","family":"openai","capabilities":[],"max_output":512},
-                {"id":"gpt-5.4-mini","name":"Custom","family":"openai","capabilities":[],"max_output":256},
-                {"id":"third","name":"gpt-5.4-mini","family":"gemini","capabilities":[],"max_output":512},
-                {"id":"fourth","name":"deepseek-v4-pro","family":"deepseek","capabilities":[],"max_output":512}
-            ]
+    fn only_the_catalog_can_enable_streams_modes_or_effort() {
+        let model: PlatformModel = serde_json::from_value(json!({
+            "id":"opaque","name":"Custom","family":"openai","capabilities":["stream"],"max_output":512,
+            "reasoning_efforts":["medium","xhigh"],"reasoning_modes":["standard","pro"]
         })).unwrap();
-        let make = |id: &str, level: Value| json!({
-            "model":id, "messages":[{"role":"user","content":"synthetic"}],
-            "max_tokens":4096, "reasoning_effort":level
-        }).to_string();
-        project_efforts(&mut quota);
-        let projected = &mut quota;
-        assert_eq!(projected.models[0].reasoning_efforts, ["none","low","medium","high"]);
-        assert!(projected.models[1].reasoning_efforts.is_empty());
-        assert!(projected.models[2].reasoning_efforts.is_empty());
-        assert_eq!(projected.models[3].reasoning_efforts, ["low","high"]);
-        let body = prepare(make("opaque", json!("medium")).as_bytes(), projected).ok().unwrap();
-        let body: Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(body["reasoning_effort"], "medium");
-        assert_eq!(body["max_tokens"], 512);
-        for id in ["gpt-5.4-mini","third","fourth","not-in-catalog"] {
-            assert!(prepare(make(id, json!("medium")).as_bytes(), projected).is_err());
+        let mut body = json!({"model":"opaque","messages":[{"role":"user","content":"synthetic"}],
+            "max_tokens":4096,"reasoning_effort":"xhigh","reasoning_mode":"standard","stream":true});
+        let prepare_one =
+            |v: &Value| prepare(v.to_string().as_bytes(), std::slice::from_ref(&model));
+        let request: Value = serde_json::from_slice(&prepare_one(&body).ok().unwrap()).unwrap();
+        assert_eq!(request["max_tokens"], 512);
+        assert_eq!(request["stream"], true);
+        for (k, v) in [
+            ("stream", json!("true")),
+            ("reasoning_effort", json!("max")),
+            ("reasoning_mode", json!("disabled")),
+            ("lane", json!("research")),
+            ("model", json!("unknown")),
+        ] {
+            let mut invalid = body.clone();
+            invalid[k] = v;
+            assert!(prepare_one(&invalid).is_err());
         }
-        for invalid in [json!(null), json!("max"), json!("auto"), json!({"level": "high"})] {
-            assert!(prepare(make("opaque", invalid).as_bytes(), projected).is_err());
-        }
-        projected.ai_allowed = Some(false);
-        assert!(prepare(make("opaque", json!("high")).as_bytes(), projected).is_err());
+        body["reasoning_effort"] = Value::Null;
+        assert!(prepare_one(&body).is_err());
     }
 }
 
@@ -591,7 +720,7 @@ mod tests {
             assert!(!encoded.contains(hidden));
         }
         let mut payload = json!({"model":"general","max_tokens":4096,"messages":[{"role":"user","content":"ok"}]});
-        let request = prepare(payload.to_string().as_bytes(), &quota)
+        let request = prepare(payload.to_string().as_bytes(), &quota.models)
             .ok()
             .unwrap();
         assert_eq!(
@@ -611,10 +740,10 @@ mod tests {
                 .as_object_mut()
                 .unwrap()
                 .extend(extra.as_object().unwrap().clone());
-            assert!(prepare(modified.to_string().as_bytes(), &quota).is_err());
+            assert!(prepare(modified.to_string().as_bytes(), &quota.models).is_err());
         }
         payload["max_tokens"] = json!(0);
-        assert!(prepare(payload.to_string().as_bytes(), &quota).is_err());
+        assert!(prepare(payload.to_string().as_bytes(), &quota.models).is_err());
     }
 
     #[tokio::test]

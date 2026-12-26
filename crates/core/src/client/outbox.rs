@@ -139,7 +139,7 @@ impl Client {
                 let draft = Message {
                     seq: -id,
                     conversation_id,
-                    sender: self.user.clone(),
+                    sender: self.current_user(),
                     created_at,
                     text: Some(text),
                     attachment: None,

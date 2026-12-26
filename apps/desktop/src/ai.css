@@ -201,6 +201,8 @@
   margin: 0 -34px 14px 0; width: min(244px, calc(100vw - 36px));
   padding: 12px 8px 6px; user-select: none; overflow: visible;
 }
+.effort-modes.segmented { width: 100%; margin-bottom: 8px; }
+.effort-modes .segmented-item { min-height: 32px; padding: 5px 6px; font-size: 13px; }
 .builtin-effort-popover output {
   display: block; color: var(--ink); text-align: center; font-size: 14px; font-weight: 600; line-height: 20px;
 }
@@ -308,10 +310,12 @@
 .ai-section-line { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
 .ai-section-line .button { min-height: 30px; padding: 4px 7px; font-size: 12px; }
 .ai-file-chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; margin: 8px 0 0; list-style: none; }
+.composer-box > .ai-file-chips { margin: 6px 8px; }
 .ai-file-chips li {
   display: flex; align-items: center; gap: 5px; max-width: 100%; padding: 0 3px 0 7px;
   border-radius: 7px; background: var(--soft); color: var(--ink); font-size: 12px;
 }
+.ai-file-chips li > img { width: 22px; height: 22px; object-fit: cover; border-radius: 4px; }
 .ai-file-chips li > svg { flex: none; color: var(--accent); }
 .ai-file-chips small { white-space: nowrap; color: var(--muted); }
 .ai-file-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: inherit; }
@@ -373,6 +377,7 @@
 .ai-job-bubble {
   display: flex; align-items: center; gap: 10px; min-height: 44px; padding: 8px 8px 8px 12px;
 }
+.ai-stream-copy { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .ai-job-copy {
   display: grid; gap: 2px; min-width: 0; flex: 1;
 }

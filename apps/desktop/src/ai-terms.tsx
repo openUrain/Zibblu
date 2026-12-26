@@ -58,8 +58,8 @@ export function AiUseNotice() {
       <span role="alert">{failure}</span>
       <button type="button" className="text-button" onClick={() => setRetry(value => value + 1)}>{t("Retry", "重试")}</button>
     </> : <>
-      <span>{t("By using Zibblu, you agree to its AI terms. When asked, AI can read ordinary chats, files, contacts and groups. Revoke in Settings.",
-        "使用 Zibblu 即同意 AI 条款。仅在你提问时，AI 可按需读取普通聊天、附件、联系人和群资料。可在设置中撤销。")}</span>
+      <span>{t("By using Zibblu, you agree to its AI terms. When asked, AI can search across authorized ordinary chats and read files, contacts and groups. Revoke in Settings.",
+        "使用 Zibblu 即同意 AI 条款。仅在你提问时，AI 可跨会话检索已授权的普通聊天，按需读取附件、联系人和群资料。可在设置中撤销。")}</span>
       <button type="button" className="text-button" onClick={() => setReading(true)}>{t("Read terms", "查看全文")}</button>
     </>}
     {reading && <AiTermsDialog close={() => setReading(false)} />}

@@ -10,7 +10,8 @@ const MAX_INPUT_BYTES: usize = 256 * 1024;
 const MAX_RESPONSE_BYTES: usize = 512 * 1024;
 
 pub use crate::AiProvider;
-mod gateway;
+pub(crate) mod gateway;
+mod stream;
 mod web_search;
 pub use web_search::{AiWebAnswer, AiWebSource};
 
@@ -20,6 +21,8 @@ pub struct AiCancelledError;
 
 #[derive(Clone, Debug, Serialize)]
 pub struct AiContextMessage {
+    #[serde(skip)]
+    pub conversation_id: uuid::Uuid,
     pub seq: i64,
     pub sender: String,
     pub text: Option<String>,
@@ -49,12 +52,17 @@ pub enum AiAgentTurn {
     Answer(String),
 }
 
+#[derive(Default, Clone, Copy)]
+pub struct Generation<'a> {
+    pub effort: Option<&'a str>,
+    pub mode: Option<&'a str>,
+    pub stream: bool,
+}
+
 impl AiProvider {
     // Local attachment decoding stays compatible with historical profiles.
     // New transport and live capability checks are enforced independently.
     pub fn supports_image_input(self) -> bool { self.is_managed() || matches!(self, Self::OpenAi | Self::Grok) }
-
-    pub fn supports_native_pdf_input(self) -> bool { self.is_managed() || self == Self::OpenAi }
 
     pub fn gateway_url(self) -> Result<Url> {
         ensure!(self.is_managed(), "Choose an openUrain AI model.");
@@ -68,11 +76,17 @@ impl AiProvider {
         key: &str,
         parts: Vec<AiInputPart>,
         cancel: Arc<Notify>,
-        effort: Option<&str>,
+        generation: Generation<'_>,
+        on_text: impl FnMut(&str),
     ) -> Result<String> {
+        ensure!(self.is_managed() && !parts.is_empty(), "Choose an openUrain AI model.");
         let http = provider_client(Duration::from_secs(120))?;
-        let request = self.request_parts(&http, base, model, key, &parts, effort)?;
-        gateway::answer(&exchange_bytes(&http, request, cancel).await?)
+        let request = gateway::selection(&http, base, key, model, &parts, generation)?;
+        tokio::select! {
+            biased;
+            _ = cancel.notified() => Err(AiCancelledError.into()),
+            res = exchange_turn(&http,request,on_text) => gateway::answer(&res?),
+        }
     }
 
     pub async fn agent_turn(
@@ -83,15 +97,15 @@ impl AiProvider {
         input: &[Value],
         tools: &[Value],
         require_tool: bool,
-        effort: Option<&str>,
+        generation: Generation<'_>,
+        on_text: impl FnMut(&str),
     ) -> Result<AiAgentTurn> {
         ensure!(serde_json::to_vec(input)?.len() <= MAX_INPUT_BYTES,
             "AI retrieval reached its context limit. Ask a narrower question.");
         let http = provider_client(Duration::from_secs(120))?;
         ensure!(self.is_managed(), "Choose an openUrain AI model.");
-        let request = gateway::agent_request(&http, base, key, model, input, tools, require_tool, effort)?;
-        let response = http.execute(request).await.map_err(|_| anyhow::anyhow!("Could not reach openUrain AI"))?;
-        gateway::turn(&response_body(response).await?, tools, require_tool)
+        let request = gateway::agent_request(&http, base, key, model, input, tools, require_tool, generation)?;
+        gateway::turn(&exchange_turn(&http, request, on_text).await?, tools, require_tool)
     }
 
     pub fn request_parts(
@@ -105,12 +119,25 @@ impl AiProvider {
     ) -> Result<Request> {
         ensure!(!parts.is_empty(), "AI request requires at least one input part");
         ensure!(self.is_managed(), "Choose an openUrain AI model.");
-        gateway::selection(http, base, key, model, parts, effort)
+        gateway::selection(http, base, key, model, parts, Generation {effort, ..Default::default()})
     }
 }
 
-fn provider_client(timeout: Duration) -> Result<Client> {
-    Client::builder()
+async fn exchange_turn(http: &Client, request: Request, on_text: impl FnMut(&str)) -> Result<Vec<u8>> {
+    let response = http.execute(request).await.map_err(|err| {
+        if err.is_connect() { anyhow::anyhow!("Could not reach openUrain AI") }
+        else { anyhow::anyhow!("AI reply was interrupted. Usage may be pending.") }
+    })?;
+    stream::receive(response, on_text).await
+}
+
+pub(crate) fn provider_client(timeout: Duration) -> Result<Client> {
+    static SHARED: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+    let shared = timeout == Duration::from_secs(120);
+    if shared && let Some(client) = SHARED.get() {
+        return Ok(client.clone());
+    }
+    let http = Client::builder()
         .https_only(true)
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -118,7 +145,9 @@ fn provider_client(timeout: Duration) -> Result<Client> {
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)
         .build()
-        .context("Could not start the provider connection")
+        .context("Could not start the provider connection")?;
+    if shared { let _ = SHARED.set(http.clone()); }
+    Ok(http)
 }
 
 pub fn valid_model_id(model: &str) -> bool {
@@ -128,26 +157,13 @@ pub fn valid_model_id(model: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'-' | b'_' | b':' | b'/'))
 }
 
-async fn exchange_bytes(http: &Client, request: Request, cancel: Arc<Notify>) -> Result<Vec<u8>> {
-    let cancel_fut = cancel.notified();
-    tokio::pin!(cancel_fut);
-    let response = tokio::select! {
-        biased;
-        _ = &mut cancel_fut => return Err(AiCancelledError.into()),
-        res = http.execute(request) => res.map_err(|_| anyhow::anyhow!("Could not reach the AI provider"))?,
-    };
-    let body = tokio::select! {
-        biased;
-        _ = &mut cancel_fut => return Err(AiCancelledError.into()),
-        res = response_body(response) => res?,
-    };
-    Ok(body)
+async fn response_body(response: reqwest::Response) -> Result<Vec<u8>> {
+    limited_body(response, MAX_RESPONSE_BYTES).await
 }
 
-async fn response_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
-    if !response.status().is_success() {
-        anyhow::bail!(gateway::status_error(response.status().as_u16()));
-    }
+pub(crate) async fn limited_body(mut response: reqwest::Response, limit: usize) -> Result<Vec<u8>> {
+    let status = response.status();
+    let limit = if status.is_success() {limit} else {2048};
     let mut body = Vec::new();
     while let Some(chunk) = response
         .chunk()
@@ -155,10 +171,25 @@ async fn response_body(mut response: reqwest::Response) -> Result<Vec<u8>> {
         .map_err(|_| anyhow::anyhow!("The AI provider response was interrupted"))?
     {
         ensure!(
-            chunk.len() <= MAX_RESPONSE_BYTES - body.len(),
+            chunk.len() <= limit - body.len(),
             "The AI provider response was too large"
         );
         body.extend_from_slice(&chunk);
+    }
+    if !status.is_success() {
+        let detail = serde_json::from_slice::<Value>(&body).unwrap_or(Value::Null);
+        let error = detail["error"].as_str().unwrap_or_default();
+        let message = match error {
+            "Platform AI is not authorized." | "AI tool interaction failed. Ask again."
+            | "This model cannot process that request." | "This document requires a vision model."
+            | "This document contains unsupported content." | "No readable content was found in the document."
+            | "The document exceeds the processing limits." | "This document cannot be opened."
+            | "The weekly AI limit has been reached." | "openUrain AI is paused."
+            | "AI reply was interrupted. Usage may be pending." | "This AI request was already submitted."
+            | "This model is no longer available. Refresh the model list." => error,
+            _ => gateway::status_error(status.as_u16()),
+        };
+        bail!("{}", message);
     }
     Ok(body)
 }

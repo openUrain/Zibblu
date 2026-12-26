@@ -25,10 +25,6 @@ pub struct AiWebAnswer {
 }
 
 impl AiProvider {
-    pub fn supports_web_search(self) -> bool {
-        matches!(self,Self::ManagedOpenai | Self::ManagedGrok | Self::ManagedDeepseek)
-    }
-
     pub async fn web_search(self,model:&str,session:&str,prompt:&str) -> Result<AiWebAnswer> {
         let http=provider_client(Duration::from_secs(120))?;
         let request=self.web_request(&http,model,session,prompt)?;
@@ -37,7 +33,7 @@ impl AiProvider {
     }
 
     fn web_request(self,http:&Client,model:&str,session:&str,prompt:&str)->Result<Request>{
-        ensure!(self.supports_web_search(),UNSUPPORTED);
+        ensure!(self.is_managed(), UNSUPPORTED);
         ensure!(!prompt.trim().is_empty() && prompt.len()<=crate::MAX_AI_PROMPT_BYTES,"Invalid search prompt");
         let base=self.gateway_url()?;
         super::gateway::validate(&base,session)?;
@@ -47,87 +43,47 @@ impl AiProvider {
     }
 
     fn web_answer(self, body: &[u8]) -> Result<AiWebAnswer> {
-        let mut response: Value =
+        ensure!(self.is_managed(), UNSUPPORTED);
+        let response: Value =
             serde_json::from_slice(body).context("Invalid AI provider response")?;
         ensure!(
             response["status"] == "completed",
             "The model did not complete the requested response."
         );
-        let usage = match self {
-            Self::ManagedDeepseek => response["usage"]["server_tool_use"]["tool_search"].as_u64(),
-            Self::ManagedGrok => {
-                response["usage"]["server_side_tool_usage_details"]["web_search_calls"].as_u64()
-            }
-            Self::ManagedOpenai => None,
-            _ => anyhow::bail!(UNSUPPORTED),
-        };
-        let output = response["output"]
-            .as_array_mut()
-            .context("The AI provider returned no answer")?;
-        let mut searched = false;
-        let mut cited = Vec::new();
+        // Online only delivers one verified search action and a cited message.
+        // Vendor usage counters and raw search results stay at the Gateway.
+        let output = response["output"].as_array().context(NO_SEARCH)?;
+        let [action, message] = output.as_slice() else { anyhow::bail!(NO_SEARCH) };
+        ensure!(
+            action["type"] == "web_search_call" && action["status"] == "completed"
+                && action["error"].is_null() && action["action"]["type"] == "search",
+            NO_SEARCH
+        );
+        ensure!(
+            message["type"] == "message" && message["role"] == "assistant"
+                && (message["status"].is_null() || message["status"] == "completed"),
+            "The model did not complete the requested response."
+        );
+        let text = read_message_text(std::slice::from_ref(message))?;
+        let mut sources = Vec::new();
         let mut offset = 0u32;
-        let mut results = Vec::new();
-        // Only a successful hosted web search can authorize showing a web reply.
-        // A reported usage count alone or a link in model text is not proof.
-        for item in output.iter() {
-            if item["type"] == "web_search_call" {
-                let action = &item["action"];
-                // Grok can identify the hosted tool on the item itself.
-                // Never infer success from usage counters without this event.
-                let search_action =
-                    action["type"] == "search" || (self == Self::ManagedGrok && action["type"].is_null());
-                if item["status"] != "completed" || !item["error"].is_null() || !search_action {
-                    continue;
-                }
-                searched = true;
-                if self == Self::ManagedDeepseek {
-                    // Responses web_search can report results on the action
-                    // without emitting citation annotations on the final text.
-                    for source in action["sources"].as_array().into_iter().flatten() {
-                        collect_source(&mut results, source, None);
-                    }
-                }
-            } else if item["type"] == "message" && item["role"] == "assistant" {
-                ensure!(
-                    item["status"].is_null() || item["status"] == "completed",
-                    "The model did not complete the requested response."
-                );
-                for part in item["content"].as_array().into_iter().flatten() {
-                    // read_message_text joins both kinds of part with a single newline.
-                    let field = if part["type"] == "refusal" {
-                        "refusal"
-                    } else {
-                        "text"
-                    };
-                    let length = part[field].as_str().unwrap_or_default().chars().count() as u32;
-                    let base = offset;
-                    offset += length + 1;
-                    if part["type"] != "output_text" {
-                        continue;
-                    }
-                    for annotation in part["annotations"].as_array().into_iter().flatten() {
-                        if annotation["type"] == "url_citation" {
-                            let mark = annotation["start_index"]
-                                .as_u64()
-                                .zip(annotation["end_index"].as_u64())
-                                .filter(|&(start, end)| start < end && end <= u64::from(length))
-                                .map(|(start, end)| (base + start as u32, base + end as u32));
-                            collect_source(&mut cited, annotation, mark);
-                        }
-                    }
+        for part in message["content"].as_array().into_iter().flatten() {
+            // read_message_text joins both kinds of part with a single newline.
+            let field = if part["type"] == "refusal" { "refusal" } else { "text" };
+            let length = part[field].as_str().unwrap_or_default().chars().count() as u32;
+            let base = offset;
+            offset += length + 1;
+            if part["type"] != "output_text" { continue; }
+            for annotation in part["annotations"].as_array().into_iter().flatten() {
+                if annotation["type"] == "url_citation" {
+                    let mark = annotation["start_index"].as_u64().zip(annotation["end_index"].as_u64())
+                        .filter(|&(start, end)| start < end && end <= u64::from(length))
+                        .map(|(start, end)| (base + start as u32, base + end as u32));
+                    collect_source(&mut sources, annotation, mark);
                 }
             }
         }
-        ensure!(searched, NO_SEARCH);
-        // The ordinary parser still rejects function calls and every other
-        // executable item. No web result gets replayed in a local tool loop.
-        output.retain(|item| item["type"] != "web_search_call");
-        let text = read_message_text(output)?;
-        let sources = if cited.is_empty() { results } else { cited };
-        // Missing optional usage is not a zero count. An explicit zero,
-        // however, contradicts the presence of usable search results.
-        ensure!(!sources.is_empty() && usage != Some(0), NO_SOURCES);
+        ensure!(!sources.is_empty(), NO_SOURCES);
         Ok(AiWebAnswer { text, sources })
     }
 }
@@ -252,15 +208,12 @@ mod tests {
         assert_eq!(result.sources.len(), 2);
         assert_eq!(result.sources[0].title, "Source");
         assert_eq!(result.sources[1].title, "example.com");
-        let mut grok = answer.clone();
-        grok["usage"] = json!({"server_side_tool_usage_details":{"web_search_calls":1}});
-        grok["output"][0]["action"] = Value::Null;
-        assert_eq!(
-            AiProvider::ManagedGrok
-                .web_answer(&serde_json::to_vec(&grok)?)?
-                .sources,
-            result.sources
-        );
+        let mut missing_action = answer.clone();
+        missing_action["output"][0]["action"] = Value::Null;
+        assert!(AiProvider::ManagedGrok.web_answer(&serde_json::to_vec(&missing_action)?).is_err());
+        let mut multiple = answer.clone();
+        multiple["output"].as_array_mut().unwrap().push(answer["output"][0].clone());
+        assert!(AiProvider::ManagedOpenai.web_answer(&serde_json::to_vec(&multiple)?).is_err());
         answer["output"]
             .as_array_mut()
             .unwrap()
@@ -277,9 +230,6 @@ mod tests {
     fn web_search_completed_with_citations_does_not_depend_on_optional_usage() -> Result<()> {
         for provider in [AiProvider::ManagedOpenai, AiProvider::ManagedDeepseek, AiProvider::ManagedGrok] {
             let mut sample = reply();
-            if provider == AiProvider::ManagedGrok {
-                sample["output"][0]["action"] = Value::Null;
-            }
             assert_eq!(
                 provider
                     .web_answer(&serde_json::to_vec(&sample)?)?
@@ -347,23 +297,10 @@ mod tests {
         answer["output"][0]["action"]["sources"] =
             json!([{"title":"", "url":"https://example.org/"}]);
         answer["usage"] = json!({"server_tool_use":{"tool_search":1}});
-        let result = AiProvider::ManagedDeepseek.web_answer(&serde_json::to_vec(&answer)?)?;
-        assert_eq!(
-            result.sources,
-            vec![AiWebSource {
-                title: "example.org".into(),
-                url: "https://example.org/".into(),
-                marks: Vec::new(),
-            }]
-        );
-        answer["usage"]["server_tool_use"]["tool_search"] = json!(0);
-        assert_eq!(
-            AiProvider::ManagedDeepseek
-                .web_answer(&serde_json::to_vec(&answer)?)
-                .unwrap_err()
-                .to_string(),
-            NO_SOURCES
-        );
+        // The normalized search endpoint supplies citations on output text.
+        // Raw provider counters and action-only URLs cannot substitute for them.
+        assert_eq!(AiProvider::ManagedDeepseek.web_answer(&serde_json::to_vec(&answer)?)
+            .unwrap_err().to_string(), NO_SOURCES);
         Ok(())
     }
 }

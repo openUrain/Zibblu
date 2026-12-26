@@ -14,6 +14,7 @@ export type SharedCode = {
   value: string;
   name: string;
   expiresAt?: number;
+  accountId?: string;
 };
 
 export function ShareQr({ code, server, close }: { code: SharedCode; server: string; close: () => void }) {
@@ -21,7 +22,7 @@ export function ShareQr({ code, server, close }: { code: SharedCode; server: str
 }
 
 export function QrContent({ code, server }: { code: SharedCode; server: string }) {
-  const { kind, value, expiresAt } = code;
+  const { kind, value, expiresAt, accountId } = code;
   const [image, setImage] = useState("");
   const [error, setError] = useState("");
   const [now, setNow] = useState(Date.now);
@@ -32,12 +33,13 @@ export function QrContent({ code, server }: { code: SharedCode; server: string }
     const url = new URL("zibblu://" + kind);
     url.searchParams.set("server", server);
     url.searchParams.set("v", value);
+    if (kind === "contact" && accountId) url.searchParams.set("id", accountId);
     QRCode.toDataURL(url.toString(), { width: 320, margin: 2, errorCorrectionLevel: "M" })
       .then(value => { if (current) setImage(value); })
       .catch(() => { if (current) setError(t("Could not generate this QR code.", "无法生成此二维码。")); });
     const tick = expiresAt ? window.setTimeout(() => setNow(expiresAt), Math.max(0, expiresAt - Date.now())) : undefined;
     return () => { current = false; window.clearTimeout(tick); };
-  }, [kind, value, expiresAt, server]);
+  }, [kind, value, expiresAt, server, accountId]);
   const expired = expiresAt !== undefined && now >= expiresAt;
   return <div className="qr-content">
       {error && <p className="inline-error" role="alert">{error}</p>}
@@ -53,7 +55,7 @@ export function QrContent({ code, server }: { code: SharedCode; server: string }
 }
 
 type ScanResult =
-  | { kind: "contact"; user: User }
+  | { kind: "contact"; user: User; legacy: boolean }
   | { kind: "group"; group: GroupPreview; code: string }
   | { kind: "private"; code: PrivateCode }
   | { kind: "login"; id: string; key: string };
@@ -95,9 +97,14 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
         }
         if (mounted.current) setResult({ kind: "login", id, key });
       } else if (url.hostname === "contact") {
+        const ids = url.searchParams.getAll("id");
+        if (ids.length > 1 || url.searchParams.getAll("v").length !== 1) throw new Error(invalid);
         const user = await api.findUser(value);
+        if (ids.length && ids[0] !== user.id) {
+          throw new Error(t("This public ID has changed owners. Ask for a new code.", "此公开 ID 已更换所有者，请向对方索取新的二维码。"));
+        }
         if (user.id === session.user.id) throw new Error(t("This is your own contact code.", "这是你自己的好友二维码。"));
-        if (mounted.current) setResult({ kind: "contact", user });
+        if (mounted.current) setResult({ kind: "contact", user, legacy: !ids.length });
       } else if (url.hostname === "group") {
         const group = await api.groupPreview(value);
         if (mounted.current) setResult({ kind: "group", group, code: value });
@@ -206,6 +213,7 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
   }
 
   const name = result?.kind === "contact" ? displayName(result.user, remarks) : "";
+  const ownName = remarks[session.user.id]?.trim();
   return <Dialog title={t("Scan a QR code", "扫一扫")} mobilePage closeDisabled={busy} close={close}>
     <div className="qr-content">
       {camera && <video className="qr-camera" ref={video} muted playsInline />}
@@ -213,11 +221,14 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
         {result.kind === "contact" && <><PersonAvatar user={result.user} large />
           {name === result.user.handle || name === "@" + result.user.handle
             ? <strong>@{result.user.handle}</strong>
-            : <><strong>{name}</strong><small>@{result.user.handle}</small></>}</>}
+            : <><strong>{name}</strong><small>@{result.user.handle}</small></>}
+          {result.legacy && <small>{t("This older code only identifies a public ID. Confirm the person before adding them.", "旧版二维码仅包含公开 ID，添加前请核实对方身份。")}</small>}</>}
         {result.kind === "group" && <><Avatar seed={result.group.id} name={result.group.title} large />
           <strong>{result.group.title}</strong><p>{result.group.member_count}{t(" members · New messages only", " 位成员 · 仅接收新消息")}</p></>}
         {result.kind === "private" && <p>{t("Join this temporary private chat over the local network.", "通过局域网加入此临时私密聊天。")}</p>}
-        {result.kind === "login" && <p>{t(`Allow the computer to sign in as ${session.user.handle}?`, `允许这台电脑以 ${session.user.handle} 的身份登录？`)}</p>}
+        {result.kind === "login" && <p>{ownName
+          ? t(`Allow the computer to sign in as ${ownName}?`, `允许这台电脑以 ${ownName} 的身份登录？`)
+          : t("Allow the computer to sign in to this account?", "允许这台电脑登录当前账号？")}</p>}
         <button className="button primary" disabled={busy} onClick={() => void confirm()}>
           {busy ? t("Working…", "处理中…") : result.kind === "login" ? t("Approve sign-in", "确认登录")
             : result.kind === "contact" ? t("View profile", "查看资料") : result.kind === "private"

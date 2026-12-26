@@ -6,6 +6,22 @@ import { t } from "./locale";
 import { desktop, fullClient, mobile } from "./platform";
 import { useDelayedStatus } from "./use-delayed-status";
 
+// The native Windows file offer belongs to this keystroke only. A later paste
+// (including one from the browser menu) must not reread an unrelated clipboard.
+export function useClipboardFileCheck() {
+  const clipboard = useRef<Promise<boolean> | undefined>(undefined);
+  useLayoutEffect(() => {
+    const release = () => { clipboard.current = undefined; };
+    window.addEventListener("keyup", release);
+    window.addEventListener("blur", release);
+    return () => {
+      window.removeEventListener("keyup", release);
+      window.removeEventListener("blur", release);
+    };
+  }, []);
+  return clipboard;
+}
+
 type AttachAction = {
   label: string;
   title?: string;

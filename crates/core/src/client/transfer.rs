@@ -28,6 +28,8 @@ use uuid::Uuid;
 
 const MAX_PENDING: i64 = 8;
 const MAX_RUNNING: usize = 2;
+const RETRY_AFTER_MS: i64 = 2_000;
+const MAX_STALLED_UPLOADS: u8 = 3;
 
 #[derive(Debug, thiserror::Error)]
 #[error("The staged attachment is missing or incomplete")]
@@ -114,6 +116,8 @@ struct Job {
     publishing: bool,
     #[serde(default)]
     retry_at: i64,
+    #[serde(default)]
+    stalled_attempts: u8,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     forward_group: Option<ForwardGroup>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -132,6 +136,7 @@ pub(super) type JobKey = (Uuid, Direction);
 
 pub(super) struct Active {
     conversation: Uuid,
+    interrupt: Arc<tokio::sync::Notify>,
     stop: Arc<AtomicBool>,
     task: JoinHandle<()>,
 }
@@ -172,6 +177,7 @@ impl Job {
             overwrite: None,
             publishing: false,
             retry_at: 0,
+            stalled_attempts: 0,
             forward_group: None,
             direct_forward: None,
         }
@@ -655,7 +661,7 @@ impl Client {
                     job.destination.is_some() && transfer.direction == Direction::Download;
                 if transfer.sharer.is_none() {
                     transfer.sharer = if transfer.direction == Direction::Upload {
-                        Some(self.user.clone())
+                        Some(self.current_user())
                     } else {
                         sender
                             .map(|value| serde_json::from_str(&value))
@@ -952,7 +958,7 @@ impl Client {
                         .execute(&mut *tx)
                         .await?;
                         let mut job = Job::new(attachment, target.conversation_id, Direction::Upload);
-                        job.transfer.sharer = Some(self.user.clone());
+                        job.transfer.sharer = Some(self.current_user());
                         job.transfer.created_at = Some(now);
                         job.transfer.status = TransferStatus::Queued;
                         job.forward_group = Some(ForwardGroup {
@@ -1108,7 +1114,7 @@ impl Client {
                         let mut att = source_att.clone();
                         att.id = target.attachment_id;
                         let mut job = Job::new(att, target.conversation_id, Direction::Upload);
-                        job.transfer.sharer = Some(self.user.clone());
+                        job.transfer.sharer = Some(self.current_user());
                         job.transfer.created_at = Some(now);
                         job.transfer.status = TransferStatus::Queued;
                         job.direct_forward = Some(DirectForward {
@@ -1556,7 +1562,7 @@ impl Client {
         attachment: Attachment,
     ) -> Result<Transfer> {
         let mut job = Job::new(attachment, conversation, Direction::Upload);
-        job.transfer.sharer = Some(self.user.clone());
+        job.transfer.sharer = Some(self.current_user());
         job.transfer.created_at = Some(self.server_now());
         job.transfer.status = TransferStatus::Queued;
         if let Err(error) = self.store_job(&job).await {
@@ -1677,6 +1683,7 @@ impl Client {
         let workers = self.workers.lock().await;
         if let Some(active) = workers.get(&(id, direction)) {
             active.stop.store(true, Ordering::Relaxed);
+            active.interrupt.notify_one();
         } else if let Some(mut job) = self.job((id, direction)).await?
             && job.transfer.status == TransferStatus::Queued
         {
@@ -1708,6 +1715,7 @@ impl Client {
             job.transfer.status = TransferStatus::Queued;
             job.transfer.error = None;
             job.retry_at = 0;
+            job.stalled_attempts = 0;
             self.store_job(&job).await?;
             return self.launch(job, &mut workers).await;
         }
@@ -1728,6 +1736,7 @@ impl Client {
                 let mut workers = self.workers.lock().await;
                 if let Some(active) = workers.remove(&key) {
                     active.stop.store(true, Ordering::Relaxed);
+                    active.interrupt.notify_one();
                     Some(active)
                 } else {
                     None
@@ -2158,9 +2167,12 @@ impl Client {
         let signal = stop.clone();
         let client = self.clone();
         let is_direct_forward = job.direct_forward.is_some();
+        let interrupt=Arc::new(tokio::sync::Notify::new());
+        let interrupted = interrupt.clone();
         let task = tokio::spawn(async move {
+            let starting_offset = job.transfer.received;
             let result = match key.1 {
-                Direction::Upload => client.upload(&mut job, &signal).await,
+                Direction::Upload => client.upload(&mut job, &signal,&interrupted).await,
                 Direction::Download => client.download(&mut job, &signal).await,
             };
             if is_direct_forward {
@@ -2213,7 +2225,24 @@ impl Client {
                     definitive_failure = matches!(job.transfer.status, TransferStatus::Failed | TransferStatus::Expired)
                         && (matches!(error.downcast_ref::<OnlineError>(), Some(OnlineError::Rejected { .. }))
                             || error.is::<MissingStagedUpload>());
-                    job.retry_at = unix_millis() + 2_000;
+                    // An offline device keeps its work queued. A live API that repeatedly
+                    // refuses this upload must not monopolize the chat's publication barrier.
+                    // Keep the spool and stable ID even if /complete lost its response.
+                    if key.1 == Direction::Upload && job.forward_group.is_none()
+                        && job.transfer.status == TransferStatus::Queued {
+                        let rejected = matches!(error.downcast_ref::<OnlineError>(),Some(OnlineError::Rejected{..}));
+                        let responsive = job.retry_at > 0 && client.api.last_response.load(Ordering::Relaxed)
+                            >= job.retry_at.saturating_sub(RETRY_AFTER_MS);
+                        if job.transfer.received > starting_offset { job.stalled_attempts = 0; }
+                        if rejected || responsive {
+                            job.stalled_attempts = job.stalled_attempts.saturating_add(1);
+                        }
+                        if job.stalled_attempts >= MAX_STALLED_UPLOADS || matches!(error.downcast_ref::<OnlineError>(),
+                            Some(OnlineError::Rejected{status:StatusCode::UNAUTHORIZED,..})) {
+                            job.transfer.status = TransferStatus::Failed;
+                        }
+                    }
+                    job.retry_at = unix_millis() + RETRY_AFTER_MS;
                 }
             }
             if job.background
@@ -2267,7 +2296,7 @@ impl Client {
                 });
             }
         });
-        workers.insert(key, Active { conversation, stop, task });
+        workers.insert(key, Active { conversation, stop, interrupt, task });
         Ok(transfer)
     }
 
@@ -2360,7 +2389,7 @@ impl Client {
         store_job(&mut db, job).await
     }
 
-    async fn upload(self: &Arc<Self>, job: &mut Job, stop: &AtomicBool) -> Result<TransferStatus> {
+    async fn upload(self: &Arc<Self>, job: &mut Job, stop: &AtomicBool, interrupt: &tokio::sync::Notify) -> Result<TransferStatus> {
         if let Some(ref direct) = job.direct_forward {
             if stop.load(Ordering::Relaxed) {
                 return Ok(TransferStatus::Paused);
@@ -2485,17 +2514,12 @@ impl Client {
                 }
             }
         }
-        let progress: UploadProgress = self
-            .api
-            .json(
-                self.api
-                    .request(
-                        Method::POST,
-                        &format!("/v1/conversations/{conversation}/uploads"),
-                    )
-                    .json(&attachment),
-            )
-            .await?;
+        let begin = self.api.request(Method::POST,&format!("/v1/conversations/{conversation}/uploads")).json(&attachment);
+        let progress: UploadProgress = tokio::select! {
+            biased;
+            _ = interrupt.notified() => return Ok(TransferStatus::Paused),
+            reply = self.api.json(begin) => reply?,
+        };
         ensure!(
             progress.received <= attachment.size
                 && (progress.received == attachment.size || progress.received % CHUNK_SIZE == 0)
@@ -2528,14 +2552,16 @@ impl Client {
                         anyhow::Error::new(error).context("Could not read the staged attachment")
                     }
                 })?;
-                let progress: UploadProgress = self
-                    .api
-                    .json(
-                        self.api
-                            .request(Method::PUT, &format!("/v1/files/{id}/chunks/{offset}"))
-                            .body(bytes),
-                    )
-                    .await?;
+                // A slow link may need longer than the general HTTP timeout for 1 MiB.
+                // Cancellation can interrupt this wait. Resume always checks the server offset.
+                let put = self.api.request(Method::PUT,&format!("/v1/files/{id}/chunks/{offset}"))
+                    .header(reqwest::header::CONTENT_TYPE,"application/octet-stream")
+                    .timeout(std::time::Duration::from_secs(60)).body(bytes);
+                let progress: UploadProgress = tokio::select! {
+                    biased;
+                    _ = interrupt.notified() => return Ok(TransferStatus::Paused),
+                    reply = self.api.json(put) => reply?,
+                };
                 ensure!(
                     progress.received == offset + len && !progress.complete,
                     OnlineError::InvalidResponse
@@ -2553,6 +2579,7 @@ impl Client {
         {
             return Ok(TransferStatus::Queued);
         }
+        if stop.load(Ordering::Relaxed) { return Ok(TransferStatus::Paused); }
         let stamp: Publication = self
             .api
             .json(
@@ -2597,7 +2624,7 @@ impl Client {
         let message = Message {
             seq: stamp.seq,
             conversation_id: conversation,
-            sender: self.user.clone(),
+            sender: self.current_user(),
             created_at: stamp.created_at,
             text: None,
             attachment: Some(attachment),
@@ -3481,6 +3508,7 @@ mod tests {
             remarks: HashMap::new(),
             names: HashMap::new(),
             avatars: HashMap::new(),
+            own_handle: None,
             read_receipts: false,
         };
         sqlx::query("INSERT INTO directory (id, payload) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload")
@@ -3666,6 +3694,7 @@ mod tests {
             remarks: HashMap::new(),
             names: HashMap::new(),
             avatars: HashMap::new(),
+            own_handle: None,
             read_receipts: false,
         };
         sqlx::query("INSERT INTO directory (id, payload) VALUES (1, ?) ON CONFLICT(id) DO UPDATE SET payload = excluded.payload")
@@ -3751,6 +3780,7 @@ mod tests {
                 (att_b.id, Direction::Upload),
                 Active {
                     conversation,
+                    interrupt: Arc::new(tokio::sync::Notify::new()),
                     stop: Arc::new(AtomicBool::new(false)),
                     task: tokio::spawn(async {}),
                 },
@@ -3928,6 +3958,7 @@ mod tests {
             remarks: Default::default(),
             names: Default::default(),
             avatars: Default::default(),
+            own_handle: None,
             read_receipts: true,
         };
         sqlx::query("INSERT INTO directory (id, payload) VALUES (1, ?)")

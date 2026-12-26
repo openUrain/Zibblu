@@ -22,8 +22,8 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["Sign in first", "请先登录。"],
   ["The session has ended", "已退出，请重新登录。", "You’re signed out. Sign in again."],
   ["Your session has expired. Sign in again.", "登录已过期，请重新登录。", "Your sign-in expired. Sign in again."],
-  ["The saved sign-in is unavailable. Enter your password to sign in.", "无法免密登录，请输入密码。", "Can’t use this saved sign-in. Enter your password."],
-  ["The saved sign-in was rejected and could not be removed. Enter your password to sign in.", "免密登录已失效，暂时无法移除。请用密码登录。", "This saved sign-in no longer works and couldn’t be removed. Sign in with your password."],
+  ["The saved sign-in is unavailable. Enter your password to sign in.", "已保存的登录信息不可用，请重新登录。", "Can’t use this saved sign-in. Sign in again."],
+  ["The saved sign-in was rejected and could not be removed. Enter your password to sign in.", "已保存的登录信息已失效，暂时无法移除。请重新登录。", "This saved sign-in no longer works and couldn’t be removed. Sign in again."],
   ["This sign-in could not be saved for next time.", "无法保存本次登录，下次需重新登录。", "Couldn’t save this sign-in. Sign in again next time."],
   ["The saved sign-in could not be replaced or removed.", "无法更新或移除本机保存的登录信息。", "Couldn’t update or remove this saved sign-in."],
   ["The server address could not be saved.", "无法保存服务器地址。"],
@@ -31,6 +31,9 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["Could not read saved server settings. Check preferences.json in your Zibblu data folder and restart the app.", "无法读取服务器设置，请重启 Zibblu。", "Can’t read your server settings. Restart Zibblu."],
   ["Enter a valid account handle", "请输入有效的用户名。", "Enter a valid username."],
   ["Check your username and password.", "请检查用户名和密码。"],
+  ["Choose a valid public ID.", "公开 ID 格式不正确或属于保留名称，请换一个。"],
+  ["You can change your public ID once every 7 days.", "公开 ID 每 7 天只能修改一次。"],
+  ["Public ID changed. Reopen your profile and try again.", "公开 ID 已变更，请重新打开个人资料后重试。"],
   ["That username is already in use.", "此用户名已被使用。"],
   ["Enter a greeting of up to 200 characters", "验证消息最多 200 个字符。"],
   ["Enter a greeting of up to 200 characters.", "验证消息最多 200 个字符。"],
@@ -51,6 +54,11 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["Use a username of 3–32 letters, numbers or underscores starting with a letter, and a password of at least 12 characters (256 bytes maximum).", "用户名需以字母开头，包含 3–32 个字母、数字或下划线。密码至少 12 个字符。", "Start the username with a letter and use 3–32 letters, numbers or underscores. Use at least 12 characters for the password."],
   ["Update Zibblu to sign in and sync with this service.", "请更新 Zibblu 后再登录和同步。"],
   ["Could not reach the Zibblu server. Check your connection and that the server is online.", "无法连接服务器，请检查网络和服务器状态。", "Can’t connect. Check your network and the server status."],
+  ["The Zibblu server is temporarily unavailable. Try again later.", "服务器暂不可用，请稍后重试。"],
+  ["Too many requests. Wait a moment and try again.", "操作过于频繁，请稍后重试。"],
+  ["File verification failed. Retry the upload.", "文件校验未通过，请重新上传。"],
+  ["The service's attachment storage limit was reached.", "服务器附件存储空间不足。"],
+  ["The upload position changed. Resume to synchronize it.", "上传进度已变化，请继续上传以同步进度。"],
   ["The Zibblu server took too long to respond. Try again in a moment.", "服务器响应超时，请稍后重试。"],
   ["The server's security certificate could not be verified. Check the address and your system clock, or contact the server administrator.", "无法验证服务器的安全证书。请检查地址与系统时间，或联系服务器管理员。"],
   ["The service returned an invalid response.", "无法读取服务器返回的内容，请重试。", "Can’t read the server’s reply. Try again."],
@@ -152,6 +160,21 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["openUrain AI requires Zibblu Online.", "AI 暂不可用。", "AI is unavailable."],
   ["Sign in again with openUrain Account to use AI.", "请重新登录 openUrain 账号以使用 AI。", "Sign in to openUrain Account again to use AI."],
   ["Sign in with openUrain Account to use AI.", "请先登录 openUrain 账号。", "Sign in with openUrain Account."],
+  ["AI tool interaction failed. Ask again.", "工具调用未完成，请重新提问。"],
+  ["Invalid model tool call.", "模型返回的工具请求无效。"],
+  ["Invalid model tool id", "工具调用标识无效，无法继续检索。"],
+  ["Invalid model arguments", "模型返回的检索参数无效。"],
+  ["This model cannot process that request.", "当前模型不支持这次请求，请检查模型或附件。"],
+  ["This document requires a vision model.", "文档含图片或扫描页，请改用支持视觉的模型。"],
+  ["This document contains unsupported content.", "文档包含无法完整读取的内容，请转为 PDF 或纯文本。"],
+  ["This document cannot be opened.", "无法打开文档，请检查格式或加密状态。"],
+  ["No readable content was found in the document.", "文档中没有可读取的内容。"],
+  ["Select up to three files.", "每次提问最多添加 3 个文件。"],
+  ["The selected file is empty.", "所选文件为空。"],
+  ["The document exceeds the processing limits.", "文档超过处理限制，请拆分后再试。"],
+  ["AI reply was interrupted. Usage may be pending.", "回复中断，用量待核对。未自动重试。"],
+  ["This AI request was already submitted.", "这次提问已提交，请勿重复发送。"],
+  ["Thinking mode unavailable. Select the model again.", "思考模式不可用，请重新选择模型。"],
   ["Could not reach openUrain AI", "暂时无法连接，请稍后再试。", "Can't connect. Try again later."],
   ["openUrain AI is unavailable.", "AI 暂不可用。", "AI is unavailable."],
   ["Platform AI is not authorized.", "此账户尚未获授权使用平台 AI，请联系管理员。", "Platform AI is not authorized for this account. Contact your administrator."],
@@ -262,6 +285,13 @@ function technicalFailure(message: string): [string, string] | undefined {
   if (/^(?:invalid args \x60|failed to deserialize|IPC channel |command .+ not found$)/i.test(message)) {
     return ["Something went wrong. Try again.", "操作未完成，请重试。"];
   }
+  if (message.startsWith("Unsupported file format: ")) return [
+    "This file type cannot be analyzed. Choose text, PDF, DOCX, XLSX, an image or supported audio.",
+    "暂不支持分析这种文件。请选择文本、PDF、DOCX、XLSX、图片或支持的音频。",
+  ];
+  if (/^(Invalid model |Missing model tool|The model requested an unsupported tool)/.test(message)) return [
+    "The model returned an invalid tool request.", "模型返回的工具请求无效，检索未完成。",
+  ];
   // Older jobs might contain untrusted provider error bodies after the status.
   if (!message.startsWith("The AI provider rejected the request")) return;
   const status = Number(/\(HTTP (\d{3})\b/.exec(message)?.[1]);

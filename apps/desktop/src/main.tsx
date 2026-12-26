@@ -1,6 +1,6 @@
 import { AiUseNotice } from "./ai-terms";
 import { FloatingField } from "./floating-field";
-import { ChevronLeft, Eye, EyeOff, Monitor, QrCode } from "./icons";
+import { ChevronLeft, Eye, EyeOff, Monitor, QrCode, X } from "./icons";
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { createRoot } from "react-dom/client";
@@ -10,13 +10,13 @@ import { api, errorMessage, isExpired } from "./api";
 import { PasswordResetDialog, newPasswordIssue } from "./account-recovery";
 import type { CloseAction, Preferences, SavedAccount, Session } from "./api";
 import { CompactWindowBar } from "./common";
-import { AccountPicker, SavedIdentity, UsernameField, accountKey, signInChoices } from "./account-picker";
+import { AccountPicker, SavedIdentity, UsernameField, accountKey, savedName, signInChoices } from "./account-picker";
 import { ServerPicker, ServerWindow, UtilityBar, origin } from "./login-servers";
 import { DesktopMenus } from "./context-menu";
 import { setupMobileLayout } from "./ios";
 import { desktop, linux, mobile } from "./platform";
 import { WindowControls, WindowClosePrompt, WindowDrag, windows } from "./window-chrome";
-import { appLanguage, applyAppLanguage, LanguageContext, t } from "./locale";
+import { actions, appLanguage, applyAppLanguage, LanguageContext, t } from "./locale";
 import type { AppLanguage } from "./locale";
 // Keep the cascade independent of which window loads first.
 import "./selector.css";
@@ -114,14 +114,14 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
   const usernameInput = useRef<HTMLInputElement>(null);
   const passwordInput = useRef<HTMLInputElement>(null);
   const confirmationInput = useRef<HTMLInputElement>(null);
-  const nextFocus = useRef<"username" | "password">(undefined);
+  const focusUsername = useRef(false);
   const [passwordVisible, setPasswordVisible] = useState(false);
   const [checkConfirmation, setCheckConfirmation] = useState(false);
   const [failure, setFailure] = useState(notice);
   const [busy, setBusy] = useState(false);
   const [qrOpen, setQrOpen] = useState(false);
   const [accountAvailable, setAccountAvailable] = useState<boolean>();
-  const [legacy, setLegacy] = useState(false);
+  const [accountCheck, setAccountCheck] = useState(0);
   const official = origin(server) === origin(officialServer);
   const [browserSignIn, setBrowserSignIn] = useState(false);
   useEffect(() => {
@@ -131,7 +131,7 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
       .then(available => { if (active) setAccountAvailable(available); })
       .catch(() => { if (active) setAccountAvailable(false); });
     return () => { active = false; };
-  }, [server, officialServer]);
+  }, [server, officialServer, accountCheck]);
 
   async function signInWithOpenUrain() {
     if (busy) return;
@@ -145,7 +145,7 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
   const [resetOpen, setResetOpen] = useState(false);
   const autoRestored = useRef(false);
   const { serverAccounts, picking, addingAccount, localAccounts } = signInChoices(accounts, server, useSaved, register);
-  const identity = credential && credential.user.handle === handle && localAccounts.includes(credential) ? credential : undefined;
+  const identity = credential && localAccounts.includes(credential) ? credential : undefined;
   const mismatch = register && confirmation !== password;
   const showMismatch = mismatch && checkConfirmation;
 
@@ -156,24 +156,23 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
       const index = serverAccounts.findIndex(account => accountKey(account) === retryAccount.current);
       tiles?.[Math.max(0, index)]?.focus();
       retryAccount.current = undefined;
-    } else if (nextFocus.current) {
-      (nextFocus.current === "password" ? passwordInput : usernameInput).current?.focus();
-      nextFocus.current = undefined;
+    } else if (focusUsername.current) {
+      usernameInput.current?.focus();
+      focusUsername.current = false;
     }
   }, [picking, busy, accounts, qrOpen]);
 
   function forgotten(account: SavedAccount) {
     setCredential(undefined);
     setAccounts(previous => previous.filter(item => accountKey(item) !== accountKey(account)));
-    if (serverAccounts.length === 1) nextFocus.current = "username";
+    if (serverAccounts.length === 1) focusUsername.current = true;
   }
 
   function chooseServer(address: string) {
     if (origin(address) === origin(server)) return;
-    nextFocus.current = undefined;
+    focusUsername.current = false;
     retryAccount.current = undefined;
     setServer(address);
-    setLegacy(false);
     setUseSaved(true);
     setRegister(false);
     setHandle("");
@@ -191,6 +190,12 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
     setFailure("");
   }
 
+  function clearIdentity() {
+    resetPassword();
+    setHandle("");
+    requestAnimationFrame(() => usernameInput.current?.focus());
+  }
+
   async function restore(account: SavedAccount) {
     if (busy) return;
     setBusy(true);
@@ -202,8 +207,9 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
         setServer(account.server);
         setUseSaved(false);
         resetPassword();
-        setHandle(account.user.handle);
-        nextFocus.current = "password";
+        // A released public ID may already belong to another account.
+        setHandle("");
+        focusUsername.current = true;
       } else if (picking) {
         retryAccount.current = accountKey(account);
       }
@@ -243,7 +249,10 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
     }
   }
 
-  const qrLabel = qrOpen ? (picking ? t("Back to accounts", "返回账号选择") : t("Sign in with a password", "密码登录")) : t("Sign in with your phone", "扫码登录");
+  const qrLabel = !qrOpen ? t("Sign in with your phone", "扫码登录")
+    : picking ? t("Back to accounts", "返回账号选择")
+    : official ? t("Back to openUrain sign-in", "返回 openUrain 登录")
+    : t("Sign in with a password", "密码登录");
   const back = () => {
     setRegister(false);
     setUseSaved(true);
@@ -252,10 +261,12 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
   };
 
   const accountProvider = official && <div className="signin-account-provider">
+    {accountAvailable === false ? <button className="button primary signin-submit" type="button" disabled={busy}
+      onClick={() => { setFailure(""); setAccountCheck(check => check + 1); }}>{actions.retry}</button> :
     <button className="button primary signin-submit" type="button" disabled={busy || !accountAvailable} onClick={() => void signInWithOpenUrain()}>
       {windows && <img className="signin-account-mark" src={openUrainMark} alt="" />}
       <span>{t("Continue with openUrain Account", "使用 openUrain 账号登录")}</span>
-    </button>
+    </button>}
     {browserSignIn && !desktop && <button className="text-button" type="button" onClick={() => void api.cancelOpenUrainSignIn().catch(() => {})}>
       {t("Cancel", "取消")}
     </button>}
@@ -293,36 +304,34 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
       {picking ? <div className="signin-saved" ref={picker}>
         <AccountPicker accounts={serverAccounts} official={officialServer} busy={busy} select={account => void restore(account)}
           forgotten={forgotten} other={() => {
-            nextFocus.current = "username";
+            focusUsername.current = true;
             setUseSaved(false);
             setHandle("");
             resetPassword();
           }} />
         {busy && <p className="muted" role="status">{t("Connecting…", "正在连接…")}</p>}
         {failure && <div className="inline-error" role="alert">{failure}</div>}
-      </div> : official && !legacy && !identity ? <div className="signin-unified">
+      </div> : official ? <div className="signin-unified">
         <p className="muted">{accountAvailable === false
           ? t("Account sign-in is temporarily unavailable on this device.", "此设备暂时无法使用 openUrain 账号登录。")
           : t("Use your openUrain Account. You can sign up or reset your password in the browser.", "使用 openUrain 账号。注册和找回密码均在浏览器中完成。")}</p>
         {accountProvider}
-        <button type="button" className="text-button" disabled={busy} onClick={() => { setLegacy(true); setFailure(""); }}>
-          {t("Use a legacy Zibblu account", "使用旧版 Zibblu 账号")}
-        </button>
+        {failure && <div className="inline-error" role="alert">{failure}</div>}
       </div> : <>
         <form onSubmit={submit}>
-          {official && <p className="muted">{t("For legacy Zibblu accounts only. To reset your openUrain password, return to Account sign-in.", "仅供旧版 Zibblu 账号登录。找回 openUrain 密码请返回账号登录页。")}</p>}
-          <UsernameField key={origin(server) + String(register)} inputRef={usernameInput} value={handle}
-            accounts={localAccounts} disabled={busy}
-            onEdit={value => { setHandle(value); setCredential(undefined); }}
-            choose={account => {
-              resetPassword();
-              setHandle(account.user.handle);
-              setCredential(account);
-            }} />
-          {identity ? <SavedIdentity account={identity} disabled={busy} usePassword={() => {
-            resetPassword();
-            requestAnimationFrame(() => passwordInput.current?.focus());
-          }} /> :
+          {identity ? <FloatingField id="username" ref={usernameInput} label={t("Display name", "昵称")}
+            value={savedName(identity)} readOnly autoComplete="off" disabled={busy} dir="auto" fieldClass="password-field"
+            trailingAction={<button className="icon-button" type="button" disabled={busy} onClick={clearIdentity}
+              aria-label={t("Clear saved account selection", "取消选择已保存账号")}><X size={18} /></button>} /> :
+            <UsernameField key={origin(server) + String(register)} inputRef={usernameInput} value={handle}
+              accounts={localAccounts} disabled={busy} onEdit={setHandle}
+              choose={account => {
+                resetPassword();
+                setHandle("");
+                setCredential(account);
+                requestAnimationFrame(() => usernameInput.current?.focus());
+              }} />}
+          {identity ? <SavedIdentity account={identity} disabled={busy} usePassword={clearIdentity} /> :
           <FloatingField label={t("Password", "密码")} id="password" fieldClass="password-field" trailingAction={
               <button className="icon-button" type="button" aria-label={passwordVisible ? t("Hide password", "隐藏密码") : t("Show password", "显示密码")}
                 aria-controls={register ? "password confirm-password" : "password"} onClick={() => setPasswordVisible(!passwordVisible)}>
@@ -343,13 +352,10 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
           </button>
         </form>
         <div className="signin-footer-links">
-          {official ? <button className="text-button" type="button" disabled={busy} onClick={() => {
-            resetPassword(); setHandle(""); setLegacy(false); setRegister(false); setFailure("");
-          }}>{t("Return to openUrain Account", "返回 openUrain 账号登录")}</button> :
           <button className="text-button" type="button" onClick={() => { setRegister(!register); resetPassword(); }} disabled={busy}>
             {register ? t("Back to sign in", "返回登录") : t("Create an account", "创建账号")}
-          </button>}
-          {!official && !register && <button className="text-button" type="button" disabled={busy} onClick={() => setResetOpen(true)}>
+          </button>
+          {!register && <button className="text-button" type="button" disabled={busy} onClick={() => setResetOpen(true)}>
             {t("Forgot password?", "忘记密码？")}
           </button>}
         </div>

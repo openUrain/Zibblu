@@ -1128,6 +1128,7 @@ mod tests {
             remarks: HashMap::new(),
             names: HashMap::new(),
             avatars: [(user.id, active_avatar)].into_iter().collect(),
+            own_handle: None,
             read_receipts: false,
         };
         sqlx::query("INSERT INTO directory (id, payload) VALUES (1, ?)")

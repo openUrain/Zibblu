@@ -528,6 +528,7 @@ mod tests {
                     handle: "peer".into(),
                 },
                 display_name: None,
+                next_handle_change_at: None,
                 relation: ProfileRelation::Contact,
                 avatar: None,
                 cover: Some(version),

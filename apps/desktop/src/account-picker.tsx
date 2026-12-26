@@ -20,10 +20,14 @@ export function signInChoices(accounts: SavedAccount[], server: string, useSaved
   return { serverAccounts, picking, addingAccount, localAccounts };
 }
 
+export function savedName(account: SavedAccount) {
+  return account.display_name?.trim() || t("Saved account", "已保存账号");
+}
+
 function SavedPortrait({ account }: { account: SavedAccount }) {
   const avatar = usePng(account.avatar);
   const { user } = account;
-  return <Avatar name={user.handle} seed={user.id} gender={user.gender} src={avatar} />;
+  return <Avatar name={savedName(account)} seed={user.id} gender={user.gender} src={avatar} />;
 }
 
 export function UsernameField({ accounts, value, inputRef, onEdit, choose, disabled }: {
@@ -34,7 +38,8 @@ export function UsernameField({ accounts, value, inputRef, onEdit, choose, disab
   const [composing, setComposing] = useState(false);
   const id = useId();
   const filter = value.trim().toLowerCase();
-  const matches = accounts.filter(({ user }) => user.handle.toLowerCase().includes(filter));
+  const matches = accounts.filter(account =>
+    savedName(account).toLowerCase().includes(filter) || account.user.handle.toLowerCase().includes(filter));
   const highlight = active === undefined ? -1 : Math.min(matches.length - 1, active);
   const open = !composing && highlight >= 0 && !disabled;
 
@@ -81,7 +86,7 @@ export function UsernameField({ accounts, value, inputRef, onEdit, choose, disab
       {matches.map((account, i) => <div key={accountKey(account)} role="option" id={id + "-" + i}
         aria-selected={i === highlight} onPointerMove={() => setActive(i)} onClick={() => pick(account)}>
         <SavedPortrait account={account} />
-        <span><strong dir="auto">{account.user.handle}</strong><small dir="ltr">{hostName(account.server)}</small></span>
+        <span><strong dir="auto">{savedName(account)}</strong><small dir="ltr">{hostName(account.server)}</small></span>
         <LockKeyhole size={16} />
       </div>)}
     </div>}
@@ -106,15 +111,15 @@ function AccountTile({ account, official, disabled, onSelect, forget }: {
 }) {
   const avatar = usePng(account.avatar);
   const { user, server } = account;
-  const characters = Array.from(user.handle);
+  const name = savedName(account);
   const serverName = origin(server) === origin(official) ? t("Zibblu Online", "官方服务器") : hostName(server);
-  const forgetName = t("Forget ", "忘记账号 ") + user.handle + " · " + serverName;
+  const forgetName = t("Forget ", "忘记账号 ") + name + " · " + serverName;
   return <div className="account-tile">
     <button type="button" className="signin-account" disabled={disabled}
-      aria-label={t("Continue as ", "登录 ") + user.handle + " · " + serverName}
-      title={user.handle + " · " + serverName} onClick={onSelect}>
-      <Avatar name={user.handle} seed={user.id} large gender={user.gender} src={avatar} />
-      <strong dir="auto" className="account-handle"><span>{characters.slice(0, -3).join("")}</span>{characters.slice(-3).join("")}</strong>
+      aria-label={t("Continue as ", "登录 ") + name + " · " + serverName}
+      title={name + " · " + serverName} onClick={onSelect}>
+      <Avatar name={name} seed={user.id} large gender={user.gender} src={avatar} />
+      <strong dir="auto">{name}</strong>
       {!desktop && <small dir="ltr">{serverName}</small>}
     </button>
     {desktop && <button className="forget-account" disabled={disabled} aria-label={forgetName}
@@ -151,7 +156,7 @@ export function AccountPicker({ accounts, official, busy, select, other, forgott
     {target && <Dialog className="forget-confirm" title={t("Forget account?", "忘记账号？")} closeDisabled={working} close={() => setTarget(undefined)}>
       <div className="account-summary">
         <SavedPortrait account={target} />
-        <div><strong dir="auto">{target.user.handle}</strong><small dir="ltr">{hostName(target.server)}</small></div>
+        <div><strong dir="auto">{savedName(target)}</strong><small dir="ltr">{hostName(target.server)}</small></div>
       </div>
       <p>{t("This removes quick sign-in on this device. Your local chat history stays here.",
         "将移除这台设备上的快捷登录，保留本机聊天记录。")}</p>

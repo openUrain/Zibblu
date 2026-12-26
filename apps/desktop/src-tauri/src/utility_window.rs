@@ -452,7 +452,7 @@ pub(crate) async fn settings_data(
         return Err(anyhow!("The session has ended").into());
     }
     Ok(SettingsData {
-        user: client.user.clone(),
+        user: client.current_user(),
         server: client.server().into(),
         directory,
         own_cover,
@@ -474,6 +474,7 @@ mod tests {
                 user: User { id, handle: "sample".into() },
                 relation,
                 display_name: None,
+                next_handle_change_at: None,
                 avatar: None,
                 cover,
                 bio: Some("not in settings".into()),
