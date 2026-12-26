@@ -279,7 +279,7 @@ impl Desktop {
             &self.data,
             SavedSession {
                 account: SavedAccount {
-                    user: client.user.clone(),
+                    user: client.current_user(),
                     server: client.server().into(),
                     avatar,
                 },
@@ -317,7 +317,7 @@ impl Desktop {
         notice: Option<&'static str>,
     ) -> SignedIn {
         let result = SignedIn {
-            user: client.user.clone(),
+            user: client.current_user(),
             server: client.server().into(),
             notice: notice.or_else(|| {
                 client.device_re_registered().then_some(
@@ -698,7 +698,7 @@ pub(crate) async fn preferences(
     #[cfg(target_os = "android")]
     let active_session = if window.label() == "main" {
         state.session.lock().await.as_ref().map(|client| SignedIn {
-            user: client.user.clone(),
+            user: client.current_user(),
             server: client.server().to_owned(),
             notice: None,
         })
@@ -980,10 +980,11 @@ pub(crate) async fn restore_session(
     if selected != saved.account.server {
         return Err(invalid_saved_session());
     }
-    let client = match Client::restore(
+    let client = match Client::restore_saved(
         &state.data,
         &saved.account.server,
         saved.account.user.id,
+        &saved.account.user.handle,
         &saved.token,
     )
     .await
@@ -1078,6 +1079,7 @@ pub(crate) async fn logout(app: AppHandle, state: State<'_, Desktop>) -> Result<
 #[tauri::command]
 pub(crate) async fn sync(app: AppHandle, state: State<'_, Desktop>) -> Result<SyncUpdate> {
     let client = state.client().await?;
+    let previous = client.current_user();
     let result = client.sync_inbox().await;
     let mut session = state.session.lock().await;
     if !session
@@ -1103,6 +1105,10 @@ pub(crate) async fn sync(app: AppHandle, state: State<'_, Desktop>) -> Result<Sy
         }
         result => result?,
     };
+    let current = client.current_user();
+    if current != previous && state.update_saved_account(&client, |account| account.user = current).is_err() {
+        eprintln!("Could not update the public ID on the saved sign-in.");
+    }
     #[cfg(windows)]
     state.update_tray(&app, Some(&update.directory)).await;
     if let Some(lobby) = state.private.lock().await.as_ref() {

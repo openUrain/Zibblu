@@ -19,6 +19,8 @@ use std::io::{ErrorKind, Read, Write};
 pub(super) struct Installation {
     pub key: String,
     pub account: Option<Uuid>,
+    #[serde(default)]
+    password_device: Option<Uuid>,
 }
 
 impl Drop for Installation {
@@ -44,6 +46,7 @@ impl Installation {
         Self {
             key: format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple()),
             account: None,
+            password_device: None,
         }
     }
 
@@ -143,27 +146,44 @@ impl DeviceSlot {
 }
 
 impl Client {
-    // Self-hosted password clients still start with a handle. Keep their
-    // installation on rename, but only after the server confirms ownership.
-    pub(super) fn prepare_handle_edit(&self, old: &str, new: &str) -> Result<impl FnOnce() -> Result<()>> {
-        let old = old.trim().to_ascii_lowercase();
-        let new = new.trim().to_ascii_lowercase();
-        let mut rebind = None;
-        if old != new && valid_handle(&old) && valid_handle(&new) {
-            let root = self.profile_dir().parent().and_then(Path::parent)
-                .context("Missing local profile")?.join("devices-v2");
-            let current = DeviceSlot::at(&root, &self.api, &old);
-            if let Some(saved) = current.load()?.filter(|v| v.account == Some(self.user.id)) {
-                let next = DeviceSlot::at(&root, &self.api, &new);
-                rebind = Some((next.lock()?, next, saved));
-            }
+    // Only call this with an own ID returned by an authenticated server
+    // response. A directory sync or session restore can learn a rename too.
+    pub(super) fn remember_authenticated_handle(&self, handle: &str) -> Result<()> {
+        ensure!(valid_handle(handle), OnlineError::InvalidResponse);
+        let mut previous = self.installation_handle.lock().expect("installation handle");
+        if *previous == handle {
+            return Ok(());
         }
-        Ok(move || {
-            if let Some((_lock, next, saved)) = rebind {
-                next.save(&saved)?;
+        let dir = self.profile_dir().parent().and_then(Path::parent)
+            .context("Missing local profile")?.join("devices-v2");
+        let canonical = DeviceSlot::at(&dir, &self.api, &format!("account:{}", self.user.id));
+        let saved = canonical.load()?.filter(|v| {
+            v.account == Some(self.user.id) && v.password_device == Some(self.device_id)
+        });
+        // Pre-upgrade password installations only have a handle-scoped key.
+        // Import a saved card's key only for the UUID proved by the session.
+        let saved = if saved.is_none() && valid_handle(&previous) {
+            let legacy = DeviceSlot::at(&dir, &self.api, &previous.to_ascii_lowercase());
+            let matching = legacy.load()?.filter(|v| v.account == Some(self.user.id)
+                && v.password_device.is_none_or(|id| id == self.device_id));
+            if let Some(mut value) = matching {
+                value.password_device = Some(self.device_id);
+                let _lock = canonical.lock()?;
+                canonical.save(&value)?;
+                Some(value)
+            } else {
+                None
             }
-            Ok(())
-        })
+        } else {
+            saved
+        };
+        if let Some(saved) = saved {
+            let next = DeviceSlot::at(&dir, &self.api, &handle.to_ascii_lowercase());
+            let _lock = next.lock()?;
+            next.save(&saved)?;
+        }
+        *previous = handle.to_owned();
+        Ok(())
     }
 
     pub(super) fn profile_at(data: &Path, api: &Api, user: Uuid) -> PathBuf {
@@ -239,6 +259,13 @@ impl Client {
         )
         .await?;
         installation.account = Some(client.user.id);
+        if expected_account.is_none() {
+            // Keep an immutable lookup even after the previous name is reused.
+            installation.password_device = Some(client.device_id);
+            let canonical = DeviceSlot::at(&dir, &client.api, &format!("account:{}", client.user.id));
+            let _lock = canonical.lock()?;
+            canonical.save(&installation)?;
+        }
         slot.save(&installation)?;
         client.reconcile_history().await?;
         Ok(client)

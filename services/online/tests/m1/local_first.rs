@@ -51,6 +51,46 @@ async fn direct(alice: &Client, bob: &Client) -> Result<Uuid> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn authenticated_handle_updates_keep_the_password_device() -> Result<()> {
+    let db = test_db().await?;
+    let app = zibblu_online::router(db.clone()).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let server = format!("http://{}", listener.local_addr()?);
+    let task = tokio::spawn(async move { axum::serve(listener, app).await });
+    for restore in [false, true] {
+        let dir = tempfile::tempdir()?;
+        let suffix = &Uuid::new_v4().simple().to_string()[..10];
+        let (old, new) = (format!("before_{suffix}"), format!("after_{suffix}"));
+        let password = &format!("acceptance-{suffix}");
+        let mut client = sign_in(dir.path(), &server, &old, password, true).await?;
+        let account = client.user.id;
+        let device = client.devices().await?.into_iter().find(|d| d.current).unwrap().id;
+        // Model a committed server-side edit without invoking the local editor.
+        sqlx::query("UPDATE accounts SET handle = $2, public_id_changed_at = now() WHERE id = $1")
+            .bind(account).bind(&new).execute(&db).await?;
+        if restore {
+            let token = client.session_token().to_owned();
+            drop(client);
+            client = Client::restore(dir.path(), &server, account, &token).await?;
+            assert_eq!(client.user.handle, new);
+        } else {
+            assert_eq!(client.sync().await?.own_handle.as_deref(), Some(new.as_str()));
+        }
+        assert_eq!(client.current_user().handle, new);
+        client.logout().await?;
+        drop(client);
+        let again = sign_in(dir.path(), &server, &new, password, false).await?;
+        assert_eq!(again.user.id, account);
+        let devices = again.devices().await?;
+        assert_eq!(devices.len(), 1, "restore={restore}");
+        assert!(devices[0].current && devices[0].id == device);
+        assert!(!again.device_re_registered());
+    }
+    task.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn public_handle_change_preserves_installation_but_releases_the_name() -> Result<()> {
     let db = test_db().await?;
     let app = zibblu_online::router(db.clone()).await?;

@@ -338,6 +338,9 @@ impl Client {
                 Ordering::Relaxed,
             );
             let more = page.has_more;
+            if let Some(handle) = page.directory.own_handle.as_deref() {
+                self.remember_authenticated_handle(handle)?;
+            }
             queued_files |= self.commit_page(page).await?;
             self.flush_sync_ack().await?;
             if !more {

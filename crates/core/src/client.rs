@@ -108,6 +108,7 @@ pub struct Client {
     device_re_registered: bool,
     sync_gate: Mutex<()>,
     profile_gate: Mutex<()>,
+    installation_handle: std::sync::Mutex<String>,
     outbox_gate: Mutex<()>,
     prepare_gate: Mutex<()>,
     forward_batch_gate: Mutex<()>,
@@ -217,6 +218,16 @@ impl Client {
         account_id: Uuid,
         token: &str,
     ) -> Result<Arc<Self>> {
+        Self::restore_saved(data_dir, address, account_id, "", token).await
+    }
+
+    pub async fn restore_saved(
+        data_dir: &Path,
+        address: &str,
+        account_id: Uuid,
+        previous_handle: &str,
+        token: &str,
+    ) -> Result<Arc<Self>> {
         let invalid = || {
             OnlineError::Rejected {
             status: StatusCode::UNAUTHORIZED,
@@ -242,6 +253,8 @@ impl Client {
         let profile = Self::profile_at(data_dir, &api, account_id);
         ensure!(profile.join("chat.sqlite3").is_file(), invalid());
         let client = Self::open(data_dir, api, session, true).await?;
+        *client.installation_handle.lock().expect("installation handle") = previous_handle.to_owned();
+        client.remember_authenticated_handle(&client.user.handle)?;
         client.reconcile_history().await?;
         Ok(client)
     }
@@ -288,6 +301,7 @@ impl Client {
         let (device_re_registered, previous_device_id) =
             Self::initialize_history(&db, &session, restore).await?;
         let client = Arc::new(Self {
+            installation_handle: std::sync::Mutex::new(session.user.handle.clone()),
             user: session.user,
             device_id: session.device_id,
             ai_session: Uuid::new_v4(),
@@ -324,6 +338,12 @@ impl Client {
 
     pub fn server(&self) -> &str {
         self.api.base.as_str()
+    }
+
+    /// Identity for new messages and windows. The session UUID never changes.
+    pub fn current_user(&self) -> User {
+        let handle = self.installation_handle.lock().expect("installation handle").clone();
+        User { id: self.user.id, handle }
     }
 
     pub fn device_re_registered(&self) -> bool {
@@ -535,6 +555,9 @@ impl Client {
                         && matches!(profile.relation, ProfileRelation::Own) == (id == self.user.id),
                     OnlineError::InvalidResponse
                 );
+                if id == self.user.id {
+                    self.remember_authenticated_handle(&profile.user.handle)?;
+                }
                 self.remember_profile(&profile).await;
                 Ok(profile)
             }
@@ -551,7 +574,7 @@ impl Client {
 
     pub async fn set_public_handle(&self, expected: String, handle: String) -> Result<Profile> {
         let _profile = self.profile_gate.lock().await;
-        let commit = self.prepare_handle_edit(&expected, &handle)?;
+        let _sync = self.sync_gate.lock().await;
         let profile: Profile = self.api.json(
             self.api.request(Method::PUT, "/v2/profiles/me/handle")
                 .json(&serde_json::json!({"expected": expected, "handle": handle.trim()})),
@@ -562,7 +585,7 @@ impl Client {
             OnlineError::InvalidResponse
         );
         self.remember_profile(&profile).await;
-        commit()?;
+        self.remember_authenticated_handle(&profile.user.handle)?;
         Ok(profile)
     }
 

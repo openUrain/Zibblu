@@ -661,7 +661,7 @@ impl Client {
                     job.destination.is_some() && transfer.direction == Direction::Download;
                 if transfer.sharer.is_none() {
                     transfer.sharer = if transfer.direction == Direction::Upload {
-                        Some(self.user.clone())
+                        Some(self.current_user())
                     } else {
                         sender
                             .map(|value| serde_json::from_str(&value))
@@ -958,7 +958,7 @@ impl Client {
                         .execute(&mut *tx)
                         .await?;
                         let mut job = Job::new(attachment, target.conversation_id, Direction::Upload);
-                        job.transfer.sharer = Some(self.user.clone());
+                        job.transfer.sharer = Some(self.current_user());
                         job.transfer.created_at = Some(now);
                         job.transfer.status = TransferStatus::Queued;
                         job.forward_group = Some(ForwardGroup {
@@ -1114,7 +1114,7 @@ impl Client {
                         let mut att = source_att.clone();
                         att.id = target.attachment_id;
                         let mut job = Job::new(att, target.conversation_id, Direction::Upload);
-                        job.transfer.sharer = Some(self.user.clone());
+                        job.transfer.sharer = Some(self.current_user());
                         job.transfer.created_at = Some(now);
                         job.transfer.status = TransferStatus::Queued;
                         job.direct_forward = Some(DirectForward {
@@ -1562,7 +1562,7 @@ impl Client {
         attachment: Attachment,
     ) -> Result<Transfer> {
         let mut job = Job::new(attachment, conversation, Direction::Upload);
-        job.transfer.sharer = Some(self.user.clone());
+        job.transfer.sharer = Some(self.current_user());
         job.transfer.created_at = Some(self.server_now());
         job.transfer.status = TransferStatus::Queued;
         if let Err(error) = self.store_job(&job).await {
@@ -2624,7 +2624,7 @@ impl Client {
         let message = Message {
             seq: stamp.seq,
             conversation_id: conversation,
-            sender: self.user.clone(),
+            sender: self.current_user(),
             created_at: stamp.created_at,
             text: None,
             attachment: Some(attachment),
