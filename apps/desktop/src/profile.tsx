@@ -15,12 +15,12 @@ import { ProfileCache } from "./workspace-cache";
 import { useWorkspaceImage, WorkspaceImages } from "./workspace-image";
 
 type ImageField = "avatar" | "cover";
-type Page = ImageField | "display_name" | "bio" | "notes" | "greeting" | "qr" | "remove";
+type Page = ImageField | "handle" | "display_name" | "bio" | "notes" | "greeting" | "qr" | "remove";
 
 const profileLabels = (): Record<Page, string> => ({
   avatar: t("Avatar", "头像"), cover: t("Cover", "封面"), display_name: t("Display name", "昵称"),
   bio: t("Bio", "简介"), notes: t("Contact notes", "备注与资料"), greeting: t("Contact request", "添加联系人"),
-  qr: t("My QR code", "我的二维码"),
+  handle: t("Public ID", "公开 ID"), qr: t("My QR code", "我的二维码"),
   remove: t("Remove contact", "删除联系人"),
 });
 
@@ -71,9 +71,10 @@ function ProfilePictures({ id, cover, avatar, children, edit, disabled }: {
 
 function useProfileName(user: User, profile?: Profile) {
   const { remarks } = useContext(People);
-  const handle = "@" + user.handle;
-  const name = profile?.notes?.remark || remarks[user.id] || profile?.display_name || user.handle;
-  return { handle, name, hasName: name !== user.handle && name !== handle };
+  const publicId = profile?.user.handle ?? user.handle;
+  const handle = "@" + publicId;
+  const name = profile?.notes?.remark || remarks[user.id] || profile?.display_name || publicId;
+  return { handle, name, hasName: name !== publicId && name !== handle };
 }
 
 // Personal, contact and search cards share the same image crop and identity order.
@@ -91,7 +92,7 @@ export function ProfileIdentity({ user, profile, cover, edit, disabled }: {
         <Pencil size={16} />
       </button>}
     </h2>
-    {hasName && <small className="muted" dir="ltr">{handle}</small>}
+    {hasName && !edit && <small className="muted" dir="ltr">{handle}</small>}
   </ProfilePictures>;
 }
 
@@ -155,6 +156,7 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
   const cacheKey = user.id + "/" + (own ? "own" : relationVersion);
   const current = useSyncExternalStore(source.subscribe, () => source.get(cacheKey));
   const [page, setPage] = useState<Page>();
+  const [editingId, setEditingId] = useState("");
   const [photo, setPhoto] = useState<ArrayBuffer | string>();
   const [picking, setPicking] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -170,6 +172,16 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
   const returnEntry = useRef<Page>(undefined);
   const directoryDetail = !!onContactUnavailable && !popup;
   const profile = current && current.expires_at > Date.now() ? current.profile : undefined;
+  const changeAt = own ? profile?.next_handle_change_at : undefined;
+  const cooldown = page === "handle" && changeAt && changeAt > Date.now() ? changeAt : undefined;
+  const nextChange = cooldown && new Date(cooldown).toLocaleString(t("en", "zh-CN"), {
+    month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit",
+  });
+  useEffect(() => {
+    if (!cooldown) return;
+    const timer = window.setTimeout(() => setRetry(n => n + 1), Math.max(1, cooldown - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [cooldown]);
   const contact = profile?.relation === "contact";
   const contactLayout = contact || (shared && !own && !profile && relationVersion === "contact");
 
@@ -250,6 +262,7 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
   }, [point]);
 
   function show(next: Page | undefined) {
+    if (next === "handle") setEditingId(profile?.user.handle ?? user.handle);
     if (popup && next === undefined) returnEntry.current = page;
     if (directoryDetail && next === undefined) requestAnimationFrame(() => backButton.current?.focus({ preventScroll: true }));
     setSaveError("");
@@ -304,6 +317,10 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
     const fields = new FormData(event.currentTarget);
     const value = String(fields.get("value") ?? "").trim();
     void save(async () => {
+      if (page === "handle") {
+        const { user, next_handle_change_at } = await api.setPublicHandle(editingId, value);
+        return { user, next_handle_change_at };
+      }
       if (page === "display_name") {
         await api.setDisplayName(value);
         return { display_name: value || null };
@@ -369,7 +386,7 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
         disabled={busy || picking} saveLabel={saveLabel} cancel={back} save={crop => {
           void save(async () => ({ [page]: await api.setProfileImage(page, await crop()) }));
         }} />}
-      {editor && page === "qr" && <QrContent code={{ kind: "contact", name: qrName, value: session.user.handle }} server={session.server} />}
+      {editor && page === "qr" && <QrContent code={{ kind: "contact", name: qrName, value: profile?.user.handle ?? session.user.handle, accountId: session.user.id }} server={session.server} />}
       {editor && page === "remove" && <>
         <p>{t(`Remove ${contactLabel} from your contacts?`, `从联系人中删除「${contactLabel}」？`)}</p>
         <div className="dialog-actions">
@@ -391,15 +408,21 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
             ? <FloatingField multiline label={page === "bio" ? labels.bio : t("Verification message", "验证消息")}
               name="value" maxLength={page === "bio" ? 300 : 200} rows={4} readOnly={busy} autoFocus
               defaultValue={page === "bio" ? profile?.bio ?? "" : ""} />
-            : <FloatingField label={page === "notes" ? t("Remark", "备注名") : labels[page]} name="value" maxLength={64} readOnly={busy} autoFocus
-              defaultValue={page === "notes" ? profile?.notes?.remark ?? "" : profile?.display_name ?? ""} />}
+            : <FloatingField label={page === "notes" ? t("Remark", "备注名") : labels[page]} name="value"
+              maxLength={page === "handle" ? 32 : 64} readOnly={busy || !!cooldown} autoFocus
+              defaultValue={page === "handle" ? editingId : page === "notes" ? profile?.notes?.remark ?? "" : profile?.display_name ?? ""} />}
+        {page === "handle" && <small>{nextChange
+          ? t(`You can change your public ID again on ${nextChange}.`, `下次可修改公开 ID 的时间为 ${nextChange}。`)
+          : t("Use 3–32 letters, numbers or underscores, starting with a letter. Your old ID is released immediately. You can change it again in 7 days.",
+            "以英文字母开头，可用 3–32 位英文字母、数字或下划线。保存后旧 ID 立即释放，7 天后可再次修改。")
+        }</small>}
         {page === "notes" && <>
           <FloatingField multiline label={t("Contact details", "联系资料")} name="details" rows={3} maxLength={300} readOnly={busy} defaultValue={profile?.notes?.contact_info ?? ""} />
           <small>{t("Only you can see these details.", "仅自己可见。")}</small>
         </>}
         <div className="dialog-actions">
           <button type="button" className="button subtle" onClick={back} disabled={busy}>{actions.cancel}</button>
-          <button className="button primary" disabled={busy}>{saveLabel}</button>
+          <button className="button primary" disabled={busy || !!cooldown}>{saveLabel}</button>
         </div>
       </form>}
       {!editor && <>
@@ -410,7 +433,10 @@ export function ProfileView({ session, user, relationVersion, reconnecting, clos
             <span><span className="sr-only">{labels.bio} </span>{profile?.bio || t("Add a bio", "添加简介")}</span>
             <Pencil size={16} />
           </button>
-          {phone && <div className="profile-rows"><Row label={qrName} entry="qr" choose={() => show("qr")}><QrCode size={21} /></Row></div>}
+          <div className="profile-rows">
+            <Row label={labels.handle} entry="handle" disabled={!profile} choose={() => show("handle")}>{hasName ? <bdi>{handle}</bdi> : <Pencil size={16} />}</Row>
+            {phone && <Row label={qrName} entry="qr" choose={() => show("qr")}><QrCode size={21} /></Row>}
+          </div>
         </> : quickCard ? <>
           {profile?.display_name && profile.display_name !== name && <p className="muted">{labels.display_name} · {profile.display_name}</p>}
           {profile?.bio && <p className="profile-bio">{profile.bio}</p>}

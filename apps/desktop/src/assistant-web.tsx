@@ -35,7 +35,7 @@ export function WebSearchButton({ enabled, supported, attached, busy, onToggle }
   }, [hint]);
   const label = t("Search the web", "联网搜索");
   const reason = !supported ? t("This model doesn’t support web search.", "当前模型不支持联网搜索")
-    : attached ? t("Detach chats to search the web.", "移除关联的聊天后可联网搜索")
+    : attached ? t("Remove chats and files to search the web.", "移除关联的聊天和文件后可联网搜索")
     : t("Only this question · Extra charges may apply", "仅本次提问 · 可能产生额外费用");
   return <div ref={root} className="search-web-tool" data-hint={hint || undefined}
     onPointerEnter={event => { if (event.pointerType === "mouse" && !busy) setHint(previous => previous || "hover"); }}

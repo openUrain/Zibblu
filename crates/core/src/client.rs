@@ -171,15 +171,17 @@ impl Client {
     ) -> Result<Arc<Self>> {
         let password = zeroize::Zeroizing::new(credentials.password);
         let route = if register { "/v2/register" } else { "/v2/login" };
-        Self::sign_in(data_dir, Api::new(address)?, &credentials.handle, !register, None, |api, device_key| {
+        Self::sign_in(data_dir, Api::new(address)?, &credentials.handle, !register, None, |api, device_key, device_account| {
             #[derive(Serialize)]
             struct Login<'a> {
                 handle: &'a str,
                 password: &'a str,
                 device_key: &'a str,
+                #[serde(skip_serializing_if = "Option::is_none")]
+                device_account: Option<Uuid>,
                 platform: ClientPlatform,
             }
-            api.request(Method::POST, route).json(&Login { handle: &credentials.handle, password: &password, device_key, platform })
+            api.request(Method::POST, route).json(&Login { handle: &credentials.handle, password: &password, device_key, device_account, platform })
         }).await
     }
 
@@ -196,7 +198,7 @@ impl Client {
 
     pub async fn login_with_qr(data_dir: &Path, address: &str, user: &User, id: Uuid, key: &str) -> Result<Arc<Self>> {
         let route = format!("/v2/qr-login/{id}/redeem");
-        Self::sign_in(data_dir, Api::new(address)?, &user.handle, true, Some(user.id), |api, device_key| {
+        Self::sign_in(data_dir, Api::new(address)?, &user.handle, true, Some(user.id), |api, device_key, _| {
             api.request(Method::POST, &route).json(&serde_json::json!({"key": key, "device_key": device_key}))
         }).await
     }
@@ -545,6 +547,23 @@ impl Client {
                 Err(error.into())
             }
         }
+    }
+
+    pub async fn set_public_handle(&self, expected: String, handle: String) -> Result<Profile> {
+        let _profile = self.profile_gate.lock().await;
+        let commit = self.prepare_handle_edit(&expected, &handle)?;
+        let profile: Profile = self.api.json(
+            self.api.request(Method::PUT, "/v2/profiles/me/handle")
+                .json(&serde_json::json!({"expected": expected, "handle": handle.trim()})),
+        ).await?;
+        ensure!(
+            profile.user.id == self.user.id && profile.user.handle == handle.trim()
+                && matches!(profile.relation, ProfileRelation::Own),
+            OnlineError::InvalidResponse
+        );
+        self.remember_profile(&profile).await;
+        commit()?;
+        Ok(profile)
     }
 
     pub async fn set_display_name(&self, name: String) -> Result<()> {
@@ -900,6 +919,7 @@ fn read_page(rows: Vec<String>) -> Result<Page> {
 }
 
 struct Api {
+    last_response: AtomicI64,
     base: Url,
     http: reqwest::Client,
     token: Option<String>,
@@ -948,6 +968,7 @@ impl Api {
             http = http.no_proxy();
         }
         Ok(Self {
+            last_response: AtomicI64::new(0),
             base,
             http: http.build()?,
             token: None,
@@ -974,6 +995,7 @@ impl Api {
 
     async fn send(&self, request: RequestBuilder) -> std::result::Result<Response, OnlineError> {
         let response = request.send().await?;
+        self.last_response.store(unix_millis(),Ordering::Relaxed);
         let status = response.status();
         if status.is_success() {
             return Ok(response);

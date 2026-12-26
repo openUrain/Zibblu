@@ -4,7 +4,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { PreviewWait } from "./preview-wait";
 import { MessageCircle, X } from "./icons";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { ai, builtinAssistantId } from "./ai-api";
+import { ai, builtinAssistantId, routeAiDrop } from "./ai-api";
 import { useChatAiHistory } from "./chat-ai-history";
 import { api, errorMessage, isExpired } from "./api";
 import type { AddDraftsResult, Directory, Draft, DropOffer, Profile, SyncUpdate, Transfer, User } from "./api";
@@ -81,6 +81,9 @@ export function ChatWindow() {
     if (update.revision < appliedRevision.current) return;
     appliedRevision.current = update.revision;
     setDirectory(update.directory);
+    const handle = update.directory.own_handle;
+    if (handle) setSession(current => current && current.user.handle !== handle
+      ? { ...current, user: { ...current.user, handle } } : current);
     const offset = update.server_now - Date.now();
     setClockOffset(previous => Math.abs(previous - offset) < 250 ? previous : offset);
     setRecalled(previous => previous.size === update.recalled.length && update.recalled.every(seq => previous.has(seq))
@@ -202,6 +205,11 @@ export function ChatWindow() {
     if (!session) return;
     const convId = session.conversation_id;
     const drop = listen<DropOffer>("attachment-drop", event => {
+      if (routeAiDrop(event.payload.ticket)) return;
+      if (convId === builtinAssistantId) {
+        void api.cancelAttachmentOffer(event.payload.ticket);
+        return;
+      }
       setFailure("");
       void api.addDroppedFiles(convId, event.payload.ticket)
         .then(appendDraftResult)
@@ -343,7 +351,8 @@ export function ChatWindow() {
     [images, previewAccess],
   );
 
-  const profileVersion = (id: string) => JSON.stringify([directory.names[id], directory.remarks[id], directory.avatars[id]]);
+  const profileVersion = (id: string) => JSON.stringify([directory.names[id], directory.remarks[id], directory.avatars[id],
+    id === session?.user.id ? directory.own_handle : directory.contacts.find(person => person.id === id)?.handle]);
 
   return <ServerClockOffset.Provider value={clockOffset}><WorkspaceImages.Provider value={imageScope}>
     <People.Provider value={{

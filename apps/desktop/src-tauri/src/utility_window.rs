@@ -474,6 +474,7 @@ mod tests {
                 user: User { id, handle: "sample".into() },
                 relation,
                 display_name: None,
+                next_handle_change_at: None,
                 avatar: None,
                 cover,
                 bio: Some("not in settings".into()),

@@ -572,6 +572,13 @@ svg[fill="currentColor"] :is(path, circle).symbol-inset { stroke: white; }
 .composer-quote { margin: 0 12px 4px; }
 .composer-quote .icon-button { flex: none; margin-left: auto; width: 26px; height: 26px; }
 .message-meta .text-button { font-size: 11px; }
+.upload-feedback {
+  display: flex; align-items: center; flex-wrap: wrap; justify-content: flex-end;
+  gap: 4px 8px; min-width: 0; color: var(--muted); text-align: end;
+}
+.upload-feedback small { font-size: 12px; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.upload-feedback .text-button { min-height: 24px; font-size: 12px; }
+.mobile .upload-feedback .text-button { min-height: 44px; }
 .message-row .ai-provider-icon { width: 32px; height: 32px; }
 @media (prefers-reduced-motion: no-preference) {
   .message-arrival .message-body { --from: -6px; transform-origin: bottom left; animation: message-arrival 260ms var(--ease-out); }

@@ -51,6 +51,43 @@ async fn direct(alice: &Client, bob: &Client) -> Result<Uuid> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn public_handle_change_preserves_installation_but_releases_the_name() -> Result<()> {
+    let db = test_db().await?;
+    let app = zibblu_online::router(db.clone()).await?;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let server = format!("http://{}", listener.local_addr()?);
+    let task = tokio::spawn(async move { axum::serve(listener, app).await });
+    let data = tempfile::tempdir()?;
+    let suffix = &Uuid::new_v4().simple().to_string()[..10];
+    let (old, new) = (format!("old_{suffix}"), format!("new_{suffix}"));
+    let password = &format!("acceptance-{suffix}");
+    let owner = sign_in(data.path(), &server, &old, password, true).await?;
+    let peer = sign_in(data.path(), &server, &format!("peer_{suffix}"), password, true).await?;
+    let chat = direct(&owner, &peer).await?;
+    send(&owner, chat, "owner history").await?;
+    let original = owner.user.id;
+    let first = owner.devices().await?.into_iter().find(|d| d.current).unwrap().id;
+    owner.set_public_handle(old.clone(), new.clone()).await?;
+    owner.logout().await?;
+    drop(owner);
+    assert!(sign_in(data.path(), &server, &old, password, false).await.is_err());
+    let owner = sign_in(data.path(), &server, &new, password, false).await?;
+    assert_eq!(owner.user.id, original);
+    assert_eq!(owner.devices().await?.into_iter().find(|d| d.current).unwrap().id, first);
+    assert!(!owner.device_re_registered());
+    assert_eq!(owner.messages(chat, None).await?.items[0].text.as_deref(), Some("owner history"));
+    let other = sign_in(data.path(), &server, &old, password, true).await?;
+    assert_ne!(other.user.id, original);
+    assert!(other.messages(chat, None).await?.items.is_empty());
+    let keys: i64 = sqlx::query_scalar(
+        "SELECT count(DISTINCT credential_hash) FROM m1_devices WHERE account_id IN ($1, $2)",
+    ).bind(original).bind(other.user.id).fetch_one(&db).await?;
+    assert_eq!(keys, 2);
+    task.abort();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn group_roster_preserves_first_join_order() -> Result<()> {
     let app = zibblu_online::router(test_db().await?).await?;
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;

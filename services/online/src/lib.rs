@@ -101,6 +101,7 @@ async fn build_router(
         )
         .route("/v1/profiles/{id}", get(profiles::profile))
         .route("/v1/profiles/me/bio", put(profiles::set_bio))
+        .route("/v2/profiles/me/handle", put(profiles::set_handle))
         .route("/v1/profiles/me/name", put(profiles::set_name))
         .route("/v1/profiles/{id}/images/{version}", get(profiles::image))
         .route(
@@ -153,7 +154,11 @@ async fn build_router(
         .route("/v2/ai/chat/completions", post(ai_gateway::complete))
         .route("/v2/ai/web-search", post(ai_gateway::search).layer(DefaultBodyLimit::max(64*1024)))
         .layer(DefaultBodyLimit::max(ai_gateway::MAX_BODY));
+    let documents = Router::new()
+        .route("/v2/ai/documents/{kind}/{model}", post(ai_gateway::document))
+        .layer(DefaultBodyLimit::max(32 * 1024 * 1024));
     Ok(json_routes
+        .merge(documents)
         .merge(ai)
         .merge(text_publish)
         .merge(chunks)

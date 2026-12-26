@@ -20,7 +20,7 @@ function OwnHandle({ session }: { session: Session }) {
   const label = t("Copy my username", "复制我的账号");
   return <div className="contact-self">
     {phone
-      ? <QrContent code={{ kind: "contact", name: t("My QR code", "我的二维码"), value: user.handle }} server={session.server} />
+      ? <QrContent code={{ kind: "contact", name: t("My QR code", "我的二维码"), value: user.handle, accountId: user.id }} server={session.server} />
       : <div className="contact-cards" aria-hidden="true">
         <svg viewBox="0 0 208 108" fill="none">
           <g transform="rotate(-14 85 56)">

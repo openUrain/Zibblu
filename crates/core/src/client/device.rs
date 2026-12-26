@@ -108,7 +108,64 @@ impl Installation {
     }
 }
 
+// The slot is scoped by server as well as identity on every platform,
+// including keychain backends which never read the filesystem path itself.
+struct DeviceSlot {
+    path: PathBuf,
+    scope: Vec<u8>,
+}
+
+impl DeviceSlot {
+    fn at(dir: &Path, api: &Api, identity: &str) -> Self {
+        let id = Sha256::digest(format!("{}\n{identity}", api.base));
+        let mut scope = SCOPE.to_vec();
+        scope.extend_from_slice(&id);
+        Self { path: dir.join(format!("{id:x}.bin")), scope }
+    }
+
+    fn lock(&self) -> Result<fs::File> {
+        let lock = fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(self.path.with_extension("lock"))?;
+        lock.try_lock().context("A sign-in is already in progress for this account")?;
+        Ok(lock)
+    }
+
+    fn load(&self) -> Result<Option<Installation>> {
+        Installation::load(&self.path, &self.scope)
+    }
+
+    fn save(&self, installation: &Installation) -> Result<()> {
+        installation.save(&self.path, &self.scope)
+    }
+}
+
 impl Client {
+    // Self-hosted password clients still start with a handle. Keep their
+    // installation on rename, but only after the server confirms ownership.
+    pub(super) fn prepare_handle_edit(&self, old: &str, new: &str) -> Result<impl FnOnce() -> Result<()>> {
+        let old = old.trim().to_ascii_lowercase();
+        let new = new.trim().to_ascii_lowercase();
+        let mut rebind = None;
+        if old != new && valid_handle(&old) && valid_handle(&new) {
+            let root = self.profile_dir().parent().and_then(Path::parent)
+                .context("Missing local profile")?.join("devices-v2");
+            let current = DeviceSlot::at(&root, &self.api, &old);
+            if let Some(saved) = current.load()?.filter(|v| v.account == Some(self.user.id)) {
+                let next = DeviceSlot::at(&root, &self.api, &new);
+                rebind = Some((next.lock()?, next, saved));
+            }
+        }
+        Ok(move || {
+            if let Some((_lock, next, saved)) = rebind {
+                next.save(&saved)?;
+            }
+            Ok(())
+        })
+    }
+
     pub(super) fn profile_at(data: &Path, api: &Api, user: Uuid) -> PathBuf {
         let id = format!("{:x}", Sha256::digest(format!("{}\n{}", api.base, user)));
         data.join("profiles-v2").join(id)
@@ -120,24 +177,28 @@ impl Client {
         handle: &str,
         retry_retired: bool,
         expected_account: Option<Uuid>,
-        request: impl Fn(&Api, &str) -> RequestBuilder,
+        request: impl Fn(&Api, &str, Option<Uuid>) -> RequestBuilder,
     ) -> Result<Arc<Self>> {
         let handle = handle.trim().to_ascii_lowercase();
         ensure!(valid_handle(&handle), "Enter a valid account handle");
-        let id = Sha256::digest(format!("{}\n{handle}", api.base));
-        let mut scope = SCOPE.to_vec();
-        scope.extend_from_slice(&id);
+        // A verified Account/QR identity survives public ID edits. Import an
+        // existing handle-scoped installation only when its UUID also matches.
         let dir = data.join("devices-v2");
         fs::create_dir_all(&dir)?;
-        let lock = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(dir.join(format!("{id:x}.lock")))?;
-        lock.try_lock()
-            .context("A sign-in is already in progress for this account")?;
-        let path = dir.join(format!("{id:x}.bin"));
-        let mut installation = match Installation::load(&path, &scope)? {
+        let slot = match expected_account {
+            Some(account) => DeviceSlot::at(&dir, &api, &format!("account:{account}")),
+            None => DeviceSlot::at(&dir, &api, &handle),
+        };
+        let _lock = slot.lock()?;
+        let mut previous = slot.load()?;
+        if previous.is_none() && expected_account.is_some() {
+            previous = DeviceSlot::at(&dir, &api, &handle).load()?
+                .filter(|saved| saved.account == expected_account);
+        }
+        let mut installation = match previous {
+            // Never reuse a previous owner's key for a fresh registration.
+            // A rejected registration must also leave the old key intact.
+            Some(saved) if !retry_retired && saved.account.is_some() => Installation::new(),
             Some(saved)
                 if saved.account.is_none_or(|account| {
                     Self::profile_at(data, &api, account)
@@ -149,18 +210,18 @@ impl Client {
             }
             _ => {
                 let fresh = Installation::new();
-                fresh.save(&path, &scope)?;
+                slot.save(&fresh)?;
                 fresh
             }
         };
-        let session = match api.json::<Session>(request(&api, &installation.key)).await {
+        let session = match api.json::<Session>(request(&api, &installation.key, installation.account)).await {
             Err(OnlineError::Rejected {
                 status: StatusCode::GONE,
                 ..
             }) if retry_retired => {
                 installation = Installation::new();
-                installation.save(&path, &scope)?;
-                api.json(request(&api, &installation.key)).await?
+                slot.save(&installation)?;
+                api.json(request(&api, &installation.key, installation.account)).await?
             }
             result => result?,
         };
@@ -178,7 +239,7 @@ impl Client {
         )
         .await?;
         installation.account = Some(client.user.id);
-        installation.save(&path, &scope)?;
+        slot.save(&installation)?;
         client.reconcile_history().await?;
         Ok(client)
     }

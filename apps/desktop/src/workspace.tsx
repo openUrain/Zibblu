@@ -8,7 +8,7 @@ import {
 } from "./icons";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import type { FormEvent, ReactNode } from "react";
-import { ai, builtinAssistantId, hasCatalog } from "./ai-api";
+import { ai, builtinAssistantId, hasCatalog, routeAiDrop } from "./ai-api";
 import { useChatAiHistory } from "./chat-ai-history";
 import { AssistantSettings, builtinAssistantName, useAssistantDirectory, useBuiltinRemark } from "./ai";
 import { AiTermsDialog, aiTermsLabel } from "./ai-terms";
@@ -49,12 +49,16 @@ const tabLabel = (name: typeof pages[number]["name"] | "Me") =>
 const hour = 60 * 60 * 1000;
 const currentHour = () => Math.floor(Date.now() / hour) * hour;
 
-export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction, setCloseAction, language, setLanguage, signedOut }: {
+export function Workspace({ session: signedIn, privateQuiet, setPrivateQuiet, closeAction, setCloseAction, language, setLanguage, signedOut }: {
   session: Session; signedOut: (notice?: string) => void;
   privateQuiet: boolean; setPrivateQuiet: (quiet: boolean) => Promise<void>;
   closeAction?: CloseAction; setCloseAction: (action: CloseAction) => Promise<void>;
   language: AppLanguage; setLanguage: (language: AppLanguage) => Promise<void>;
 }) {
+  const [directory, setDirectory] = useState<Directory>({ contacts: [], conversations: [], pending_contacts: [], remarks: {}, names: {}, avatars: {}, read_receipts: false });
+  const session = useMemo(() => directory.own_handle && directory.own_handle !== signedIn.user.handle
+    ? { ...signedIn, user: { ...signedIn.user, handle: directory.own_handle } } : signedIn,
+  [signedIn, directory.own_handle]);
   const [nav, setNav] = useState<Navigation>("Chats");
   const [openAssistants, setOpenAssistants] = useState(false);
   const [settingsVisible, setSettingsVisible] = useState(false);
@@ -76,7 +80,6 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   const assistantContact = useMemo(() => assistantAvailable
     ? { id: builtinAssistantId, handle: builtinAssistantName() } : undefined, [assistantAvailable, language]);
   const [sourceFocus, setSourceFocus] = useState<{ conversation: string; seq: number }>();
-  const [directory, setDirectory] = useState<Directory>({ contacts: [], conversations: [], pending_contacts: [], remarks: {}, names: {}, avatars: {}, read_receipts: false });
   const [historyCache] = useState(() => new ChatHistoryCache());
   const [profiles] = useState(() => new ProfileCache());
   const [images] = useState(() => new ImageCache());
@@ -276,6 +279,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   function profileEdited(id: string, patch: Partial<Profile>) {
     setDirectory(previous => {
       const next = { ...previous, names: { ...previous.names }, avatars: { ...previous.avatars }, remarks: { ...previous.remarks } };
+      if (patch.user?.id === session.user.id) next.own_handle = patch.user.handle;
       if (patch.display_name !== undefined) {
         if (patch.display_name) next.names[id] = patch.display_name;
         else delete next.names[id];
@@ -476,6 +480,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
         return;
       }
       const chatVisible = mobileChat || !window.matchMedia("(max-width: 740px)").matches;
+      if (chatVisible && (activeId || builtinActive && nav === "Chats" && !profile && !quickProfile) && routeAiDrop(event.payload.ticket)) return;
       if (activeId && chatVisible) {
         setFailure("");
         void api.addDroppedFiles(activeId, event.payload.ticket)
@@ -490,7 +495,7 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
       if (!privateOpen) setFailure(errorMessage(event.payload));
     });
     return () => { void drop.then(unlisten => unlisten()); void error.then(unlisten => unlisten()); };
-  }, [activeId, mobileChat, privateOpen, appendDraftResult]);
+  }, [activeId, builtinActive, nav, profile, quickProfile, mobileChat, privateOpen, appendDraftResult]);
 
   useEffect(() => {
     if (!desktop) return;
@@ -737,7 +742,8 @@ export function Workspace({ session, privateQuiet, setPrivateQuiet, closeAction,
   const splitProfile = wideMobile && (nav === "Contacts" || nav === "Me");
   const desktopContacts = !mobile && nav === "Contacts";
   const chatProfile = nav === "Chats";
-  const profileVersion = (id: string) => JSON.stringify([directory.names[id], directory.remarks[id], directory.avatars[id]]);
+  const profileVersion = (id: string) => JSON.stringify([directory.names[id], directory.remarks[id], directory.avatars[id],
+    id === session?.user.id ? directory.own_handle : directory.contacts.find(person => person.id === id)?.handle]);
   const ownProfile = nav === "Settings" ? profiles.get(session.user.id + "/own") : undefined;
   const profilePage = profile && <ProfileView key={profile.id} user={profile} session={session}
     cache={profiles} directoryVersion={profileVersion(profile.id)}
@@ -1013,7 +1019,7 @@ function mergeDirectory(previous: Directory, next: Directory): Directory {
   const remarks = keep(previous.remarks, next.remarks);
   const names = keep(previous.names, next.names);
   const avatars = keep(previous.avatars, next.avatars);
-  return contacts === previous.contacts && conversations === previous.conversations
+  return next.own_handle === previous.own_handle && contacts === previous.contacts && conversations === previous.conversations
     && pending_contacts === previous.pending_contacts && remarks === previous.remarks
     && names === previous.names && avatars === previous.avatars && next.read_receipts === previous.read_receipts
     ? previous : { ...next, contacts, conversations, pending_contacts, remarks, names, avatars };

@@ -1,7 +1,6 @@
 import { useId, useRef, useState, type PointerEvent } from "react";
-import { LoaderCircle } from "./icons";
+import { SegmentedControl } from "./common";
 import { t } from "./locale";
-import { useDelayedStatus } from "./use-delayed-status";
 
 function effortLabel(value: string) {
   switch (value) {
@@ -10,6 +9,12 @@ function effortLabel(value: string) {
     case "low": return t("Low", "低");
     case "medium": return t("Medium", "中");
     case "high": return t("High", "高");
+    case "xhigh": return t("Extra high", "很高");
+    case "minimal": return t("Minimal", "最低");
+    case "standard": return t("Standard", "标准");
+    case "pro": return t("Pro", "专业");
+    case "enabled": return t("On", "开启");
+    case "disabled": return t("Off", "关闭");
     case "max": return t("Max", "最高");
     default: return value;
   }
@@ -36,7 +41,9 @@ export function effortPosition(fraction: number, last: number) {
   return nearest + distance * Math.min(1, Math.abs(distance) / .18);
 }
 
-export function ThinkingEffort({ efforts, effort, busy, save }: {
+export function ThinkingEffort({ efforts, effort, busy, save, modes = [], mode, defaultMode, defaultEffort, saveMode }: {
+  modes?: string[]; mode?: string | null; defaultMode?: string | null; defaultEffort?: string | null;
+  saveMode?: (mode: string | null) => Promise<void>;
   efforts: string[]; effort: string | null; busy: boolean; save: (effort: string) => Promise<void>;
 }) {
   const id = useId();
@@ -46,19 +53,20 @@ export function ThinkingEffort({ efforts, effort, busy, save }: {
   const rail = useRef<HTMLDivElement>(null);
   const drag = useRef<{ pointer: number; position: number } | null>(null);
   const [preview, setPreview] = useState<number>();
-  const [saving, setSaving] = useState<string>();
-  const slow = useDelayedStatus(!!saving);
-  if (!efforts.length) return null;
+  if (!efforts.length && !modes.length) return null;
+  const showSlider = !!efforts.length && mode !== "disabled";
   const last = efforts.length - 1;
-  const selected = Math.max(0, efforts.indexOf(saving ?? effort ?? efforts[0]));
+  const selected = Math.max(0, efforts.indexOf(effort ?? efforts[0]));
   const position = preview ?? selected;
   const index = Math.round(position);
-  const fraction = last ? position / last : .5;
+  const fraction = showSlider && last ? position / last : .5;
   const rotation = (fraction - .5) * 138;
   const label = t("Thinking effort", "思考强度");
-  const value = effortLabel(efforts[index]);
-  const title = label + " · " + value;
-  const locked = busy || !!saving;
+  const modeLabel = t("Thinking mode", "思考模式");
+  const value = effortLabel(efforts[index] ?? "auto") +
+    (efforts[index] === "auto" && defaultEffort ? " · " + effortLabel(defaultEffort) : "");
+  const title = showSlider ? label + " · " + value : modeLabel + " · " + effortLabel(mode ?? defaultMode ?? "auto");
+  const locked = busy;
 
   function cancel() {
     drag.current = null;
@@ -67,8 +75,7 @@ export function ThinkingEffort({ efforts, effort, busy, save }: {
   function commit(next: number) {
     cancel();
     if (locked || next === selected || !efforts[next]) return;
-    setSaving(efforts[next]);
-    void save(efforts[next]).finally(() => setSaving(undefined));
+    void save(efforts[next]);
   }
   function move(event: PointerEvent<HTMLDivElement>) {
     const surface = event.currentTarget;
@@ -85,18 +92,25 @@ export function ThinkingEffort({ efforts, effort, busy, save }: {
 
   return <div className="builtin-effort">
     <button type="button" ref={trigger} className="builtin-effort-button" popoverTarget={id}
-      disabled={busy && !saving} aria-label={title} title={title} aria-busy={!!saving}>
-      {slow ? <LoaderCircle className="preview-spinner" size={18} aria-hidden="true" />
-        : <Gauge degrees={rotation} />}
+      disabled={busy} aria-label={title} title={title}>
+      <Gauge degrees={rotation} />
     </button>
     <div className="builtin-effort-popover" id={id} popover="auto" role="group" ref={card}
-      aria-label={label} data-dragging={preview !== undefined || undefined}
+      aria-label={showSlider ? label : modeLabel} data-dragging={preview !== undefined || undefined}
       onToggle={event => {
-        if (event.newState === "open") slider.current?.focus({ preventScroll: true });
+        if (event.newState === "open" && trigger.current?.matches(":focus-visible"))
+          (slider.current ?? card.current?.querySelector<HTMLInputElement>("input:checked"))?.focus({ preventScroll: true });
         else cancel();
       }}>
+      {modes.length > 0 && <SegmentedControl label={modeLabel} value={mode ?? "auto"}
+        className="effort-modes" disabled={busy} onChange={item => {
+          cancel();
+          void saveMode?.(item === "auto" ? null : item);
+        }}
+        options={[{ value: "auto", label: <span title={defaultMode ? effortLabel(defaultMode) : undefined}>
+          {t("Default", "默认")}</span> }, ...modes.map(item => ({ value: item, label: effortLabel(item) }))]} />}
       <output aria-hidden="true">{title}</output>
-      <div className="effort-slider" ref={slider} role="slider" tabIndex={0}
+      {showSlider && <div className="effort-slider" ref={slider} role="slider" tabIndex={0}
         aria-label={label} aria-valuemin={1} aria-valuemax={efforts.length} aria-valuenow={index + 1}
         aria-valuetext={value} aria-disabled={locked}
         onBlur={cancel} onPointerDown={move} onPointerMove={move}
@@ -126,7 +140,7 @@ export function ThinkingEffort({ efforts, effort, busy, save }: {
             style={{ left: (last ? i / last : .5) * 100 + "%" }} />)}
           <div className="effort-knob" style={{ left: fraction * 100 + "%" }} />
         </div>
-      </div>
+      </div>}
     </div>
   </div>;
 }

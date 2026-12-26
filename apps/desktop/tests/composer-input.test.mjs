@@ -115,8 +115,8 @@ test("assistant model chooser lists one vendor's live choices above the shared w
 test("only supported effort levels are selectable and default omits the Gateway field", () => {
   assert.deepEqual(modelEfforts(undefined), []);
   assert.deepEqual(modelEfforts({}), []);
-  assert.deepEqual(modelEfforts({ reasoning_efforts: ["max", "custom"] }), []);
-  assert.deepEqual(modelEfforts({ reasoning_efforts: ["high", "low", "high", "max"] }), ["auto", "low", "high"]);
+  assert.deepEqual(modelEfforts({ reasoning_efforts: ["max", "custom"] }), ["auto", "max", "custom"]);
+  assert.deepEqual(modelEfforts({ reasoning_efforts: ["high", "low", "high", "max"] }), ["auto", "high", "low", "max"]);
   assert.deepEqual(modelEfforts({ reasoning_efforts: ["none", "medium"] }), ["auto", "none", "medium"]);
 });
 
@@ -129,7 +129,7 @@ test("a web search stays unavailable when a chat is attached or the provider is 
     assert.match(button(blocked), /aria-pressed="false" aria-disabled="true"/);
   }
   assert.match(button({ enabled: true }), /aria-pressed="true" aria-disabled="false"/);
-  assert.match(button({ attached: true }), /Detach chats to search the web/);
+  assert.match(button({ attached: true }), /Remove chats and files to search the web/);
 });
 
 test("historical sources stay collapsed and contain only distinct HTTP links", () => {

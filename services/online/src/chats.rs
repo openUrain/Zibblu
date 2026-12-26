@@ -52,7 +52,7 @@ pub(crate) async fn directory(db: &mut PgConnection, account: Uuid) -> Result<Di
          ) roster ON true
          WHERE own.account_id = $1 AND own.active ORDER BY c.created_at DESC, c.id",
     ).bind(account).fetch_all(&mut *db).await?;
-    let read_receipts = sqlx::query_scalar("SELECT read_receipts FROM accounts WHERE id = $1")
+    let (read_receipts, handle) = sqlx::query_as("SELECT read_receipts, handle FROM accounts WHERE id = $1")
         .bind(account)
         .fetch_one(&mut *db)
         .await?;
@@ -76,6 +76,7 @@ pub(crate) async fn directory(db: &mut PgConnection, account: Uuid) -> Result<Di
     .fetch_all(&mut *db)
     .await?;
     Ok(Directory {
+        own_handle: Some(handle),
         names: names.into_iter().collect(),
         contacts: contacts
             .iter()

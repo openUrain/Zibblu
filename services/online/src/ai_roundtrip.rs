@@ -53,7 +53,7 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
         .route("/v1/session",get(fake_identity))
         .route("/v1/me",get(||async {Json(json!({
             "used_percent":13.5,"reserved_percent":0,"reset_at":"2026-12-21T00:00:00+08:00",
-            "default_model":"general","models":[{"id":"general","name":"gemini-3-flash-preview","family":"gemini","capabilities":[],"max_output":512}],
+            "default_model":"general","models":[{"id":"general","name":"gemini-3-flash-preview","family":"gemini","capabilities":["stream","tools"],"max_output":512,"reasoning_efforts":["low","medium","high"]}],
             "paused":false,"exhausted":false,"input_rate":123,"providers":["hidden"]
         }))}))
         .route("/v1/chat/completions",post(fake_completion));

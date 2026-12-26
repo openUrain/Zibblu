@@ -6,7 +6,7 @@ import {
   AtSign, Bot, ChevronRight, CircleAlert, Clock3, FileText, ListChecks,
   Copy, LockKeyhole, MessageSquare, Paperclip, RotateCcw, Send, Trash2, X,
 } from "./icons";
-import { useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import type { FormEvent } from "react";
 import {
@@ -26,7 +26,22 @@ import { bytes, chatName, Choice, ChatTime, Dialog, People, PersonAvatar, Segmen
 import { copyText, useRowMenu } from "./context-menu";
 
 const MAX_MESSAGES = 60;
-const MAX_FILES = 3;
+export const MAX_FILES = 3;
+
+export function AiFileChips({ files, disabled, remove }: {
+  files: AiFile[]; disabled: boolean; remove: (file: AiFile) => void;
+}) {
+  if (!files.length) return null;
+  return <ul className="ai-file-chips" aria-label={t("Private question attachments", "仅用于本次提问的附件")}>
+    {files.map(file => <li key={file.id} title={file.preview || file.name}>
+      {file.thumbnail ? <img src={file.thumbnail} alt="" /> : <FileText size={15} />}
+      <FileLabel name={file.name} />
+      <small>{bytes(file.bytes)}</small>
+      <button className="icon-button" type="button" disabled={disabled}
+        aria-label={t("Remove", "移除") + " " + file.name} onClick={() => remove(file)}><X size={14} /></button>
+    </li>)}
+  </ul>;
+}
 
 export function AiHistoryNotice({ retry }: { retry: () => Promise<void> }) {
   const [busy, setBusy] = useState(false);
@@ -373,12 +388,24 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
     return () => { current = false; window.clearTimeout(timer); };
   }, [view, draft, kind, selection, spent]);
 
-  async function pick() {
+  useLayoutEffect(() => {
+    function drop(event: Event) {
+      if (event.defaultPrevented) return;
+      event.preventDefault();
+      const ticket = (event as CustomEvent<string>).detail;
+      if (busy || spent) void api.cancelAttachmentOffer(ticket);
+      else void pick(ticket);
+    }
+    window.addEventListener("zibblu-ai-drop", drop);
+    return () => window.removeEventListener("zibblu-ai-drop", drop);
+  }, [view, draft, busy, spent]);
+
+  async function pick(ticket?: string) {
     setBusy("file");
     setFailure("");
     try {
-      const file = await ai.pickFile(view, draft);
-      if (file) setFiles(current => [...current, file]);
+      const items = await ai.pickFile(view, draft, ticket);
+      if (items.length) setFiles(current => [...current, ...items]);
     } catch (error) { setFailure(errorMessage(error)); }
     finally { setBusy(undefined); }
   }
@@ -474,17 +501,11 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
       </div>
       <div className="ai-section">
         <div className="ai-section-line">
-          <small className="muted">{t("Up to 3 UTF-8 files · 32 KiB each", "最多添加 3 个 UTF-8 文件，每个不超过 32 KiB")}</small>
+          <small className="muted">{t("Up to 3 files · 32 MiB per document · 8 MiB per image or audio file", "最多 3 个文件，文档每个 32 MiB，图片和音频每个 8 MiB")}</small>
           <button type="button" className="button subtle" onClick={() => void pick()} disabled={disabled || files.length >= MAX_FILES}>
-            <Paperclip size={15} />{t("Add text file", "添加文本文件")}</button>
+            <Paperclip size={15} />{t("Add file", "添加文件")}</button>
         </div>
-        {files.length > 0 ? <ul className="ai-file-chips">
-          {files.map(file => <li key={file.id}><FileText size={15} /><FileLabel name={file.name} />
-            <small>{bytes(file.bytes)}</small>
-            <button className="icon-button" type="button" disabled={disabled} aria-label={t("Remove", "移除") + " " + file.name}
-              onClick={() => void remove(file)}><X size={14} /></button>
-          </li>)}
-        </ul> : null}
+        <AiFileChips files={files} disabled={disabled} remove={file => void remove(file)} />
       </div>
       {preview && <div className="ai-snapshot" aria-label={t(`Content sent to ${provider}`, `将发送给 ${provider} 的内容`)}>
         <details open>
@@ -516,7 +537,7 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
         </details>}
         {preview.snapshot.files.map((file, index) => <details key={index}>
           <summary><FileText size={15} /> <FileLabel name={file.name} /></summary>
-          <p>{file.text}</p>
+          <p>{file.text || t("The selected file will be sent.", "将发送所选文件。")}</p>
         </details>)}
       </div>}
       {!preview && preparing && <p className="muted" role="status">{t("Preparing content preview…", "正在准备内容预览…")}</p>}
@@ -635,6 +656,7 @@ export function AiJobBubble({ job, onCancel, onDismiss, menu }: {
     : job.phase === "preparing" ? t("Analyzing attachment…", "正在分析附件…")
     : t("Generating reply…", "正在生成回复…");
   const failed = job.phase === "failed";
+  const streaming = job.phase === "streaming" || job.phase === "saving";
   const progressLabel = job.phase === "downloading" && job.progress
     ? `${decimalSize(job.progress[0])} / ${decimalSize(job.progress[1])}`
     : job.phase === "generating" && job.status_text
@@ -655,13 +677,17 @@ export function AiJobBubble({ job, onCancel, onDismiss, menu }: {
             aria-label={t("Dismiss failed AI status", "关闭失败提示")} title={t("Dismiss", "关闭")}
             onClick={() => onDismiss(job.id)}><X size={15} /></button>}
         </div> : <div className="bubble ai-job-bubble">
-          <span className="ai-dot-spinner" aria-hidden="true">
-            <i /><i /><i /><i /><i /><i /><i /><i />
-          </span>
-          <div className="ai-job-copy" role="status" aria-live="polite">
-            <span className="ai-job-primary">{phaseLabel}</span>
-            {progressLabel && <small className="ai-job-progress">{progressLabel}</small>}
-          </div>
+          {streaming && job.status_text
+            ? <div className="ai-stream-copy" aria-busy="true">{job.status_text}</div>
+            : <>
+              <span className="ai-dot-spinner" aria-hidden="true">
+                <i /><i /><i /><i /><i /><i /><i /><i />
+              </span>
+              <div className="ai-job-copy" role="status" aria-live="polite">
+                <span className="ai-job-primary">{phaseLabel}</span>
+                {progressLabel && <small className="ai-job-progress">{progressLabel}</small>}
+              </div>
+            </>}
           <button type="button" className="icon-button ai-job-cancel"
             aria-label={t("Cancel AI generation", "取消生成")} title={t("Cancel", "取消")}
             onClick={() => onCancel(job.id)}><X size={15} /></button>

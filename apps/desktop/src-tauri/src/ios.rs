@@ -1,14 +1,12 @@
-use crate::ai::MAX_FILE_BYTES;
+use crate::ai::LocalFile;
 use anyhow::{Context, Result, ensure};
 use std::{
     ffi::{CString, c_char, c_void},
-    io::Read,
     os::unix::{ffi::OsStrExt, fs::OpenOptionsExt},
     path::{Path, PathBuf},
 };
 use tokio::sync::{oneshot, watch};
 use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
-use zibblu_core::assistant::AiFile;
 
 type SelectionCallback = extern "C" fn(*mut c_void, i32, *const u8, usize);
 
@@ -147,7 +145,7 @@ pub(crate) fn data_directory() -> Result<PathBuf> {
     Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&path[..size])))
 }
 
-pub(crate) fn read_text_file(path: &Path) -> Result<AiFile> {
+pub(crate) fn read_ai_file(path: &Path) -> Result<LocalFile> {
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
@@ -155,22 +153,6 @@ pub(crate) fn read_text_file(path: &Path) -> Result<AiFile> {
         .context("Could not open the selected file for reading")?;
     let metadata = file.metadata()?;
     ensure!(metadata.is_file(), "Choose a regular file");
-    ensure!(
-        metadata.len() <= MAX_FILE_BYTES,
-        "Select a text file of up to 32 KiB"
-    );
-    let mut bytes = Vec::new();
-    file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes)?;
-    ensure!(
-        bytes.len() as u64 <= MAX_FILE_BYTES && !bytes.contains(&0),
-        "Select a UTF-8 text file of up to 32 KiB"
-    );
-    Ok(AiFile {
-        name: path
-            .file_name()
-            .context("Choose a regular file")?
-            .to_string_lossy()
-            .into_owned(),
-        text: String::from_utf8(bytes).context("Select a UTF-8 text file")?,
-    })
+    let name = path.file_name().context("Choose a regular file")?.to_string_lossy().into_owned();
+    LocalFile::read(name,file)
 }

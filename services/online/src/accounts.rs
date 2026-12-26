@@ -59,6 +59,7 @@ pub(crate) async fn login(
 ) -> Result<Json<Session>> {
     let key = devices::credential_hash(&input.device_key)?;
     let platform = input.platform.unwrap_or(ClientPlatform::Windows);
+    let device_account = input.device_account;
     let input = input.credentials;
     let handle = input.handle.trim().to_ascii_lowercase();
     let invalid = || {
@@ -83,14 +84,21 @@ pub(crate) async fn login(
     let mut tx = app.db.begin().await?;
     lock_message_feed(&mut tx).await?;
     let unchanged: bool = sqlx::query_scalar(
-        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = $1 AND password_hash = $2 AND revoked_at IS NULL)",
+        "SELECT EXISTS(SELECT 1 FROM accounts WHERE id = $1 AND password_hash = $2
+                       AND handle = $3 AND revoked_at IS NULL)",
     )
     .bind(id)
     .bind(hash)
+    .bind(&handle)
     .fetch_one(&mut *tx)
     .await?;
     if !unchanged {
         return Err(invalid());
+    }
+    // A recycled public ID may point at another account. Only ask for a
+    // fresh device key after the password and immutable account were checked.
+    if device_account.is_some_and(|previous| previous != id) {
+        return Err(Error(StatusCode::GONE, "Register this installation again."));
     }
     let session = issue_session(&mut tx, &app, User { id, handle }, &key, platform.as_str()).await?;
     tx.commit().await?;

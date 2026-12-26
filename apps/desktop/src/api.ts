@@ -45,11 +45,13 @@ export type CacheCleanupReport = {
 export type MessageReceipt = { seq: number; status: "delivered" | "read" };
 export type PendingContact = { user: User; incoming: boolean; request_id: string | null; greeting: string };
 export type Directory = {
+  own_handle?: string | null;
   contacts: User[]; conversations: Conversation[]; pending_contacts: PendingContact[];
   remarks: Record<string, string>; names: Record<string, string>; avatars: Record<string, string>; read_receipts: boolean;
 };
 export type ContactNotes = { remark: string; contact_info: string };
 export type Profile = {
+  next_handle_change_at?: number | null;
   user: User; relation: "own" | "contact" | "incoming" | "outgoing" | "stranger";
   display_name: string | null; avatar: string | null; cover: string | null; bio: string | null; notes: ContactNotes | null;
 };
@@ -211,6 +213,7 @@ export const api = {
   removeContact: (userId: string) => invoke<void>("remove_contact", { userId }),
   profile: (id: string) => invoke<CachedProfile>("profile", { id }),
   cachedProfile: (id: string) => invoke<CachedProfile | null>("cached_profile", { id }),
+  setPublicHandle: (expected: string, handle: string) => invoke<Profile>("set_public_handle", { expected, handle }),
   setDisplayName: (name: string) => invoke<void>("set_display_name", { name }),
   setBio: (bio: string) => invoke<void>("set_bio", { bio }),
   setContactNotes: (id: string, notes: ContactNotes) => invoke<void>("set_contact_notes", { id, notes }),
@@ -290,8 +293,11 @@ export const api = {
   addDroppedFiles: (conversation: string, ticket: string) => invoke<AddDraftsResult>("add_dropped_files", { conversation, ticket }),
   pickDraftAttachments: (conversation: string, kind: "file" | "folder") =>
     invoke<AddDraftsResult | null>("pick_draft_attachments", { conversation, kind }),
-  addPastedImageDraft: (conversation: string, bytes: ArrayBuffer) =>
-    invoke<DraftAttachment>("add_pasted_image_draft", bytes, { headers: { "zibblu-conversation": conversation } }),
+  addPastedDraft: (conversation: string, bytes: ArrayBuffer, name?: string) =>
+    invoke<DraftAttachment>("add_pasted_draft", bytes, { headers: {
+      "zibblu-conversation": conversation,
+      ...(name ? { "zibblu-file": new URLSearchParams({ name }).toString() } : {}),
+    } }),
   removeDraftAttachment: (id: string) => invoke<void>("remove_draft_attachment", { id }),
   enqueueDraftAttachment: (conversation: string, id: string) =>
     invoke<Transfer>("enqueue_draft_attachment", { conversation, id }),

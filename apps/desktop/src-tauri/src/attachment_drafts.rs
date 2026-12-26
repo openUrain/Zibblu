@@ -145,7 +145,7 @@ impl AttachmentDrafts {
         &self,
         client: &Arc<Client>,
         conversation: Uuid,
-        items: Vec<(PathBuf, Result<SourceSnapshot>, Option<Arc<tempfile::TempDir>>)>,
+        items: Vec<DraftSnapshot>,
     ) -> AddDraftsResult {
         let mut store = self.inner.lock().expect("attachment drafts");
         store.bind(client);
@@ -577,6 +577,15 @@ pub(crate) async fn add_dropped_files(
     Ok(add_local_paths(&state, &client, conversation, paths).await?)
 }
 
+pub(crate) fn choose_files(window:&tauri::WebviewWindow) -> Vec<tauri_plugin_dialog::FilePath> {
+    let picker = window.dialog().file().set_title("Attach files");
+    #[cfg(desktop)]
+    let picker = picker.set_parent(window);
+    #[cfg(windows)]
+    let picker = picker.add_filter("All files", &["*"]);
+    picker.blocking_pick_files().unwrap_or_default()
+}
+
 #[tauri::command]
 pub(crate) async fn pick_draft_attachments(
     window: WebviewWindow,
@@ -593,7 +602,7 @@ pub(crate) async fn pick_draft_attachments(
         }
         let scratch = window.app_handle().path().app_cache_dir().map_err(anyhow::Error::from)?.join("attachment-picks");
         let files = tauri::async_runtime::spawn_blocking(move || -> Result<Vec<_>> {
-            let chosen = window.dialog().file().blocking_pick_files().unwrap_or_default();
+            let chosen = choose_files(&window);
             ensure!(chosen.len() <= MAX_DRAFT_ATTACHMENTS, "Choose up to {MAX_DRAFT_ATTACHMENTS} files");
             chosen.into_iter().map(|selection| {
                 let (path, temporary) = crate::android::stage_file(window.app_handle(), selection, &scratch)?;
@@ -609,22 +618,12 @@ pub(crate) async fn pick_draft_attachments(
     #[cfg(not(target_os = "android"))]
     {
     let paths: Vec<PathBuf> = tauri::async_runtime::spawn_blocking(move || {
-        let dialog = window.dialog().file();
-        #[cfg(desktop)]
-        let dialog = dialog.set_parent(&window);
         match kind {
-            PickDraftKind::File => {
-                let picked = dialog.set_title("Attach files").blocking_pick_files();
-                match picked {
-                    Some(list) => list
-                        .into_iter()
-                        .map(|path| path.into_path().map_err(anyhow::Error::from))
-                        .collect::<Result<Vec<_>>>(),
-                    None => Ok(Vec::new()),
-                }
-            }
+            PickDraftKind::File => choose_files(&window).into_iter()
+                .map(|path| path.into_path().map_err(anyhow::Error::from)).collect::<Result<Vec<_>>>(),
             #[cfg(desktop)]
             PickDraftKind::Folder => {
+                let dialog = window.dialog().file().set_parent(&window);
                 let picked = dialog.set_title("Attach a folder").blocking_pick_folder();
                 match picked {
                     Some(path) => Ok(vec![path.into_path()?]),
@@ -644,8 +643,32 @@ pub(crate) async fn pick_draft_attachments(
     }
 }
 
+pub(crate) fn pasted_filename(request: &tauri::ipc::Request<'_>) -> Result<String> {
+    let header = request.headers().get("zibblu-file").and_then(|v| v.to_str().ok())
+        .context("Choose a regular file")?;
+    let mut fields = url::form_urlencoded::parse(header.as_bytes());
+    let (key, name) = fields.next().context("Choose a regular file")?;
+    ensure!(key == "name" && fields.next().is_none() && zibblu_core::safe_filename(&name),
+        "Choose a regular file");
+    Ok(name.into_owned())
+}
+
+type DraftSnapshot = (PathBuf, Result<SourceSnapshot>, Option<Arc<tempfile::TempDir>>);
+
+// Browser paste events can supply bytes without a native path. Keep a private snapshot
+// for the same preview, identity and sender pipeline used by the file picker.
+fn stage_paste(parent: &std::path::Path, name: &str, bytes: &[u8]) -> Result<DraftSnapshot> {
+    use std::io::Write;
+    ensure!(zibblu_core::safe_filename(name), "Choose a regular file");
+    let dir = tempfile::Builder::new().prefix("paste-").tempdir_in(parent)?;
+    let path = dir.path().join(name);
+    std::fs::File::create_new(&path)?.write_all(bytes)?;
+    let snapshot = capture_source_snapshot(&path);
+    Ok((path, snapshot, Some(Arc::new(dir))))
+}
+
 #[tauri::command]
-pub(crate) async fn add_pasted_image_draft(
+pub(crate) async fn add_pasted_draft(
     state: State<'_, Desktop>,
     request: tauri::ipc::Request<'_>,
 ) -> CommandResult<DraftAttachmentDto> {
@@ -661,6 +684,20 @@ pub(crate) async fn add_pasted_image_draft(
     };
     if bytes.len() > MAX_PASTED_IMAGE_BYTES {
         return Err(anyhow!("Images can be up to 16 MiB.").into());
+    }
+    if request.headers().contains_key("zibblu-file") {
+        let name = pasted_filename(&request)?;
+        let data = bytes.to_vec();
+        let dir = client.profile_dir().to_path_buf();
+        let item = tauri::async_runtime::spawn_blocking(move || stage_paste(&dir, &name, &data))
+            .await.context("Reading attachment metadata was interrupted")??;
+        if !state.is_current(&client).await {
+            return Err(anyhow!("The session has ended").into());
+        }
+        let mut result = state.drafts.add_snapshots(&client, conversation, vec![item]);
+        return result.added.pop().ok_or_else(|| anyhow!(
+            "{}", result.errors.pop().unwrap_or_else(|| "Choose a regular file".to_owned())
+        ).into());
     }
     let owned = bytes.to_vec();
     let permit = media::IMAGE_JOBS.acquire().await.map_err(anyhow::Error::from)?;
@@ -817,4 +854,20 @@ mod tests {
         assert!(read_verified_local_range(&vid2, &vid2_snap, 0, 8).is_err());
         Ok(())
     }
+}
+
+#[test]
+fn pasted_files_use_one_local_snapshot_and_do_not_escape_the_draft() -> Result<()> {
+    let parent = tempfile::tempdir()?;
+    for name in ["clip.mp4", "文档 1.abc"] {
+        let (path, snapshot, guard) = stage_paste(parent.path(), name, b"test data")?;
+        assert_eq!(snapshot?.name, name);
+        assert_eq!(std::fs::read(&path)?, b"test data");
+        drop(guard);
+        assert!(!path.exists());
+    }
+    for name in ["../outside", "a/b", "a\\b", "C:out", "file:stream", "nul.avi"] {
+        assert!(stage_paste(parent.path(), name, b"test").is_err());
+    }
+    Ok(())
 }

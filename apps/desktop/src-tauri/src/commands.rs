@@ -288,12 +288,22 @@ impl Desktop {
         )
     }
 
+    // Update only the display metadata of an existing saved session. Do not
+    // recreate a forgotten sign-in or overwrite a newer public ID on avatar load.
+    fn update_saved_account(&self, client: &Client, update: impl FnOnce(&mut SavedAccount)) -> anyhow::Result<()> {
+        if let Some(mut saved) = saved_session::find(&self.data, client.server(), client.user.id)? {
+            update(&mut saved.account);
+            saved_session::save(&self.data, saved)?;
+        }
+        Ok(())
+    }
+
     pub(crate) async fn remember_avatar(&self, client: &Arc<Client>, avatar: Vec<u8>) {
         let session = self.session.lock().await;
         if session
             .as_ref()
             .is_some_and(|active| Arc::ptr_eq(active, client))
-            && self.remember(client, Some(avatar)).is_err()
+            && self.update_saved_account(client, |account| account.avatar = Some(avatar)).is_err()
         {
             eprintln!("Could not update the saved account avatar.");
         }
@@ -1281,6 +1291,20 @@ pub(crate) async fn cached_profile(state: State<'_, Desktop>, id: Uuid) -> Resul
     let profile = client.cached_profile(id).await;
     if !state.is_current(&client).await {
         return Err(anyhow!("The session has ended").into());
+    }
+    Ok(profile)
+}
+
+#[tauri::command]
+pub(crate) async fn set_public_handle(state: State<'_, Desktop>, expected: String, handle: String) -> Result<zibblu_core::Profile> {
+    let client = state.client().await?;
+    let profile = client.set_public_handle(expected, handle).await?;
+    let session = state.session.lock().await;
+    if !session.as_ref().is_some_and(|current| Arc::ptr_eq(current, &client)) {
+        return Err(anyhow!("The session has ended").into());
+    }
+    if state.update_saved_account(&client, |account| account.user = profile.user.clone()).is_err() {
+        eprintln!("Could not update the public ID on the saved sign-in.");
     }
     Ok(profile)
 }

@@ -157,10 +157,10 @@ mod tests {
     #[test]
     fn missing_and_old_terms_fail_closed() -> Result<()> {
         let profile = tempfile::tempdir()?;
-        assert!(ENGLISH_TERMS.contains("Version 6") && ENGLISH_TERMS.contains("web search"));
-        assert!(CHINESE_TERMS.contains("第 6 版") && CHINESE_TERMS.contains("联网搜索"));
-        assert!(!ENGLISH_TERMS.contains("第 6 版"));
-        assert!(!CHINESE_TERMS.contains("Version 6"));
+        assert!(ENGLISH_TERMS.contains("Version 7") && ENGLISH_TERMS.contains("web search"));
+        assert!(CHINESE_TERMS.contains("第 7 版") && CHINESE_TERMS.contains("联网搜索"));
+        assert!(!ENGLISH_TERMS.contains("第 7 版"));
+        assert!(!CHINESE_TERMS.contains("Version 7"));
         assert!(require_accepted(profile.path()).is_err());
         let accepted = profile.path().join(ACCEPTED_FILE);
         fs::write(&accepted, "Zibblu Windows AI Terms and Privacy Notice · Version 1\n")?;
@@ -170,7 +170,7 @@ mod tests {
             fs::write(&accepted, terms)?;
             require_accepted(profile.path())?;
         }
-        for previous in [LEGACY_TERMS, &english.replace("Version 6", "Version 5"), &chinese.replace("第 6 版", "第 5 版")] {
+        for previous in [LEGACY_TERMS, &english.replace("Version 7", "Version 6"), &chinese.replace("第 7 版", "第 6 版")] {
             fs::write(&accepted, previous)?;
             assert!(require_accepted(profile.path()).is_err());
         }

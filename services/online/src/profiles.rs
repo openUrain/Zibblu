@@ -14,6 +14,7 @@ use zibblu_core::{ContactNotes, Profile, ProfileBio, ProfileImage, ProfileRelati
 #[derive(FromRow)]
 struct ProfileRow {
     handle: String,
+    next_handle_change_at: Option<i64>,
     display_name: Option<String>,
     bio: Option<String>,
     avatar: Option<Uuid>,
@@ -28,8 +29,19 @@ pub(crate) async fn profile(
     auth: Auth,
     Path(id): Path<Uuid>,
 ) -> Result<Json<Profile>> {
+    load_profile(&app.db, auth.user_id, id).await
+}
+
+async fn load_profile<'e>(
+    db: impl sqlx::Executor<'e, Database = sqlx::Postgres>,
+    viewer: Uuid,
+    id: Uuid,
+) -> Result<Json<Profile>> {
     let row: ProfileRow = sqlx::query_as(
         "SELECT a.handle, nullif(a.display_name, '') AS display_name, c.remark, c.contact_info, r.requester_id AS requester,
+                CASE WHEN a.id = $1 AND a.public_id_changed_at > now() - interval '168 hours'
+                     THEN ceil(extract(epoch FROM (a.public_id_changed_at + interval '168 hours')) * 1000)::bigint
+                END AS next_handle_change_at,
                 CASE WHEN a.id = $1 OR c.owner_id IS NOT NULL THEN a.bio END AS bio,
                 avatar.version AS avatar, cover.version AS cover
          FROM accounts a
@@ -41,16 +53,16 @@ pub(crate) async fn profile(
                                       AND (a.id = $1 OR c.owner_id IS NOT NULL)
          WHERE a.id = $2 AND a.revoked_at IS NULL",
     )
-    .bind(auth.user_id)
+    .bind(viewer)
     .bind(id)
-    .fetch_optional(&app.db)
+    .fetch_optional(db)
     .await?
     .ok_or_else(Error::missing)?;
-    let relation = if id == auth.user_id {
+    let relation = if id == viewer {
         ProfileRelation::Own
     } else if row.remark.is_some() {
         ProfileRelation::Contact
-    } else if row.requester == Some(auth.user_id) {
+    } else if row.requester == Some(viewer) {
         ProfileRelation::Outgoing
     } else if row.requester.is_some() {
         ProfileRelation::Incoming
@@ -59,6 +71,7 @@ pub(crate) async fn profile(
     };
     Ok(Json(Profile {
         display_name: row.display_name,
+        next_handle_change_at: row.next_handle_change_at,
         user: User {
             id,
             handle: row.handle,
@@ -75,6 +88,71 @@ pub(crate) async fn profile(
                 contact_info,
             }),
     }))
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HandleEdit {
+    expected: String,
+    handle: String,
+}
+
+pub(crate) async fn set_handle(
+    State(app): State<App>,
+    auth: Auth,
+    Json(input): Json<HandleEdit>,
+) -> Result<Json<Profile>> {
+    let handle = input.handle.trim();
+    let normalized = handle.to_ascii_lowercase();
+    if !zibblu_core::valid_handle(handle)
+        || matches!(normalized.as_str(), "openurain" | "zibblu" | "admin" | "system")
+    {
+        return Err(Error::bad("Choose a valid public ID."));
+    }
+    let mut tx = app.db.begin().await?;
+    // Same lock order as enrollment. Recheck the session and compare against
+    // the value actually edited, so a stale dialog cannot overwrite a change.
+    crate::chats::lock_message_feed(&mut tx).await?;
+    auth.require(&mut tx).await?;
+    let old: String = sqlx::query_scalar(
+        "SELECT handle FROM accounts WHERE id = $1 AND revoked_at IS NULL FOR UPDATE",
+    )
+    .bind(auth.user_id)
+    .fetch_optional(&mut *tx)
+    .await?
+    .ok_or_else(Error::unauthorized)?;
+    if old != input.expected {
+        return Err(Error::conflict("Public ID changed. Reopen your profile and try again."));
+    }
+    if old != handle {
+        // Changing the one indexed value releases the old ID at commit. Never
+        // keep a login or recovery alias that could point at a different user.
+        let result = sqlx::query(
+            "UPDATE accounts SET handle = $2, public_id_changed_at = clock_timestamp()
+             WHERE id = $1 AND (public_id_changed_at IS NULL
+                     OR public_id_changed_at <= clock_timestamp() - interval '168 hours')",
+        )
+        .bind(auth.user_id)
+        .bind(handle)
+        .execute(&mut *tx)
+        .await;
+        match result {
+            Ok(rows) if rows.rows_affected() == 1 => {}
+            Ok(_) => return Err(Error(
+                StatusCode::TOO_MANY_REQUESTS,
+                "You can change your public ID once every 7 days.",
+            )),
+            Err(err) if err.as_database_error().is_some_and(|e| e.is_unique_violation()) => {
+                return Err(Error::conflict("That username is already in use."));
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    // The editor needs the committed ID and its server-issued deadline in
+    // one response, even if the owner starts another profile edit immediately.
+    let profile = load_profile(&mut *tx, auth.user_id, auth.user_id).await?;
+    tx.commit().await?;
+    Ok(profile)
 }
 
 pub(crate) async fn set_name(

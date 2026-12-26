@@ -43,6 +43,9 @@ BEGIN
     IF provision_public_openurain_account(issuer,'public',' New@EXAMPLE.test ',true,new_id,sentinel) IS DISTINCT FROM new_id THEN
         RAISE EXCEPTION 'Verified public account did not provision';
     END IF;
+    IF (SELECT handle FROM accounts WHERE id=new_id) !~ '^open_[0-9]{9}$' THEN
+        RAISE EXCEPTION 'Public ID does not use the random nine digit format';
+    END IF;
     IF link_openurain_legacy_account(issuer,'public','new@example.test',true) IS DISTINCT FROM new_id
        OR (SELECT used_by FROM openurain_registration_approvals WHERE subject='public' AND email='new@example.test') IS DISTINCT FROM new_id
        OR EXISTS (SELECT 1 FROM accounts WHERE id=new_id AND recovery_email IS NOT NULL) THEN

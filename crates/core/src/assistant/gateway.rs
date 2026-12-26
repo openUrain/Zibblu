@@ -1,7 +1,7 @@
 //! Chat Completions mapping for the official, authenticated Zibblu route.
 //! The renderer cannot choose the destination or supply a platform credential.
 use super::{
-    AiAgentTurn, AiInputPart, AiProvider, AiToolCall, INSTRUCTIONS, provider_client, response_body,
+    AiAgentTurn, AiInputPart, AiProvider, AiToolCall, Generation, INSTRUCTIONS, provider_client, response_body,
 };
 use crate::{AiQuota, PlatformModel};
 use anyhow::{Context, Result, ensure};
@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 const BODY_LIMIT: usize = 12 * 1024 * 1024;
 
-pub(super) fn validate(base: &Url, key: &str) -> Result<()> {
+pub(crate) fn validate(base: &Url, key: &str) -> Result<()> {
     ensure!(
         base.as_str() == AiProvider::MANAGED_BASE,
         "Unexpected openUrain AI destination"
@@ -55,6 +55,15 @@ impl PlatformModel {
         Ok(())
     }
 
+    pub fn generation<'a>(&self, effort: Option<&'a str>, mode: Option<&'a str>) -> Result<Generation<'a>> {
+        self.check_effort(effort)?;
+        if let Some(value) = mode {
+            ensure!(valid_effort(value) && self.reasoning_modes.iter().any(|s| s == value)
+                && !(value == "disabled" && effort.is_some()), "Thinking mode unavailable. Select the model again.");
+        }
+        Ok(Generation {effort, mode, stream: self.capabilities.iter().any(|s| s == "stream")})
+    }
+
     pub fn require_tools(&self) -> Result<()> {
         ensure!(
             self.capabilities.iter().any(|s| s == "tools"),
@@ -64,6 +73,10 @@ impl PlatformModel {
     }
 
     pub fn check_chunks(&self, chunks: &[Vec<AiInputPart>]) -> Result<()> {
+        for request in chunks {
+            ensure!(request.len() <= 24 && serde_json::to_vec(request)?.len() + 2048 <= BODY_LIMIT,
+                "The selection exceeds the openUrain AI request limit. Select fewer attachments.");
+        }
         for part in chunks.iter().flatten() {
             let needed = match part {
                 AiInputPart::InputText { .. } => continue,
@@ -91,23 +104,34 @@ pub(super) fn status_error(status: u16) -> &'static str {
 
 pub(super) async fn quota(base: &Url, key: &str) -> Result<AiQuota> {
     validate(base, key)?;
-    let response = provider_client(Duration::from_secs(15))?
+    let response = provider_client(Duration::from_secs(120))?
         .get(base.join("me")?)
+        .timeout(Duration::from_secs(15))
         .bearer_auth(key)
         .send()
         .await
         .map_err(|_| anyhow::anyhow!("Could not reach openUrain AI"))?;
-    serde_json::from_slice(&response_body(response).await?)
-        .context("Invalid openUrain AI model list")
+    let mut quota: AiQuota = serde_json::from_slice(&response_body(response).await?)
+        .context("Invalid openUrain AI model list")?;
+    // Older Online versions advertised the upstream capability but only relayed JSON.
+    if !quota.relay_stream {
+        for model in &mut quota.models { model.capabilities.retain(|s| s != "stream"); }
+    }
+    Ok(quota)
 }
 
 fn valid_effort(level: &str) -> bool {
-    matches!(level, "none" | "low" | "medium" | "high")
+    (1..=32).contains(&level.len()) && level.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'_'|b'-'))
 }
 
-fn build(http: &Client, base: &Url, key: &str, mut body: Value, effort: Option<&str>) -> Result<Request> {
+fn build(http: &Client, base: &Url, key: &str, mut body: Value, generation: Generation<'_>) -> Result<Request> {
     validate(base, key)?;
-    if let Some(level) = effort {
+    if generation.stream { body["stream"] = json!(true); }
+    if let Some(mode) = generation.mode {
+        ensure!(valid_effort(mode), "Unsupported thinking mode.");
+        body["reasoning_mode"] = json!(mode);
+    }
+    if let Some(level) = generation.effort {
         ensure!(valid_effort(level), "Unsupported thinking effort.");
         body["reasoning_effort"] = json!(level);
     }
@@ -131,7 +155,7 @@ pub(super) fn selection(
     key: &str,
     model: &str,
     parts: &[AiInputPart],
-    effort: Option<&str>,
+    generation: Generation<'_>,
 ) -> Result<Request> {
     let content: Vec<_> = parts
         .iter()
@@ -155,7 +179,7 @@ pub(super) fn selection(
         json!({"model":model,"max_tokens":4096,"messages":[
             {"role":"system","content":INSTRUCTIONS},{"role":"user","content":content}
         ]}),
-        effort,
+        generation,
     )
 }
 
@@ -167,7 +191,7 @@ pub(super) fn agent_request(
     input: &[Value],
     tools: &[Value],
     require_tool: bool,
-    effort: Option<&str>,
+    generation: Generation<'_>,
 ) -> Result<Request> {
     let mut messages = Vec::new();
     for item in input {
@@ -201,7 +225,7 @@ pub(super) fn agent_request(
     } else {
         ensure!(!require_tool, "This request has no available tools.");
     }
-    build(http, base, key, body, effort)
+    build(http, base, key, body, generation)
 }
 
 fn choice(bytes: &[u8]) -> Result<Value> {
@@ -276,10 +300,16 @@ pub(super) fn turn(bytes: &[u8], tools: &[Value], require_tool: bool) -> Result<
             arguments: arguments.to_owned(),
         });
     }
-    Ok(AiAgentTurn::Calls {
-        calls,
-        replay: vec![json!({"role":"assistant","tool_calls":replay})],
-    })
+    let mut assistant = json!({"role":"assistant","tool_calls":replay});
+    if let Some(content) = reply["message"]["content"].as_str() {
+        assistant["content"] = json!(content);
+    }
+    if let Some(token) = reply["message"].get("replay_state").filter(|v| !v.is_null()) {
+        ensure!(token.as_str().is_some_and(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit())),
+            "AI tool interaction failed. Ask again.");
+        assistant["replay_state"] = token.clone();
+    }
+    Ok(AiAgentTurn::Calls {calls, replay:vec![assistant]})
 }
 
 #[cfg(test)]
@@ -334,7 +364,7 @@ mod tests {
         assert!(payload.get("reasoning_effort").is_none());
         let adjusted = provider.request_parts(&http, &base, "general", &key, &parts, Some("medium"))?;
         assert_eq!(body(&adjusted)["reasoning_effort"], "medium");
-        for unsupported in ["auto", "max", ""] {
+        for unsupported in ["BAD", "max?", ""] {
             assert!(provider.request_parts(&http, &base, "general", &key, &parts, Some(unsupported)).is_err());
         }
         assert!(!payload.to_string().contains(&key));
@@ -350,11 +380,11 @@ mod tests {
                 &key,
                 "general",
                 &parts,
-                None
+                Generation::default()
             )
             .is_err()
         );
-        assert!(selection(&http, &base, "not-a-session", "general", &parts, None).is_err());
+        assert!(selection(&http, &base, "not-a-session", "general", &parts, Generation::default()).is_err());
         assert!(
             AiProvider::OpenAi
                 .request_parts(&http, &base, "general", &key, &parts, None)
@@ -388,7 +418,7 @@ mod tests {
         let adjustable = live(&quota).available_model(AiProvider::ManagedDeepseek, "basic")?;
         adjustable.check_effort(Some("high"))?;
         assert!(adjustable.check_effort(Some("medium")).is_err());
-        assert!(adjustable.check_effort(Some("max")).is_err());
+        adjustable.check_effort(Some("max"))?;
         assert!(basic.check_chunks(&chunks[..1]).is_ok());
         assert!(basic.check_chunks(&chunks).is_err());
         assert!(basic.require_tools().is_err());
@@ -450,7 +480,7 @@ mod tests {
         let tools = [
             json!({"type":"function","name":"search_files","description":"Search an approved chat","parameters":{"type":"object"}}),
         ];
-        let model = json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","tool_calls":[
+        let model = json!({"choices":[{"finish_reason":"tool_calls","message":{"role":"assistant","replay_state":"0123456789abcdef0123456789abcdef","tool_calls":[
             {"id":"tc1","type":"function","index":0,"function":{"name":"search_files","arguments":"{}"}}
         ]}}]});
         let encoded = serde_json::to_vec(&model)?;
@@ -469,10 +499,13 @@ mod tests {
             &replay,
             &tools,
             false,
-            Some("high"),
+            Generation {effort:Some("high"), mode:Some("standard"), stream:true},
         )?;
         let payload = body(&request);
         assert_eq!(payload["reasoning_effort"], "high");
+        assert_eq!(payload["reasoning_mode"], "standard");
+        assert_eq!(payload["stream"], true);
+        assert_eq!(payload["messages"][0]["replay_state"], "0123456789abcdef0123456789abcdef");
         assert_eq!(
             payload["messages"][0]["tool_calls"][0]["function"]["name"],
             "search_files"

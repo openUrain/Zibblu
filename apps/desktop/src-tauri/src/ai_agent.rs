@@ -33,6 +33,7 @@ pub(crate) async fn ai_start_agent(
 ) -> CommandResult<SentPrompt> {
     let client = state.client().await?;
     let conversation = state.ai.lock().expect("AI state").view(view)?.conversation;
+    if conversation == ZIBBLU_ASSISTANT { return Err(anyhow::anyhow!("Open a normal chat to ask an AI assistant").into()); }
     ensure_normal_chat_window(&window, conversation)?;
     ensure_available(&state, &client, conversation, conversation).await?;
     let prompt = prompt.trim().to_owned();
@@ -57,6 +58,7 @@ pub(crate) async fn ai_start_agent(
             prompt,
             task: AiTask::Agent,
             effort: None,
+            mode: None,
             authorized_chats: Vec::new(),
             message_seqs: Vec::new(),
             messages: Vec::new(),
@@ -72,12 +74,12 @@ pub(crate) struct BuiltinSelection {
     provider: AiProvider,
     model: String,
     effort: Option<String>,
+    mode: Option<String>,
 }
 
 #[derive(Serialize)]
 pub(crate) struct BuiltinModel {
     selection: BuiltinSelection,
-    web_search: bool,
 }
 
 fn validate_model(model: &str) -> Result<()> {
@@ -98,6 +100,7 @@ fn current_selection(profile: &Path, configured: &[StoredAssistant]) -> Result<O
         provider: entry.info.provider,
         model: entry.info.model.clone(),
         effort: None,
+        mode: None,
     })))
 }
 
@@ -120,14 +123,25 @@ pub(crate) async fn ai_builtin_model(
     state: State<'_, Desktop>,
     window: WebviewWindow,
     selection: Option<BuiltinSelection>,
+    owner: Option<Uuid>,
 ) -> CommandResult<Option<BuiltinModel>> {
     ensure_normal_chat_window(&window, ZIBBLU_ASSISTANT)?;
     let client = state.client().await?;
     if let Some(next) = selection.as_ref() {
+        if owner != Some(client.user.id) {
+            return Err(anyhow::anyhow!("The sign-in state changed.").into());
+        }
         next.provider.gateway_url()?;
         crate::ai_terms::require_accepted(state.data_dir())?;
-        let live = zibblu_core::AiQuota::load(platform_session(&client)?).await?;
-        live.model_for(next.provider, next.model.trim())?.check_effort(next.effort.as_deref())?;
+        platform_session(&client)?;
+        for value in [next.effort.as_ref(),next.mode.as_ref()].into_iter().flatten() {
+            if value.is_empty() || value.len() > 32 || !value.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_')) {
+                return Err(anyhow::anyhow!("Unsupported thinking mode.").into());
+            }
+        }
+        if let Some(model) = state.ai.lock().expect("AI state").cached_model(&client,next.provider,next.model.trim()) {
+            model.generation(next.effort.as_deref(),next.mode.as_deref())?;
+        }
         if !Arc::ptr_eq(&client, &state.client().await?) {
             return Err(anyhow::anyhow!("The sign-in state changed.").into());
         }
@@ -150,10 +164,9 @@ pub(crate) async fn ai_builtin_model(
         let mut file = tempfile::NamedTempFile::new_in(client.profile_dir()).map_err(anyhow::Error::from)?;
         serde_json::to_writer(file.as_file_mut(), &selection).map_err(anyhow::Error::from)?;
         file.persist(&path).map_err(|_| anyhow::anyhow!("Could not save assistant settings"))?;
-        if saving { let _ = window.app_handle().emit("zibblu-builtin-settings", ()); }
+        if saving { let _ = window.app_handle().emit("zibblu-builtin-settings", window.label()); }
     }
-    let web_search = selection.provider.supports_web_search();
-    Ok(Some(BuiltinModel { selection, web_search }))
+    Ok(Some(BuiltinModel { selection }))
 }
 
 #[cfg(test)]
@@ -161,7 +174,7 @@ pub(crate) async fn ai_builtin_model(
 fn builtin_family_does_not_create_a_separate_mention_or_replace_a_key() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let saved = BuiltinSelection {
-        provider: AiProvider::ManagedGemini, model: "general".to_owned(), effort: None,
+        provider: AiProvider::ManagedGemini, model: "general".to_owned(), effort: None, mode: None,
     };
     fs::write(dir.path().join(BUILTIN_SETTINGS), serde_json::to_vec(&saved)?)?;
     assert!(load_assistants(dir.path())?.is_empty());
@@ -232,6 +245,8 @@ pub(crate) async fn ai_start_builtin(
     prompt: String,
     conversations: Option<Vec<Uuid>>,
     web_search: Option<bool>,
+    local: Option<LocalSelection>,
+    owner: Uuid,
 ) -> CommandResult<SentPrompt> {
     ensure_normal_chat_window(&window, ZIBBLU_ASSISTANT)?;
     let client = state.client().await?;
@@ -252,10 +267,19 @@ pub(crate) async fn ai_start_builtin(
     crate::ai_terms::require_accepted(state.data_dir())?;
     platform_session(&client)?;
     let access = client.ai_access().await?;
+    if client.user.id != owner {return Err(anyhow::anyhow!("The sign-in state changed.").into())}
     let requested_chats = conversations.unwrap_or_default();
-    if web_search && !requested_chats.is_empty() {
+    if web_search && (!requested_chats.is_empty() || local.is_some()) {
         return Err(anyhow::anyhow!("Web search cannot include chats or files.").into());
     }
+    let files = if let Some(selected) = &local {
+        access.require(AiData::Attachments)?;
+        let mut ai = state.ai.lock().expect("AI state");
+        if ai.view(selected.view)?.conversation != ZIBBLU_ASSISTANT || selected.files.is_empty() {
+            return Err(anyhow::anyhow!("Open a new AI request").into());
+        }
+        select_files(ai.draft(selected.view,selected.draft)?,selected.files.clone())?
+    } else {Vec::new()};
     let authorized_chats = if requested_chats.is_empty() {
         Vec::new()
     } else {
@@ -270,20 +294,28 @@ pub(crate) async fn ai_start_builtin(
         }
         resolved
     };
-    start_ai_job(app, &state, client, Approval {
+    let sent = start_ai_job(app, &state, client, Approval {
         access,
         id: Uuid::new_v4(),
         conversation_id: ZIBBLU_ASSISTANT,
         assistant,
         prompt,
-        task: if web_search { AiTask::WebSearch } else { AiTask::Agent },
+        task: if web_search { AiTask::WebSearch } else if !files.is_empty() && authorized_chats.is_empty() { AiTask::Selected } else { AiTask::Agent },
         effort: if web_search { None } else { selection.effort },
+        mode: if web_search { None } else { selection.mode },
         authorized_chats,
         message_seqs: Vec::new(),
         messages: Vec::new(),
-        files: Vec::new(),
+        files,
         attachments: Vec::new(),
-    }).await
+    }).await?;
+    if let Some(selected) = local {
+        let mut ai = state.ai.lock().expect("AI state");
+        if let Ok(active) = ai.view(selected.view) && active.draft.as_ref().is_some_and(|d|d.id==selected.draft) {
+            active.draft = None;
+        }
+    }
+    Ok(sent)
 }
 
 pub(super) fn validate_web_search(approved: &Approval) -> Result<()> {
@@ -294,17 +326,17 @@ pub(super) fn validate_web_search(approved: &Approval) -> Result<()> {
             && approved.messages.is_empty() && approved.files.is_empty() && approved.attachments.is_empty(),
         "Web search cannot include chats or files."
     );
-    ensure!(assistant.provider.supports_web_search(),
+    ensure!(assistant.provider.is_managed(),
         "Web search is unavailable for this model.");
     Ok(())
 }
 
 fn ensure_builtin_destination(
-    profile: &Path, configured: &[StoredAssistant], provider: AiProvider, model: &str, task: AiTask, effort: Option<&str>,
+    profile: &Path, configured: &[StoredAssistant], provider: AiProvider, model: &str, task: AiTask, effort: Option<&str>, mode: Option<&str>,
 ) -> Result<()> {
     ensure!(current_selection(profile, configured)?
         .is_some_and(|selected| selected.provider == provider && selected.model == model
-            && (task == AiTask::WebSearch || selected.effort.as_deref() == effort)),
+            && (task == AiTask::WebSearch || selected.effort.as_deref() == effort && selected.mode.as_deref() == mode)),
         "The provider settings changed. Review the new destination.");
     Ok(())
 }
@@ -483,7 +515,7 @@ pub(super) fn ensure_assistant_unchanged(client: &Client, approved: &Approval) -
     assistant.provider.gateway_url()?;
     if builtin {
         return ensure_builtin_destination(client.profile_dir(), &configured, assistant.provider,
-            &assistant.model, approved.task, approved.effort.as_deref());
+            &assistant.model, approved.task, approved.effort.as_deref(), approved.mode.as_deref());
     }
     ensure!(configured.into_iter().any(|stored|
         stored.info.provider==assistant.provider && stored.info.model==assistant.model &&
@@ -499,11 +531,11 @@ fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> 
 }
 
 fn tools(builtin: bool, has_authorized_chats: bool, access: &AiAccess, prompt: &str) -> Vec<Value> {
-    let allow_chat = !builtin || has_authorized_chats;
     let id =
         json!({"number": {"type": "integer", "description": "Source number returned by search"}});
     let search = json!({
-        "chat": {"type": "string", "description": "Exact approved chat name, or omit for the current or sole attached chat"},
+        "chat": {"type": "string", "description": "Exact attached or resolved chat name. Otherwise omit this field."},
+        "scope": {"type": "string", "enum": ["current","all"], "description": "Current chat by default in ordinary chats. Use all only when the question needs other authorized chats. Attached chats always narrow the scope."},
         "query": {"type": "string", "description": "Use a few selective keywords. Empty for nearby or time-filtered results."},
         "sender": {"type": "string", "description": "Exact sender handle"},
         "period": {"type": "string", "enum": ["today", "yesterday", "day_before_yesterday", "this_week", "last_week", "latest"], "description": "Device-local calendar period. Latest searches without a date filter, newest first."},
@@ -543,12 +575,12 @@ fn tools(builtin: bool, has_authorized_chats: bool, access: &AiAccess, prompt: &
             &["number"],
         ),
     ];
-    definitions.retain(|item| allow_chat && match item["name"].as_str() {
+    definitions.retain(|item| match item["name"].as_str() {
         Some("search_messages" | "read_messages") => access.messages,
         Some("search_files" | "read_file" | "view_image") => access.attachments,
         _ => false,
     });
-    let can_name_chat = !builtin && access.can_search() && (access.contacts || access.groups);
+    let can_name_chat = (!builtin || !has_authorized_chats) && access.can_search() && (access.contacts || access.groups);
     for (enabled, name, description) in [
         (can_name_chat, "request_chat", "Resolve one other ordinary chat explicitly named by the user, e.g. chat \"Project\" or 会话「项目」. Use the exact name without delimiters."),
         (access.contacts, "lookup_contact", "Look up one contact explicitly named by the user. Returns their public name and handle."),
@@ -608,7 +640,10 @@ impl DirectoryUse {
         let job = state.jobs.get_mut(&job_id).context("The task has ended.")?;
         ensure!(!job.cancelled.load(Ordering::Acquire), AiCancelledError);
         job.targets.insert(id);
-        if !self.chats.contains(&id) { self.chats.push(id); }
+        if !self.chats.contains(&id) {
+            ensure!(self.chats.len() < 17,"The task reached its retrieval limit. Ask a narrower question.");
+            self.chats.push(id);
+        }
         Ok(())
     }
 }
@@ -623,7 +658,7 @@ async fn lookup(
     let scope = match operation {
         "lookup_contact" => AiDirectoryScope::Contact(name),
         "lookup_group" => AiDirectoryScope::Group(name),
-        "request_chat" if approved.conversation_id != ZIBBLU_ASSISTANT => AiDirectoryScope::NamedChat(name),
+        "request_chat" if approved.authorized_chats.is_empty() => AiDirectoryScope::NamedChat(name),
         _ => return Ok(unavailable),
     };
     let directory = client.ai_directory(&approved.access, scope).await?;
@@ -773,17 +808,20 @@ pub(super) async fn execute(
     let base = provider.gateway_url()?;
     let model = &approved.assistant.info.model;
     let desktop = app.state::<Desktop>();
-    let definitions = tools(builtin, !approved.authorized_chats.is_empty(), &approved.access, &approved.prompt);
-    if let Some(model) = platform.filter(|_| !definitions.is_empty()) {
-        model.require_tools()?;
-    }
+    let live = platform.context("This model is no longer available. Refresh the model list.")?;
+    let generation = live.generation(approved.effort.as_deref(),approved.mode.as_deref())?;
+    let definitions = if live.require_tools().is_ok() {
+        tools(builtin, !approved.authorized_chats.is_empty(), &approved.access, &approved.prompt)
+    } else { Vec::new() };
     let now = Local::now();
     let zone = device_time_zone();
     let current_time = display_time(&Local, now.timestamp_millis())?;
-    let builtin_scope_note = if !builtin {
-        "Search the current chat if the question concerns it.".to_owned()
+    let builtin_scope_note = if definitions.is_empty() {
+        "No retrieval tools are available for this model or data permission. Do not claim to have searched. If retrieval is needed explain this limitation.".to_owned()
+    } else if !builtin {
+        "Answer general questions directly. Omit chat to search the current ordinary chat. Use scope=all only if this question needs other authorized ordinary chats.".to_owned()
     } else if approved.authorized_chats.is_empty() {
-        "This is a local assistant with no ordinary chats attached to this question. Answer general questions directly. If the user asks about messages or files in a chat, tell them to attach that ordinary chat in the composer first.".to_owned()
+        "Answer general questions directly. Only if needed for this question, search relevant items across authorized ordinary chats. No manual attachment is required. Omit chat for a broad search.".to_owned()
     } else {
         let names = serde_json::to_string(
             &approved.authorized_chats.iter().map(|chat| &chat.name).collect::<Vec<_>>(),
@@ -801,6 +839,12 @@ pub(super) async fn execute(
         json!({"role":"system","content": builtin_scope_note}),
         json!({"role":"user","content": approved.prompt}),
     ];
+    if !approved.files.is_empty() {
+        // Explicit files plus attached chats. Reduce the files once so later
+        // retrieval turns never resend the raw document or images.
+        let evidence = execute_ai_job(platform,app,client,job,approved,key,cancelled,notify,cancel_rx).await?;
+        input.push(json!({"role":"user","content":json!({"quoted_file_analysis":evidence}).to_string()}));
+    }
     let mut retrieved = Vec::<Retrieved>::new();
     let mut granted = HashMap::<String, Uuid>::new();
     if builtin {
@@ -810,6 +854,7 @@ pub(super) async fn execute(
     }
     let mut requested = HashSet::new();
     let mut used = DirectoryUse::default();
+    let mut searched = false;
     let mut calls_used = 0;
     let mut attachment_requests = 0;
     let mut call_ids = HashSet::new();
@@ -824,11 +869,7 @@ pub(super) async fn execute(
             app,
             job,
             origin,
-            if calls_used == 0 && !definitions.is_empty() {
-                "searching"
-            } else {
-                "generating"
-            },
+            "generating",
             String::new(),
             None,
         );
@@ -836,7 +877,7 @@ pub(super) async fn execute(
         let turn = run_with_cancel(
             cancel_rx,
             cancelled,
-            provider.agent_turn(&base, model, key, &input, &definitions, false, approved.effort.as_deref()),
+            provider.agent_turn(&base, model, key, &input, &definitions, false, generation, stream_text(app,job,origin)),
         )
         .await?;
         let (calls, replay) = match turn {
@@ -847,6 +888,11 @@ pub(super) async fn execute(
                     ensure_available(&desktop, client, origin, chat.id).await?;
                 }
                 verify_retrieved(&desktop, client, approved, &used, &retrieved).await?;
+                if searched && retrieved.is_empty() && approved.files.is_empty() {
+                    let message = desktop.app_language().unwrap_or_default()
+                        .text("No matches were found in the authorized chats.", "在已授权的普通聊天中没有找到匹配内容。");
+                    return Ok((message.to_owned(), Vec::new()));
+                }
                 let mut sources = Vec::new();
                 for candidate in text
                     .split('[')
@@ -865,6 +911,7 @@ pub(super) async fn execute(
             }
             AiAgentTurn::Calls { calls, replay } => (calls, replay),
         };
+        update_job_status(app,job,origin,"searching",String::new(),None);
         calls_used += calls.len();
         ensure!(
             calls_used <= MAX_CALLS,
@@ -881,7 +928,7 @@ pub(super) async fn execute(
             verify_retrieved(&desktop, client, approved, &used, &retrieved).await?;
             let output = match call.name.as_str() {
                 "request_chat" | "lookup_contact" | "lookup_group" => {
-                    let request: RequestArgument = serde_json::from_str(&call.arguments)?;
+                    let request: RequestArgument = serde_json::from_str(&call.arguments).context("Invalid model arguments")?;
                     let name = request.name.trim().to_lowercase();
                     if !requested.insert((call.name.clone(), name)) {
                         json!({"status": "unavailable"})
@@ -890,32 +937,32 @@ pub(super) async fn execute(
                     }
                 }
                 "search_messages" | "search_files" => {
-                    let mut args: Value = serde_json::from_str(&call.arguments)?;
-                    let name = args
-                        .as_object_mut()
-                        .context("Invalid search arguments.")?
-                        .remove("chat");
-                    let conversation = if let Some(name) = name {
-                        let name = name
-                            .as_str()
-                            .context("Invalid chat name.")?
-                            .trim()
-                            .to_lowercase();
-                        granted
-                            .get(&name)
-                            .copied()
-                            .context("This other chat was not authorized.")?
-                    } else if builtin {
-                        match approved.authorized_chats.as_slice() {
-                            [single] => single.id,
-                            [] => bail!("No ordinary chat was attached to this request."),
-                            _ => bail!("Specify one of the attached ordinary chats to search."),
-                        }
-                    } else {
-                        origin
+                    let mut args: Value = serde_json::from_str(&call.arguments).context("Invalid model arguments")?;
+                    let args_map = args.as_object_mut().context("Invalid model arguments")?;
+                    args_map.retain(|_,value| !value.is_null());
+                    let name = args_map.remove("chat").map(|v| v.as_str().map(|s|s.trim().to_lowercase())
+                        .context("Invalid model arguments")).transpose()?.filter(|s|!s.is_empty());
+                    let all = match args_map.remove("scope").as_ref().map(Value::as_str) {
+                        Some(Some("all")) => true,
+                        None | Some(Some("current")) => false,
+                        _ => bail!("Invalid model arguments"),
                     };
-                    ensure_available(&desktop, client, origin, conversation).await?;
-                    let args_map = args.as_object_mut().context("Invalid search arguments.")?;
+                    let mut targets = if let Some(name) = name {
+                        if let Some(id) = granted.get(&name) {
+                            Some(vec![*id])
+                        } else if !builtin && matches!(name.as_str(),"current"|"this chat"|"当前会话"|"当前聊天") {
+                            Some(vec![origin])
+                        } else {
+                            // An unknown name must never silently broaden a search.
+                            Some(Vec::new())
+                        }
+                    } else if !approved.authorized_chats.is_empty() {
+                        Some(approved.authorized_chats.iter().map(|chat|chat.id).collect())
+                    } else if !builtin && !all {
+                        Some(vec![origin])
+                    } else {
+                        None
+                    };
                     let period = args_map.remove("period").filter(|value| !value.is_null()).map(serde_json::from_value).transpose()?;
                     let mut local_date = |key| {
                         args_map.remove(key).filter(|value| !value.is_null()).map(|value| {
@@ -925,29 +972,25 @@ pub(super) async fn execute(
                     };
                     let from = local_date("from_date")?;
                     let to = local_date("to_date")?;
-                    let mut search: AiSearch = serde_json::from_value(args)?;
+                    let mut search: AiSearch = serde_json::from_value(args).context("Invalid model arguments")?;
                     (search.since, search.until) = search_bounds(&now, period, from, to)?;
                     search.files_only = call.name == "search_files";
                     if let Some(number) = search.near {
-                        search.near = Some(
-                            retrieved
-                                .iter()
-                                .find(|item| {
-                                    item.source.number as i64 == number
-                                        && item.source.conversation_id == conversation
-                                })
-                                .context("Unknown source number.")?
-                                .source
-                                .seq,
-                        );
+                        let reference = retrieved.iter().find(|item| item.source.number as i64 == number)
+                            .context("Unknown source number.")?;
+                        targets = Some(vec![reference.source.conversation_id]);
+                        search.near = Some(reference.source.seq);
                     }
-                    update_job_status(app, job, origin, "searching", String::new(), None);
                     let file_search = search.files_only;
-                    let messages = client
-                        .read_ai_context(&approved.access, conversation, AiScope::Search(search))
-                        .await?;
+                    let lobby = desktop.private.lock().await.clone();
+                    let ordinary = |id| !lobby.as_ref().is_some_and(|room| room.has_active_conversation(id));
+                    let messages = run_with_cancel(cancel_rx, cancelled,
+                        client.search_ai_context(&approved.access,search,targets.as_deref(),ordinary,
+                            |id| used.track_chat(&desktop,job,id))).await?;
+                    searched = true;
                     let mut results = Vec::new();
                     for message in messages {
+                        let conversation = message.conversation_id;
                         let attachment = if file_search {
                             message.attachment
                         } else {
@@ -987,10 +1030,10 @@ pub(super) async fn execute(
                                 "truncated":snippet.len() < text.len(), "text":snippet}));
                         }
                     }
-                    json!({"result_limit": 8, "results": results})
+                    json!({"status":if results.is_empty() {"no_matches"} else {"ok"},"result_limit": 8, "results": results})
                 }
                 "read_messages" | "read_file" | "view_image" => {
-                    let args: SourceArgument = serde_json::from_str(&call.arguments)?;
+                    let args: SourceArgument = serde_json::from_str(&call.arguments).context("Invalid model arguments")?;
                     let item = retrieved
                         .iter()
                         .find(|item| item.source.number == args.number)
@@ -1045,8 +1088,18 @@ pub(super) async fn execute(
                             "Analyze the attached material for this question. Use only evidence from this material. {}",
                             approved.prompt
                         );
-                        let chunks =
-                            build_chunked_requests(&task, &[], &[], &[extracted])?.requests;
+                        let recheck = || async {
+                            verify_retrieved(&desktop, client, approved, &used, &retrieved).await?;
+                            client.ensure_ai_authorized(
+                                conversation, &[item.source.seq], &[(item.source.seq, file.clone())],
+                            ).await?;
+                            ensure_available(&desktop, client, origin, conversation).await?;
+                            ensure_assistant_unchanged(client,approved)?;
+                            crate::ai_terms::require_accepted(desktop.data_dir())
+                        };
+                        if matches!(extracted,ExtractedAttachment::Document{..}) { recheck().await?; }
+                        let resolved = run_with_cancel(cancel_rx,cancelled,extracted.resolve(live,key)).await?;
+                        let chunks = build_chunked_requests(&task, &[], &[], &resolved)?.requests;
                         if let Some(model) = platform {
                             model.check_chunks(&chunks)?;
                         }
@@ -1058,16 +1111,10 @@ pub(super) async fn execute(
                         let analysis = send_chunks(
                             chunks,
                             cancelled,
-                            || async {
-                                verify_retrieved(&desktop, client, approved, &used, &retrieved).await?;
-                                client.ensure_ai_authorized(
-                                    conversation, &[item.source.seq], &[(item.source.seq, file.clone())],
-                                ).await?;
-                                ensure_available(&desktop, client, origin, conversation).await
-                            },
+                            recheck,
                             |_, _, chunk| {
                                 let mut rx = cancel_rx.clone();
-                                let request = provider.answer_parts(&base, model, key, chunk, notify.clone(), approved.effort.as_deref());
+                                let request = provider.answer_parts(&base, model, key, chunk, notify.clone(), generation, |_| {});
                                 let data = desktop.data_dir();
                                 async move {
                                     crate::ai_terms::require_accepted(data)?;
@@ -1100,14 +1147,14 @@ mod time_tests {
             entry(AiProvider::ManagedOpenai, "gpt-5.4-mini"),
             entry(AiProvider::ManagedGrok, "grok-4.7"),
         ];
-        let check = |provider, model: &str| ensure_builtin_destination(profile.path(), &configured, provider, model, AiTask::WebSearch, None);
+        let check = |provider, model: &str| ensure_builtin_destination(profile.path(), &configured, provider, model, AiTask::WebSearch, None, None);
         check(AiProvider::ManagedOpenai, "gpt-5.4-mini")?;
         assert!(check(AiProvider::ManagedGrok, "grok-4.7").is_err());
         assert!(check(AiProvider::ManagedOpenai, "gpt-5.5").is_err());
-        let selected = BuiltinSelection { provider: AiProvider::ManagedGrok, model: "grok-4.7".into(), effort: Some("high".into()) };
+        let selected = BuiltinSelection { provider: AiProvider::ManagedGrok, model: "grok-4.7".into(), effort: Some("high".into()), mode: None };
         fs::write(profile.path().join(BUILTIN_SETTINGS), serde_json::to_vec(&selected)?)?;
         let verify = |level| ensure_builtin_destination(profile.path(), &configured,
-            AiProvider::ManagedGrok, "grok-4.7", AiTask::Agent, level);
+            AiProvider::ManagedGrok, "grok-4.7", AiTask::Agent, level, None);
         verify(Some("high"))?;
         assert!(verify(None).is_err());
         assert!(verify(Some("low")).is_err());
@@ -1138,16 +1185,17 @@ mod time_tests {
     }
 
     #[test]
-    fn grants_limit_tools_and_builtin_chat_scope_stays_fixed() {
+    fn grants_limit_tools_and_attachments_narrow_builtin_scope() {
         let mut access = AiAccess { revision: [Uuid::new_v4(), Uuid::new_v4()], messages: true,
             contacts: true, groups: true, attachments: true };
         for question in ["hello", "解释群论", "What is a contact lens?", "Compare the two groups", "Group work", "群「没有结尾"] {
-            assert!(tools(true, false, &access, question).is_empty(), "{question}");
+            let available = tools(true,false,&access,question);
+            assert!(available.iter().any(|item|item["name"]=="search_messages"));
+            assert!(!available.iter().any(|item|item["name"]=="request_chat" || item["name"]=="lookup_contact" || item["name"]=="lookup_group"));
         }
         for (question, expected) in [("查询群「项目组」", "lookup_group"), ("Contact @Alice", "lookup_contact")] {
             let selected = tools(true, false, &access, question);
-            assert_eq!(selected.len(), 1);
-            assert_eq!(selected[0]["name"], expected);
+            assert!(selected.iter().any(|item|item["name"]==expected));
         }
         let attached = tools(true, true, &access, "hello");
         assert!(attached.iter().any(|item| item["name"] == "search_messages"));
