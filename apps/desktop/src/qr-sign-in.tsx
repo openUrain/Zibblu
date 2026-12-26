@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, errorMessage } from "./api";
-import type { Session, User } from "./api";
+import type { QrLoginIdentity, Session } from "./api";
 import { t } from "./locale";
 import { QrContent } from "./qr";
 import type { SharedCode } from "./qr";
@@ -10,7 +10,7 @@ export function QrSignIn({ server, signedIn, busy, setBusy }: {
 }) {
   const [attempt, setAttempt] = useState(0);
   const [qr, setQr] = useState<{ id: string; server: string; code: SharedCode }>();
-  const [account, setAccount] = useState<User>();
+  const [account, setAccount] = useState<QrLoginIdentity>();
   const [failure, setFailure] = useState("");
 
   useEffect(() => {
@@ -72,7 +72,7 @@ export function QrSignIn({ server, signedIn, busy, setBusy }: {
       <p className="inline-error" role="alert">{failure}</p>
       <button className="button subtle" disabled={busy} onClick={() => setAttempt(current => current + 1)}>{t("Get a new code", "重新生成二维码")}</button>
     </> : account ? <div className="qr-content">
-      <strong>@{account.handle}</strong>
+      <strong dir="auto">{account.display_name?.trim() || t("Confirmed on your phone", "手机已确认")}</strong>
       <button className="button primary" disabled={busy} onClick={() => void finish()}>
         {busy ? t("Signing in…", "登录中…") : t("Confirm sign-in", "确认登录")}
       </button>

@@ -193,6 +193,10 @@ impl Client {
     }
 
     pub async fn qr_sign_in_user(address: &str, id: Uuid, key: &str) -> Result<Option<User>> {
+        Ok(Self::qr_sign_in_identity(address, id, key).await?.map(|identity| identity.user))
+    }
+
+    pub async fn qr_sign_in_identity(address: &str, id: Uuid, key: &str) -> Result<Option<QrLoginIdentity>> {
         let api = Api::new(address)?;
         Ok(api.json(api.request(Method::POST, &format!("/v2/qr-login/{id}/status")).json(&serde_json::json!({"key": key}))).await?)
     }

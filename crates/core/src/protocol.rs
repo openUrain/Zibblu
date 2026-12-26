@@ -79,6 +79,16 @@ pub struct QrLoginChallenge {
     pub expires_in: u64,
 }
 
+/// Keep id and handle at the top level for older clients. Only an approved
+/// challenge can return this account's display name.
+#[derive(Serialize, Deserialize)]
+pub struct QrLoginIdentity {
+    #[serde(flatten)]
+    pub user: User,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 pub struct QrLoginProof {
     pub key: String,

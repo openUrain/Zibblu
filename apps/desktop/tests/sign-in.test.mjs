@@ -23,9 +23,9 @@ test("a saved language choice is confirmed in the destination language before th
 });
 const home = "https://studio.example";
 const saved = [
-  { server: home, user: { id: "user1", handle: "Alex" } },
-  { server: home + "/", user: { id: "user2", handle: "Sky" } },
-  { server: home + ":8443", user: { id: "user1", handle: "Alex" } },
+  { server: home, user: { id: "user1", handle: "open_135791357" }, display_name: "Alex" },
+  { server: home + "/", user: { id: "user2", handle: "open_024680246" }, display_name: "小蓝" },
+  { server: home + ":8443", user: { id: "user1", handle: "open_135791357" }, display_name: "Alex" },
 ];
 
 test("only the current server switches from first sign-in to the account picker", () => {
@@ -38,10 +38,18 @@ test("only the current server switches from first sign-in to the account picker"
   assert.deepEqual(options.localAccounts, []);
   assert.notEqual(accountKey(saved[0]), accountKey(saved[2]));
   const html = renderToStaticMarkup(createElement(AccountPicker, { accounts: options.serverAccounts, official: home }));
-  assert.match(html, /Continue as Sky/);
+  assert.match(html, /Continue as 小蓝/);
+  assert.match(html, /<strong dir="auto">小蓝<\/strong>/);
   assert.match(html, /Forget Alex/);
   assert.match(html, /Add account/);
-  assert.doesNotMatch(html, /:8443|type="password"/);
+  assert.doesNotMatch(html, /:8443|type="password"|open_\d+/);
+});
+
+test("a legacy saved card without a nickname never falls back to its public ID", () => {
+  const account = { server: home, user: saved[0].user };
+  const html = renderToStaticMarkup(createElement(AccountPicker, { accounts: [account], official: home }));
+  assert.match(html, /Continue as Saved account/);
+  assert.doesNotMatch(html, /open_\d+/);
 });
 
 test("only Add account may suggest local identities, without any password field in the identity row", () => {

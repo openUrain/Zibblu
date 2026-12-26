@@ -213,6 +213,7 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
   }
 
   const name = result?.kind === "contact" ? displayName(result.user, remarks) : "";
+  const ownName = remarks[session.user.id]?.trim();
   return <Dialog title={t("Scan a QR code", "扫一扫")} mobilePage closeDisabled={busy} close={close}>
     <div className="qr-content">
       {camera && <video className="qr-camera" ref={video} muted playsInline />}
@@ -225,7 +226,9 @@ export function ScanQr({ session, close, contactFound, groupJoined, privateJoine
         {result.kind === "group" && <><Avatar seed={result.group.id} name={result.group.title} large />
           <strong>{result.group.title}</strong><p>{result.group.member_count}{t(" members · New messages only", " 位成员 · 仅接收新消息")}</p></>}
         {result.kind === "private" && <p>{t("Join this temporary private chat over the local network.", "通过局域网加入此临时私密聊天。")}</p>}
-        {result.kind === "login" && <p>{t(`Allow the computer to sign in as ${session.user.handle}?`, `允许这台电脑以 ${session.user.handle} 的身份登录？`)}</p>}
+        {result.kind === "login" && <p>{ownName
+          ? t(`Allow the computer to sign in as ${ownName}?`, `允许这台电脑以 ${ownName} 的身份登录？`)
+          : t("Allow the computer to sign in to this account?", "允许这台电脑登录当前账号？")}</p>}
         <button className="button primary" disabled={busy} onClick={() => void confirm()}>
           {busy ? t("Working…", "处理中…") : result.kind === "login" ? t("Approve sign-in", "确认登录")
             : result.kind === "contact" ? t("View profile", "查看资料") : result.kind === "private"

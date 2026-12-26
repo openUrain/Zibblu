@@ -60,6 +60,7 @@ async fn platform_sign_in_isolated_and_qr_is_one_use() -> Result<()> {
         .bind(token_hash).fetch_one(&db).await?;
     assert!(persistent);
 
+    phone.set_display_name("山茶".into()).await?;
     let (_, qr) = Client::start_qr_sign_in(&address, ClientPlatform::Linux).await?;
     assert!(
         Client::qr_sign_in_user(&address, qr.id, &qr.poll_key)
@@ -96,6 +97,11 @@ async fn platform_sign_in_isolated_and_qr_is_one_use() -> Result<()> {
             .await
             .is_err()
     );
+    let shown = Client::qr_sign_in_identity(&address, qr.id, &qr.poll_key)
+        .await?
+        .context("approval missing")?;
+    assert_eq!(shown.display_name.as_deref(), Some("山茶"));
+    assert_eq!(shown.user, windows.user);
     let account = Client::qr_sign_in_user(&address, qr.id, &qr.poll_key)
         .await?
         .context("approval missing")?;
