@@ -72,7 +72,7 @@
 - **Local-First 本地历史**：接收过的普通消息保存在设备本机 SQLite 资料中，离线时依然可以翻阅已有记录。
 - **可靠文件分享**：支持文件与文件夹传输、中断恢复以及下载完成后的 SHA-256 完整性校验。
 - **局域网私密聊天**：在允许的局域网内，经双方明确同意并与已验证设备建立加密文字直连；不经公网服务器中转，也不做隐式互联网回退。
-- **只读 AI 助手**　在官方服务使用已获平台授权的 openUrain 账号登录。使用 Zibblu 即同意 AI 条款，首次使用和「关于」可查阅。普通聊天输入 `@名称` 可就当前会话提问，用 `会话「项目组」` 点名其他普通会话，点加号可只发送所选内容。仅在主动提问时，AI 默认可按需读取普通聊天文字、附件、联系人公开资料和群资料。在各设备的「设置 → AI 助理 → AI 数据权限」可逐项撤销或恢复。自托管账号可在此管理本机检索索引，无法启用模型服务。局域网私密聊天始终排除。支持的联网搜索与对话共用 AI Gateway 周额度。
+- **只读 AI 助手**　在官方服务使用已获平台授权的 openUrain 账号登录。使用 Zibblu 即同意 AI 条款，首次使用和「关于」可查阅。新版说明展示后继续使用，普通聊天中的 `@名称` 和独立助手均可在你主动提问时按需检索已授权的普通会话。仍可点名会话、在独立助手中关联会话限制检索范围，或点加号选取消息和文件。默认授权范围包括普通聊天文字、附件、联系人公开资料和群资料。在各设备的「设置 → AI 助理 → AI 数据权限」可逐项撤销或恢复。自托管账号可在此管理本机检索索引，无法启用模型服务。局域网私密聊天始终排除。支持的联网搜索与对话共用 AI Gateway 周额度。
 
 <p align="center">
   <a href="assets/showcase/preview-assistant-slider-zh.png"><img src="assets/showcase/preview-assistant-slider-zh.png" width="420" alt="Zibblu 助手的思考强度滑块、放大镜和网页来源"></a>
@@ -110,7 +110,7 @@
 | **Android** | arm64-v8a（测试签名 APK） | [Zibblu_0.1.16_android-arm64-v8a-debug.apk](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/Zibblu_0.1.16_android-arm64-v8a-debug.apk) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.16) |
 | **iOS** | iOS 16.4+ · arm64（未签名 IPA） | [Zibblu_0.1.16_ios-arm64-unsigned.ipa](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/Zibblu_0.1.16_ios-arm64-unsigned.ipa) | [SHA256SUMS](https://github.com/openUrain/Zibblu/releases/download/v0.1.16/SHA256SUMS) | [GitHub Release](https://github.com/openUrain/Zibblu/releases/tag/v0.1.16) |
 
-此表只列已经发布的安装包。Windows 0.1.18 和其他平台 0.1.16 的功能可能与当前源码不同。请按对应行校验下载。当前 Windows 客户端优先使用 **openUrain 账号**，旧账号可选密码登录。自建服务器可通过服务器列表中的 **＋** 添加。
+此表只列已经发布的安装包。Windows 0.1.18 和其他平台 0.1.16 的功能可能与当前源码不同。请按对应行校验下载。当前源码中，官方服务显示 **openUrain 账号** 登录入口，已保存账号显示昵称。现有会话和扫码登录保留。通过服务器栏的 **＋** 添加自建服务器后可使用其密码登录。
 
 - **Windows**：安装程序尚未代码签名；如设备缺少 Microsoft WebView2，安装程序会按需引导安装。
 - **Linux**：在 Debian / Ubuntu amd64 上执行 `sudo apt install ./Zibblu_0.1.16_linux-amd64.deb` 安装。
