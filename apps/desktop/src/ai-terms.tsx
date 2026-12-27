@@ -4,16 +4,22 @@ import type { AiTerms } from "./ai-api";
 import { errorMessage } from "./api";
 import { Dialog } from "./common";
 import { appLanguage, t } from "./locale";
+import { windows } from "./platform";
 
 export const aiTermsLabel = () => t("AI terms and privacy", "AI 条款与隐私说明");
 
 let recording: Promise<void> | undefined;
 
+export async function noticeAccepted(language: ReturnType<typeof appLanguage>) {
+  await recording;
+  return (await ai.terms(language)).accepted;
+}
+
 export function useAiTerms() {
   const language = appLanguage();
   return useCallback(async () => {
-    await recording;
-    if (!(await ai.terms(language)).accepted) {
+    if (!await noticeAccepted(language)) {
+      if (windows) throw new Error(t("Run the current Windows installer interactively to enable AI.", "请打开当前版本的 Windows 安装包，完成安装后再使用 AI。"));
       throw new Error(t("Open the main Zibblu window to see the current data notice before using AI.", "请先在 Zibblu 主窗口查看本版数据说明。"));
     }
   }, [language]);
@@ -25,7 +31,6 @@ export function AiUseNotice() {
   const language = appLanguage();
   const [notice, setNotice] = useState<AiTerms>();
   const [failure, setFailure] = useState("");
-  const [reading, setReading] = useState(false);
   const [retry, setRetry] = useState(0);
   useEffect(() => {
     let active = true;
@@ -36,7 +41,7 @@ export function AiUseNotice() {
     return () => { active = false; };
   }, [language, retry]);
   useEffect(() => {
-    if (!notice || reading || failure) return;
+    if (!notice || failure) return;
     const record = (event: Event) => {
       if (recording || !event.isTrusted || document.hidden || !(event.target instanceof Element)) return;
       if (event.target.closest(".ai-use-notice, .ai-terms-dialog, .window-controls, [data-tauri-drag-region]")) return;
@@ -50,7 +55,7 @@ export function AiUseNotice() {
       document.removeEventListener("click", record, true);
       document.removeEventListener("input", record, true);
     };
-  }, [notice, reading, failure]);
+  }, [notice, failure]);
 
   if (!notice && !failure) return null;
   return <aside className="ai-use-notice" aria-live="polite">
@@ -58,11 +63,9 @@ export function AiUseNotice() {
       <span role="alert">{failure}</span>
       <button type="button" className="text-button" onClick={() => setRetry(value => value + 1)}>{t("Retry", "重试")}</button>
     </> : <>
-      <span>{t("By using Zibblu, you agree to its AI terms. When asked, AI can search across authorized ordinary chats and read files, contacts and groups. Revoke in Settings.",
-        "使用 Zibblu 即同意 AI 条款。仅在你提问时，AI 可跨会话检索已授权的普通聊天，按需读取附件、联系人和群资料。可在设置中撤销。")}</span>
-      <button type="button" className="text-button" onClick={() => setReading(true)}>{t("Read terms", "查看全文")}</button>
+      <span>{t("By using Zibblu, you agree to the AI terms in Settings → About. When asked, AI can search authorized ordinary chats, files, contacts and groups. Revoke access in Settings. Clear local copies of prompt attachments in Storage.",
+        "使用 Zibblu 即同意「设置 → 关于」中的 AI 条款。仅在你提问时，AI 可检索已授权的普通会话、附件、联系人和群资料。可在设置中撤销权限，在存储空间中清理提问附件的本机副本。")}</span>
     </>}
-    {reading && <AiTermsDialog close={() => setReading(false)} />}
   </aside>;
 }
 

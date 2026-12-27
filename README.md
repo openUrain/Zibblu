@@ -72,13 +72,9 @@
 - **Local-first history.** Ordinary messages received by a device are stored in its local SQLite profile, keeping saved conversations readable offline.
 - **Resumable, verified file sharing.** Send files and folders, resume interrupted downloads, and verify completed transfers with SHA-256 integrity checks.
 - **Private LAN chat.** Start a separate, consent-based, mutual-TLS encrypted text session directly between verified devices on an allowed local network—with no internet relay or silent fallback.
-- **Read-only AI.** Sign in to Zibblu Online with an authorized openUrain Account. Using Zibblu means you agree to the AI terms, available at first use and in About. In a chat, ask `@name` or open the standalone assistant. After you use the app with the updated notice shown, either assistant can search authorized ordinary chats when you ask a question. Attach specific chats in the standalone assistant to limit the search, or use **+** to share selected messages or files. AI can read relevant ordinary messages, attachments, public contact details and group information by default when you ask. Revoke or restore each category under **Settings → AI assistants → AI data access** on each device. Self-hosted accounts can manage the local index here but cannot enable AI services. Private LAN chats always stay out. Supported web searches share the AI Gateway weekly allowance.
+- **Read-only AI.** Sign in to Zibblu Online with an authorized openUrain Account. Windows Setup displays the full AI terms. Installation signifies agreement. Read the terms in **Settings → About**. In a chat, ask `@name` or open the standalone assistant. With the current terms accepted, either assistant can search authorized ordinary chats when you ask a question. Attach specific chats in the standalone assistant to limit the search, or use **+** to share selected messages or files. AI can read relevant ordinary messages, attachments, public contact details and group information by default when you ask. Revoke or restore each category under **Settings → AI assistants → AI data access** on each device. Self-hosted accounts can manage the local index here but cannot enable AI services. Private LAN chats always stay out. Supported web searches share the AI Gateway weekly allowance.
 
-<p align="center">
-  <a href="assets/showcase/preview-assistant-slider.png"><img src="assets/showcase/preview-assistant-slider.png" width="420" alt="Zibblu Assistant with the reasoning slider, search button and sources"></a>
-  <br>
-  <sub>Select the gauge to adjust reasoning effort. Turn on the magnifying glass to search the web for one question.</sub>
-</p>
+Reasoning is automatic. Select the magnifying glass to search the web for one question.
 
 ### Files and video editing on Windows
 

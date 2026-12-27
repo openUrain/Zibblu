@@ -1,6 +1,6 @@
 /* Use the same menu tokens as the native <select> in selector.css. */
 .app-menu, .signin-suggestions, .media-split-options,
-.builtin-model-popover, .builtin-effort-popover, .ai-mention-menu {
+.builtin-model-popover, .ai-mention-menu {
   color: var(--menu-text);
   background: var(--menu-panel);
   border: 1px solid var(--menu-border);

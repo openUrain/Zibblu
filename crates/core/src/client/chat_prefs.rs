@@ -471,6 +471,121 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(all(full_client, windows))]
+    #[tokio::test]
+    async fn prompt_cleanup_keeps_locked_copies_visible_for_retry_and_never_touches_unrelated_paths() -> Result<()> {
+        use crate::{AiLocalPrompt, AiPromptUpload, AiProvider, ZIBBLU_ASSISTANT};
+        use sha2::{Digest, Sha256};
+        use std::os::windows::fs::OpenOptionsExt;
+        let data = tempfile::tempdir()?;
+        let client = open_test_client(data.path(), Uuid::new_v4(), Uuid::new_v4(), false).await?;
+        seed_directory(&client, vec![]).await?;
+        let prompt = AiLocalPrompt {
+            id: Uuid::new_v4(), conversation_id: ZIBBLU_ASSISTANT, provider: AiProvider::ManagedOpenai,
+            prompt_text: "test".into(), created_at: 2000,
+        };
+        let bytes = b"document";
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        let upload = AiPromptUpload { name: "sample.txt", data: bytes, sha256: &hash, thumbnail: None };
+        client.insert_ai_prompt_with_items(&prompt, &[upload], &[]).await?;
+        let file = client.ai_prompt_history(ZIBBLU_ASSISTANT).await?[0].files[0].id;
+        let (_, path) = client.ai_prompt_file(ZIBBLU_ASSISTANT, prompt.id, file).await?;
+        let unrelated = path.with_file_name(format!("{}.bin", Uuid::new_v4()));
+        std::fs::write(&unrelated, b"untouched")?;
+        let lock = std::fs::OpenOptions::new().read(true).share_mode(1).open(&path)?;
+        assert!(client.clear_ai_prompt_items().await.is_err());
+        assert!(client.storage_stats(None).await?.ai_prompt_bytes > 0);
+        drop(lock);
+        client.clear_ai_prompt_items().await?;
+        assert!(!path.exists());
+        assert_eq!(client.storage_stats(None).await?.ai_prompt_bytes, 0);
+        assert_eq!(std::fs::read(unrelated)?, b"untouched");
+        Ok(())
+    }
+
+    #[cfg(full_client)]
+    #[tokio::test]
+    async fn prompt_items_survive_restart_are_scoped_and_can_be_cleared_without_the_question() -> Result<()> {
+        use crate::{AiLocalPrompt, AiLocalReply, AiPromptChat, AiPromptUpload, AiProvider, ZIBBLU_ASSISTANT};
+        use sha2::{Digest, Sha256};
+
+        let data = tempfile::tempdir()?;
+        let own = Uuid::new_v4();
+        let peer = Uuid::new_v4();
+        let device = Uuid::new_v4();
+        let client = open_test_client(data.path(), own, device, false).await?;
+        let chats = ["Z group", "A group"].map(|name| AiPromptChat { id: Uuid::new_v4(), name: name.into() });
+        seed_directory(&client, chats.iter().map(|c| make_conversation(c.id, 1000, false, own, peer)).collect()).await?;
+        let prompt = AiLocalPrompt {
+            id: Uuid::new_v4(), conversation_id: ZIBBLU_ASSISTANT, provider: AiProvider::ManagedOpenai,
+            prompt_text: "Which option?".into(), created_at: 2000,
+        };
+        let bytes = b"local-only-sample";
+        let hash = format!("{:x}", Sha256::digest(bytes));
+        let thumbnail = "data:image/png;base64,iVBORw0KGgo=";
+        let files = [
+            AiPromptUpload { name: "z.png", data: bytes, sha256: &hash, thumbnail: Some(thumbnail) },
+            AiPromptUpload { name: "a.txt", data: bytes, sha256: &hash, thumbnail: None },
+        ];
+        let entry = |id| AiLocalPrompt { id, ..prompt.clone() };
+        let bad = [AiPromptChat { id: Uuid::new_v4(), name: "unknown".into() }];
+        assert!(client.insert_ai_prompt_with_items(&prompt, &files, &bad).await.is_err());
+        assert!(client.list_ai_prompts(ZIBBLU_ASSISTANT).await?.is_empty());
+        client.insert_ai_prompt_with_items(&prompt, &files, &chats).await?;
+        client.insert_ai_prompt_with_items(&prompt, &files, &chats).await?;
+        let answer = AiLocalReply {
+            id: Uuid::new_v4(), prompt_id: prompt.id, conversation_id: ZIBBLU_ASSISTANT, provider: prompt.provider,
+            text: "Answer".into(), created_at: 3000, sources: Vec::new(), web_sources: Vec::new(),
+        };
+        assert!(client.insert_ai_reply(&client.ai_access().await?, &answer).await?);
+        client.close().await;
+        drop(client);
+
+        let client = open_test_client(data.path(), own, device, true).await?;
+        let history = client.ai_prompt_history(ZIBBLU_ASSISTANT).await?;
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].chats, chats);
+        assert_eq!(history[0].files.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["z.png", "a.txt"]);
+        let serialized = serde_json::to_string(&history)?;
+        assert!(!serialized.contains("local-only-sample") && !serialized.contains(thumbnail) && !serialized.contains(&hash));
+        let id = history[0].files[0].id;
+        assert_eq!(client.ai_prompt_thumbnail(ZIBBLU_ASSISTANT, prompt.id, id).await?.as_deref(), Some(thumbnail));
+        let (meta, payload) = client.ai_prompt_file(ZIBBLU_ASSISTANT, prompt.id, id).await?;
+        assert_eq!(meta.name, "z.png");
+        assert_eq!(std::fs::read(&payload)?, bytes);
+        assert_ne!(payload.file_name().unwrap(), "z.png");
+        assert!(client.ai_prompt_file(chats[0].id, prompt.id, id).await.is_err());
+        assert!(client.ai_prompt_file(ZIBBLU_ASSISTANT, Uuid::new_v4(), id).await.is_err());
+        let other = open_test_client(data.path(), peer, Uuid::new_v4(), false).await?;
+        assert!(other.ai_prompt_file(ZIBBLU_ASSISTANT, prompt.id, id).await.is_err());
+        assert!(other.ai_prompt_history(ZIBBLU_ASSISTANT).await?.is_empty());
+        assert!(client.storage_stats(None).await?.ai_prompt_bytes >= (bytes.len() * 2) as u64);
+        client.clear_ai_prompt_items().await?;
+        assert!(!payload.exists());
+        assert_eq!(client.storage_stats(None).await?.ai_prompt_bytes, 0);
+        assert!(client.ai_prompt_file(ZIBBLU_ASSISTANT, prompt.id, id).await.is_err());
+        assert!(client.ai_prompt_thumbnail(ZIBBLU_ASSISTANT, prompt.id, id).await?.is_none());
+        let history = client.ai_prompt_history(ZIBBLU_ASSISTANT).await?;
+        assert!(history[0].files.is_empty() && history[0].chats.is_empty());
+        assert_eq!(history[0].prompt, prompt);
+        assert_eq!(client.list_ai_replies(ZIBBLU_ASSISTANT).await?, [answer]);
+
+        let tags_only = entry(Uuid::new_v4());
+        client.insert_ai_prompt_with_items(&tags_only, &[], &chats).await?;
+        assert!(client.storage_stats(None).await?.ai_prompt_bytes > 0);
+        client.delete_ai_prompt(ZIBBLU_ASSISTANT, tags_only.id).await?;
+        assert_eq!(client.storage_stats(None).await?.ai_prompt_bytes, 0);
+        let with_files = entry(Uuid::new_v4());
+        client.insert_ai_prompt_with_items(&with_files, &files, &[]).await?;
+        client.delete_ai_prompt(ZIBBLU_ASSISTANT, with_files.id).await?;
+        assert_eq!(client.storage_stats(None).await?.ai_prompt_bytes, 0);
+        client.insert_ai_prompt_with_items(&entry(Uuid::new_v4()), &files, &chats).await?;
+        client.clear_assistant_history().await?;
+        assert_eq!(client.storage_stats(None).await?.ai_prompt_bytes, 0);
+        assert!(client.ai_prompt_history(ZIBBLU_ASSISTANT).await?.is_empty());
+        Ok(())
+    }
+
     #[cfg(full_client)]
     #[tokio::test]
     async fn private_ai_preview_falls_back_and_assistant_history_stays_local() -> Result<()> {

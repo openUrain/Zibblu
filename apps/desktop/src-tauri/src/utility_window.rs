@@ -91,6 +91,7 @@ pub(crate) fn allows(label: &str, command: &str) -> bool {
                 | "unbind_recovery_email"
                 | "storage_stats"
                 | "clear_cache"
+                | "clear_ai_prompt_items"
                 | "ai_terms"
                 | "ai_data_access"
                 | "ai_change_data_access"
@@ -585,6 +586,9 @@ mod tests {
         assert!(!allows(SERVER, "ai_change_data_access"));
         assert!(!allows(SETTINGS, "submit_server"));
         assert!(allows(SETTINGS, "storage_stats"));
+        assert!(allows(SETTINGS, "clear_ai_prompt_items"));
+        assert!(!allows(SETTINGS, "open_ai_prompt_file"));
+        assert!(!allows(SETTINGS, "ai_prompt_thumbnail"));
         assert!(allows(SETTINGS, "ai_platform_quota"));
         assert!(!allows(SERVER, "ai_platform_quota"));
         assert!(!allows(SETTINGS, "ai_start_agent"));

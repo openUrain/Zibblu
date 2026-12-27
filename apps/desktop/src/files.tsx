@@ -13,7 +13,7 @@ import { WorkspaceSearchField } from "./workspace-search";
 import { Selector } from "./selector";
 import { canViewFile, decimalSize, fileMark, splitFileName } from "./file-labels";
 
-export function FileIcon({ file }: { file: Attachment }) {
+export function FileIcon({ file }: { file: Pick<Attachment, "kind" | "name"> }) {
   const media = mediaKind(file);
   const [tone, mark] = file.kind === "folder" ? ["folder", ""] : media ? [media, ""] : fileMark(file.name);
   return <span className="file-icon" data-tone={tone} aria-hidden="true">
@@ -41,7 +41,7 @@ export function FileIcon({ file }: { file: Attachment }) {
   </span>;
 }
 
-function FileName({ name }: { name: string }) {
+export function FileName({ name }: { name: string }) {
   const [stem, extension] = splitFileName(name);
   return <span className="file-name" title={name} dir="ltr">
     <strong dir="auto">{stem}</strong>{extension && <strong>{extension}</strong>}

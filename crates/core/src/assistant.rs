@@ -185,6 +185,8 @@ pub(crate) async fn limited_body(mut response: reqwest::Response, limit: usize) 
             | "This document contains unsupported content." | "No readable content was found in the document."
             | "The document exceeds the processing limits." | "This document cannot be opened."
             | "The weekly AI limit has been reached." | "openUrain AI is paused."
+            | "Web search is unavailable for this model."
+            | "No verifiable web sources were returned." | "The provider did not run a web search."
             | "AI reply was interrupted. Usage may be pending." | "This AI request was already submitted."
             | "This model is no longer available. Refresh the model list." => error,
             _ => gateway::status_error(status.as_u16()),

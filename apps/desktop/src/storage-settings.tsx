@@ -202,25 +202,28 @@ function CleanupIllustration() {
   </svg>;
 }
 
-export function StorageSettings({ revision, loadStats, clearCache, ...props }: ConversationProps & {
+export function StorageSettings({ revision, loadStats, clearCache, clearAiPromptItems, ...props }: ConversationProps & {
   revision: number;
   loadStats: () => Promise<StorageStats>;
   clearCache: () => Promise<CacheCleanupReport>;
+  clearAiPromptItems: (owner: string) => Promise<void>;
 }) {
   const [stats, setStats] = useState<StorageStats>();
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState("");
-  const [confirming, setConfirming] = useState(false);
+  const [confirming, setConfirming] = useState<"cache" | "ai">();
+  const cleaningAi = confirming === "ai";
   const [clearing, setClearing] = useState(false);
   const [clearError, setClearError] = useState("");
-  const [cleanupReport, setCleanupReport] = useState<CacheCleanupReport>();
+  const [cleanupReport, setCleanupReport] = useState<CacheCleanupReport | "ai">();
   const cleanupStatus = useRef<HTMLParagraphElement>(null);
   useEffect(() => {
     // The clear button leaves the tab order when the last byte is gone.
-    if (cleanupReport && stats?.public_cache_and_temp_bytes === 0 && document.activeElement === document.body) {
+    if (cleanupReport && (cleanupReport === "ai" ? stats?.ai_prompt_bytes : stats?.public_cache_and_temp_bytes) === 0
+      && document.activeElement === document.body) {
       cleanupStatus.current?.focus({ preventScroll: true });
     }
-  }, [cleanupReport, stats?.public_cache_and_temp_bytes]);
+  }, [cleanupReport, stats?.public_cache_and_temp_bytes, stats?.ai_prompt_bytes]);
   const loadSeq = useRef(0);
   const loadStatsRef = useRef(loadStats);
   loadStatsRef.current = loadStats;
@@ -247,19 +250,22 @@ export function StorageSettings({ revision, loadStats, clearCache, ...props }: C
 
   useEffect(() => { void refreshStats(); }, [revision, refreshStats]);
 
-  async function runClearCache() {
-    if (clearing) return;
+  async function runCleanup() {
+    if (clearing || !confirming) return;
     setClearing(true);
     setClearError("");
     setCleanupReport(undefined);
     try {
-      const report = await clearCache();
+      const report = cleaningAi ? await clearAiPromptItems(props.ownId).then(() => "ai" as const) : await clearCache();
       if (!mounted.current) return;
-      setConfirming(false);
+      setConfirming(undefined);
       setCleanupReport(report);
       void refreshStats();
     } catch (error) {
-      if (mounted.current) setClearError(errorMessage(error));
+      if (mounted.current) {
+        setClearError(errorMessage(error));
+        if (cleaningAi) void refreshStats();
+      }
     } finally {
       if (mounted.current) setClearing(false);
     }
@@ -276,29 +282,45 @@ export function StorageSettings({ revision, loadStats, clearCache, ...props }: C
           <RefreshCw size={14} aria-hidden="true" />{t("Retry scan", "重新统计")}
         </button>
       </div>}
-      {stats && <StorageOverview stats={stats} confirm={() => { setClearError(""); setConfirming(true); }} />}
-      <p className="storage-status-line" role="status" ref={cleanupStatus} tabIndex={-1}>{cleanupReport && cleanupResult(cleanupReport)}</p>
+      {stats && <StorageOverview stats={stats} confirm={() => { setClearError(""); setConfirming("cache"); }} />}
+      {stats && <div className="storage-ai-items">
+        <div>
+          <strong>{t("AI prompt attachments", "AI 提问附件")}</strong>
+          <small>{t("Local copies, previews and chat cards", "本机副本、缩略图和会话名片")}</small>
+        </div>
+        <span>{size(stats.ai_prompt_bytes)}</span>
+        <button type="button" className="storage-clear-button" aria-haspopup="dialog"
+          aria-label={t("Clear AI prompt attachments", "清理 AI 提问附件")} disabled={!stats.ai_prompt_bytes}
+          onClick={() => { setClearError(""); setConfirming("ai"); }}>{t("Clear", "清理")}</button>
+      </div>}
+      <p className="storage-status-line" role="status" ref={cleanupStatus} tabIndex={-1}>
+        {cleanupReport === "ai" ? t("Cleared local attachments and chat cards.", "已清理本机的提问附件和会话名片。")
+          : cleanupReport && cleanupResult(cleanupReport)}
+      </p>
     </section>
     {!!stats?.volumes?.length && <section className="storage-disks" aria-label={t("Drives", "磁盘")}>
       {stats.volumes.map((volume, index) => <DiskUsage key={volume.name + index} volume={volume} />)}
     </section>}
     {stats && <ConversationUsage {...props} rows={stats.conversations} />}
-    {confirming && <Dialog className="storage-confirm" title={t("Clear cache?", "清理缓存？")}
-      closeDisabled={clearing} close={() => setConfirming(false)}>
+    {confirming && <Dialog className="storage-confirm" title={cleaningAi
+      ? t("Clear AI prompt attachments?", "清理 AI 提问附件？") : t("Clear cache?", "清理缓存？")}
+      closeDisabled={clearing} close={() => setConfirming(undefined)}>
       <div className="storage-confirm-body">
         <CleanupIllustration />
         <dl className="storage-scope">
           <dt>{t("Clear", "清理")}</dt>
-          <dd>{t("Unused cache and temporary files", "不再使用的缓存和临时文件")}</dd>
+          <dd>{cleaningAi ? t("All saved AI prompt copies, previews and chat cards for this account on this device",
+            "本机当前账号的全部提问附件副本、缩略图和会话名片") : t("Unused cache and temporary files", "不再使用的缓存和临时文件")}</dd>
           <dt>{t("Keep", "保留")}</dt>
-          <dd>{t("Chats, media, files and pending sends", "聊天记录、媒体、文件和待发内容")}</dd>
+          <dd>{cleaningAi ? t("Questions, answers, original files and chats", "提问文字、回答、原文件和聊天记录")
+            : t("Chats, media, files and pending sends", "聊天记录、媒体、文件和待发内容")}</dd>
         </dl>
         {clearError && <p className="inline-error" role="alert">{clearError}</p>}
         <div className="dialog-actions">
           <button className="button subtle" type="button" disabled={clearing}
-            onClick={() => setConfirming(false)}>{actions.cancel}</button>
+            onClick={() => setConfirming(undefined)}>{actions.cancel}</button>
           <button className="button primary" type="button" disabled={clearing} aria-busy={clearing}
-            onClick={() => void runClearCache()}>
+            onClick={() => void runCleanup()}>
             {clearing && <LoaderCircle size={15} aria-hidden="true" />}
             {clearing ? t("Clearing…", "清理中…") : clearError ? t("Retry cleanup", "重试清理") : t("Clear", "清理")}
           </button>

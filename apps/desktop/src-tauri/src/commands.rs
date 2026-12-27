@@ -31,6 +31,12 @@ enum SessionEnd {
     SwitchAccount,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum ViewedFile {
+    Message(Uuid, i64),
+    Prompt(Uuid, Uuid, Uuid),
+}
+
 pub(crate) struct Desktop {
     data: PathBuf,
     preferences: StdMutex<anyhow::Result<Preferences>>,
@@ -39,6 +45,7 @@ pub(crate) struct Desktop {
     session_workers: Mutex<Vec<tauri::async_runtime::JoinHandle<()>>>,
     pub(crate) ai: StdMutex<crate::ai::AiState>,
     pub(crate) ai_history: Mutex<()>,
+    pub(crate) ai_catalog: Mutex<()>,
     pub(crate) private: Mutex<Option<Arc<PrivateLobby>>>,
     pub(crate) discovery: StdMutex<DiscoveryStatus>,
     pub(crate) dismissed_rooms: DismissedRooms,
@@ -50,7 +57,7 @@ pub(crate) struct Desktop {
     attachment_offer: StdMutex<Option<(Uuid, Vec<PathBuf>)>>,
     file_handoff: Mutex<()>,
     open_files:
-        StdMutex<std::collections::HashMap<(Uuid, i64), Arc<crate::attachment_open::ReadOnlyCopy>>>,
+        StdMutex<std::collections::HashMap<ViewedFile, Arc<crate::attachment_open::ReadOnlyCopy>>>,
     pub(crate) drafts: crate::attachment_drafts::AttachmentDrafts,
     pub(crate) image_scope: std::sync::RwLock<Option<crate::image_viewer::ImageScope>>,
     pub(crate) video_exports: crate::video_edit::VideoExportRegistry,
@@ -77,7 +84,17 @@ impl Desktop {
         self.open_files
             .lock()
             .expect("open copies")
-            .retain(|(chat, n), _| *chat != conversation || seq.is_some_and(|s| s != *n));
+            .retain(|key, _| match key {
+                ViewedFile::Message(chat, n) => *chat != conversation || seq.is_some_and(|s| s != *n),
+                ViewedFile::Prompt(chat, ..) => *chat != conversation || seq.is_some(),
+            });
+    }
+
+    pub(crate) fn close_prompt_views(&self, target: Option<(Uuid, Uuid)>) {
+        self.open_files.lock().expect("open copies").retain(|key, _| match key {
+            ViewedFile::Message(..) => true,
+            ViewedFile::Prompt(chat, prompt, _) => target.is_some_and(|pair| pair != (*chat, *prompt)),
+        });
     }
 
     pub(crate) fn clear_open_files(&self) {
@@ -137,6 +154,7 @@ impl Desktop {
             session_workers: Mutex::new(Vec::new()),
             ai: StdMutex::default(),
             ai_history: Mutex::default(),
+            ai_catalog: Mutex::default(),
             private: Mutex::new(None),
             discovery: StdMutex::new(DiscoveryStatus::Starting),
             dismissed_rooms: DismissedRooms::default(),
@@ -1154,7 +1172,10 @@ pub(crate) async fn sync(app: AppHandle, state: State<'_, Desktop>) -> Result<Sy
             .open_files
             .lock()
             .expect("open copies")
-            .retain(|(_, seq), _| !update.recalled.contains(seq) && !update.deleted.contains(seq));
+            .retain(|key, _| match key {
+                ViewedFile::Message(_, seq) => !update.recalled.contains(seq) && !update.deleted.contains(seq),
+                ViewedFile::Prompt(..) => true,
+            });
     }
     crate::image_viewer::close_recalled(&app, &state, &update.recalled, &update.deleted);
     state.publish_history_revision(&app, update.revision);
@@ -2184,6 +2205,22 @@ enum FileAction {
     Share,
 }
 
+#[tauri::command]
+pub(crate) async fn open_ai_prompt_file(
+    window: WebviewWindow, state: State<'_, Desktop>, conversation: Uuid, prompt: Uuid, file: Uuid,
+) -> Result<()> {
+    if !crate::chat_window::window_allows_conversation(window.label(), conversation) {
+        return Err(anyhow!("This attachment is unavailable").into());
+    }
+    let _history = state.ai_history.lock().await;
+    let _handoff = state.file_handoff.lock().await;
+    let client = state.client().await?;
+    crate::ai::ensure_available(&state, &client, conversation, conversation).await?;
+    let (attachment, source) = client.ai_prompt_file(conversation, prompt, file).await?;
+    view_file_copy(&window, &state, client, &attachment, source,
+        ViewedFile::Prompt(conversation, prompt, file), FileAction::Open).await
+}
+
 async fn view_or_download(
     window: &WebviewWindow,
     state: &Desktop,
@@ -2203,6 +2240,15 @@ async fn view_or_download(
         }
         return Ok(Some(client.queue_managed_download(id).await?));
     };
+    view_file_copy(window, state, client, file, source,
+        ViewedFile::Message(origin.conversation_id, origin.seq), action).await?;
+    Ok(None)
+}
+
+async fn view_file_copy(
+    window: &WebviewWindow, state: &Desktop, client: Arc<Client>, file: &zibblu_core::Attachment,
+    source: PathBuf, key: ViewedFile, action: FileAction,
+) -> Result<()> {
     #[cfg(desktop)]
     let temp = std::env::temp_dir();
     #[cfg(mobile)]
@@ -2211,7 +2257,6 @@ async fn view_or_download(
         .app_cache_dir()
         .context("Could not prepare the app's download folder")?
         .join("file-views");
-    let key = (origin.conversation_id, origin.seq);
     let previous = state
         .open_files
         .lock()
@@ -2233,12 +2278,25 @@ async fn view_or_download(
     })
     .await
     .context("Opening the saved attachment was interrupted")?
-    .context("Could not prepare a read-only copy. Try Save As.")?;
-    let message = client.preview_attachment(id).await?;
-    if message.conversation_id != origin.conversation_id
-        || message.seq != origin.seq
-        || message.attachment.as_ref() != Some(file)
-        || !crate::chat_window::window_allows_conversation(window.label(), message.conversation_id)
+    .context(match key {
+        ViewedFile::Message(..) => "Could not prepare a read-only copy. Try Save As.",
+        ViewedFile::Prompt(..) => "This attachment is unavailable",
+    })?;
+    let conversation = match key {
+        ViewedFile::Message(chat, seq) => {
+            let message = client.preview_attachment(file.id).await?;
+            if message.conversation_id != chat || message.seq != seq || message.attachment.as_ref() != Some(file) {
+                return Err(anyhow!("This attachment is unavailable").into());
+            }
+            chat
+        }
+        ViewedFile::Prompt(chat, ..) => {
+            // The caller holds ai_history until handoff. Recheck a private transition after copying.
+            crate::ai::ensure_available(state, &client, chat, chat).await?;
+            chat
+        }
+    };
+    if !crate::chat_window::window_allows_conversation(window.label(), conversation)
         || window.get_webview_window(window.label()).is_none()
     {
         return Err(anyhow!("This attachment is unavailable").into());
@@ -2329,7 +2387,7 @@ async fn view_or_download(
             .retain(|_, current| !Arc::ptr_eq(&copy, current));
     }
     result?;
-    Ok(None)
+    Ok(())
 }
 
 #[tauri::command]

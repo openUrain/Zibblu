@@ -348,6 +348,7 @@ pub fn run() {
             ai::ai_prepare,
             ai::ai_send,
             ai_terms::ai_terms,
+            #[cfg(not(windows))]
             ai_terms::ai_record_use,
             ai::ai_data_access,
             ai::ai_change_data_access,
@@ -362,6 +363,9 @@ pub fn run() {
             ai::agent::ai_locate_source,
             ai::agent::ai_shared_source,
             ai::ai_prompts,
+            ai::ai_prompt_thumbnail,
+            ai::clear_ai_prompt_items,
+            commands::open_ai_prompt_file,
             ai::ai_jobs,
             ai::ai_replies,
             ai::ai_cancel_job,

@@ -496,6 +496,7 @@ impl Client {
             }
         }
         self.remove_rel_paths(media_paths).await;
+        if seq.is_none() { let _ = self.reclaim_ai_prompt_files().await; }
         for id in legacy_files {
             if let Ok(id) = Uuid::parse_str(&id) {
                 let _ = fs::remove_file(self.managed_files.join(id.to_string())).await;

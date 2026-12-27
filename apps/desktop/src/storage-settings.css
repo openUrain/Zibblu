@@ -61,8 +61,17 @@
   color: var(--accent); background: var(--blue-bg);
   cursor: pointer; font-size: 12px; font-weight: 550; white-space: nowrap;
 }
-.storage-clear-button:hover { background: var(--tint); }
-.storage-clear-button:active { background: var(--selection); }
+.storage-ai-items {
+  display: flex; align-items: center; gap: 12px; margin-top: 16px; padding-top: 14px;
+  border-top: 1px solid var(--line); font-size: 13px; font-weight: 550;
+}
+.storage-ai-items > div { display: grid; gap: 3px; margin-inline-end: auto; }
+.storage-ai-items strong { font-weight: 550; }
+.storage-ai-items small { font-size: 12px; font-weight: 400; color: var(--muted); }
+.storage-ai-items > span { white-space: nowrap; }
+.storage-clear-button:disabled { cursor: default; color: var(--muted); background: var(--soft); }
+.storage-clear-button:enabled:hover { background: var(--tint); }
+.storage-clear-button:enabled:active { background: var(--selection); }
 .storage-disks {
   display: grid; gap: 16px; padding: 14px 16px; border-radius: 16px;
   background: color-mix(in srgb, var(--soft) 72%, var(--panel));

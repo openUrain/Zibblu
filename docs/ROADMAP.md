@@ -40,7 +40,7 @@ Scope:
 
 Scope:
 - Managed models from the AI Gateway and per-account mention names.
-- Disclose terms on first use and in About. Guard discovery and requests by the current notice version, session, platform authorization and quota. The four local data categories default to allowed and remain revocable. After the current disclosure, both assistants can search authorized ordinary chats on demand. Attaching chats to a built-in request restricts that search to the selected chats. iOS uses ordinary chat with optional explicit selection.
+- Disclose terms during Windows installation or on first use on other platforms. Keep the full text in Settings → About. Guard discovery and requests by the current notice version, session, platform authorization and quota. The four local data categories default to allowed and remain revocable. After the current disclosure, both assistants can search authorized ordinary chats on demand. Attaching chats to a built-in request restricts that search to the selected chats. iOS uses ordinary chat with optional explicit selection.
 - Explicit selections send only the disclosed snapshot. Autonomous replies include verified sources, with source access checked when opening or sharing them.
 - Show response in chat according to an explicit visibility choice.
 - No file/chat mutation, arbitrary file system access, background access or private-mode cloud context.

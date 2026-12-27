@@ -18,8 +18,8 @@ const vite = await createServer({
 });
 after(() => vite.close());
 const { ComposerInput } = await vite.ssrLoadModule("/src/composer-input.tsx");
-const { ThinkingEffort, effortPosition } = await vite.ssrLoadModule("/src/thinking-effort.tsx");
-const { AssistantModelChoices, modelEfforts } = await vite.ssrLoadModule("/src/builtin-assistant.tsx");
+const { AiPromptBubble } = await vite.ssrLoadModule("/src/ai.tsx");
+const { AssistantModelChoices } = await vite.ssrLoadModule("/src/builtin-assistant.tsx");
 const { WebSearchButton, WebSources } = await vite.ssrLoadModule("/src/assistant-web.tsx");
 const { applyAppLanguage, forwardNotice } = await vite.ssrLoadModule("/src/locale.ts");
 const attach = { label: "Attach", disabled: false, expanded: true, onClick() {} };
@@ -66,32 +66,17 @@ test("a compact label leaves the full accessible name and a matching outline", (
   assert.equal(html.match(/class="composer-label-full">Ask with web search</g)?.length, 2);
 });
 
-test("effort slider clamps captured drags, snaps near stops and tracks model levels", () => {
-  assert.equal(effortPosition(-1, 2), 0);
-  assert.equal(effortPosition(3, 2), 2);
-  assert.equal(effortPosition(.5, 2), 1);
-  assert.equal(effortPosition(.99, 0), 0);
-  assert.equal(effortPosition(.4, 5), 2);
-  assert.ok(effortPosition(.49, 2) > .98);
-});
-
-test("thinking controls show real provider levels and no controls for unsupported models", () => {
-  const display = (efforts, effort) => renderToStaticMarkup(h(ThinkingEffort, { efforts, effort, busy: false, save() {} }));
-  assert.equal(display([], null), "");
-  applyAppLanguage("en");
-  const openai = display(["low", "medium", "high"], "medium");
-  assert.match(openai, /Thinking effort · Medium/);
-  assert.match(openai, /<output[^>]*>Thinking effort · Medium<\/output>.*role="slider"/);
-  assert.match(openai, /role="slider".*aria-valuemax="3".*aria-valuenow="2".*aria-valuetext="Medium"/);
-  assert.doesNotMatch(openai, /Instant|type="range"/);
-  applyAppLanguage("zh-CN");
-  const deepseek = display(["low", "high", "max"], "high");
-  assert.match(deepseek, /思考强度 · 高/);
-  assert.match(deepseek, /<output[^>]*>思考强度 · 高<\/output>.*role="slider"/);
-  assert.equal(deepseek.match(/<i /g)?.length, 3);
-  assert.match(deepseek, /aria-valuetext="高"/);
-  assert.match(display(["low", "high", "max"], "max"), /aria-valuetext="最高"/);
-  assert.doesNotMatch(deepseek, /即时|>中</);
+test("the assistant composer keeps web search beside send without a reasoning control", () => {
+  for (const language of ["en", "zh-CN"]) {
+    applyAppLanguage(language);
+    for (const enabled of [false, true]) {
+      const html = render("assistant", { attach, children:
+        h(WebSearchButton, { enabled, supported: true, attached: false, busy: false, onToggle() {} }),
+      });
+      assert.ok(html.includes('aria-pressed="' + enabled + '"'));
+      assert.doesNotMatch(html, /role="slider"|type="range"|builtin-effort|Thinking effort|思考强度/);
+    }
+  }
 });
 
 test("assistant model chooser lists one vendor's live choices above the shared weekly usage", () => {
@@ -105,19 +90,11 @@ test("assistant model chooser lists one vendor's live choices above the shared w
   const html = render({ provider: "managed_openai", model: "a" });
   assert.equal(html.match(/type="radio"/g)?.length, 4);
   assert.match(html, /ai-provider-tabs.*OpenAI.*aria-pressed="true".*Active model.*Weekly usage.*27%/);
-  assert.match(html, /default thinking effort/);
+  assert.doesNotMatch(html, /role="slider"|effort-button/);
   assert.doesNotMatch(html, /Other vendor/);
   assert.match(render(undefined), /Other vendor · Default/);
   assert.match(render(undefined, { ...quota, models: [] }), /No models available/);
   assert.match(render(undefined, { ...quota, ai_allowed: false }), /not authorized/);
-});
-
-test("only supported effort levels are selectable and default omits the Gateway field", () => {
-  assert.deepEqual(modelEfforts(undefined), []);
-  assert.deepEqual(modelEfforts({}), []);
-  assert.deepEqual(modelEfforts({ reasoning_efforts: ["max", "custom"] }), ["auto", "max", "custom"]);
-  assert.deepEqual(modelEfforts({ reasoning_efforts: ["high", "low", "high", "max"] }), ["auto", "high", "low", "max"]);
-  assert.deepEqual(modelEfforts({ reasoning_efforts: ["none", "medium"] }), ["auto", "none", "medium"]);
 });
 
 test("a web search stays unavailable when a chat is attached or the provider is busy or unsupported", () => {
@@ -149,4 +126,34 @@ test("historical sources stay collapsed and contain only distinct HTTP links", (
   assert.match(html, />Example<\/bdi>/);
   assert.match(html, />example.net<\/bdi>/);
   assert.doesNotMatch(html, /Rejected|Duplicate|<img/);
+});
+
+test("sent local files and the first static chat card precede the question in selection order", () => {
+  applyAppLanguage("zh-CN");
+  const sender = { id: "own", handle: "Self" };
+  const files = [
+    { id: "a", name: "报价.pdf", size: 2300, has_thumbnail: false },
+    { id: "b", name: "外观.png", size: 1298, has_thumbnail: true },
+  ];
+  const chats = [{ id: "2", name: "研发组" }, { id: "1", name: "产品组" }, { id: "3", name: "待办" }];
+  const display = (items, builtin = true) => renderToStaticMarkup(h(AiPromptBubble, {
+    sender, builtin, prompt: { id: "p", conversation_id: "c", prompt_text: "帮我比较", provider: "managed_openai", ...items },
+  }));
+  const html = display({ files, chats });
+  const order = ["chat-file-card", "报价.pdf", "media-tile", "外观.png", "ai-chat-stack", "研发组", "帮我比较"];
+  let position = -1;
+  for (const key of order) {
+    position = html.indexOf(key, position + 1);
+    assert.ok(position >= 0, key);
+  }
+  assert.match(html, /data-tone="pdf"/);
+  const stack = html.slice(html.indexOf("ai-chat-stack"), html.indexOf("ai-prompt-bubble"));
+  assert.match(stack, /3 个会话/);
+  assert.equal(stack.match(/ai-chat-back/g)?.length, 2);
+  assert.doesNotMatch(stack, /button|tabindex|role="tab"|carousel|产品组|待办/i);
+  const single = display({ chats: chats.slice(0, 1) });
+  assert.match(single, /研发组/);
+  assert.doesNotMatch(single, /ai-chat-back/);
+  assert.doesNotMatch(display({}), /ai-chat-stack|chat-file-card|media-tile/);
+  assert.match(display({ files }, false), /报价.pdf.*帮我比较.*仅自己可见/);
 });

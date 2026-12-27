@@ -928,13 +928,14 @@ export function Workspace({ session: signedIn, privateQuiet, setPrivateQuiet, cl
           avatars={directory.avatars}
           revision={revision}
           loadStats={api.storageStats}
+          clearAiPromptItems={api.clearAiPromptItems}
           clearCache={async () => {
             const report = await api.clearCache();
             void refreshLocal();
             return report;
           }}
         />}
-        assistantSettings={<AssistantSettings server={session.server} {...aiDirectory} onNotice={notify} />} />}
+        assistantSettings={<AssistantSettings owner={session.user.id} server={session.server} {...aiDirectory} onNotice={notify} />} />}
       {!chatProfile && profilePage}
       {desktop && directoryContact && <ProfileView key={directoryContact.id} active={desktopContacts}
         cache={profiles} directoryVersion={profileVersion(directoryContact.id)}
@@ -1025,15 +1026,17 @@ function mergeDirectory(previous: Directory, next: Directory): Directory {
     ? previous : { ...next, contacts, conversations, pending_contacts, remarks, names, avatars };
 }
 
-function About({ close }: { close: () => void }) {
+function About({ close }: { close?: () => void }) {
   const [terms, setTerms] = useState(false);
   const [version, setVersion] = useState("");
   useEffect(() => { void getVersion().then(setVersion).catch(() => {}); }, []);
-  if (terms) return <AiTermsDialog close={() => setTerms(false)} />;
-  return <Dialog title={t("About Zibblu", "关于 Zibblu")} close={close}>
+  const content = <>
     <div className="about-app"><Brand /><div><strong>Zibblu {version}</strong><p className="muted">{t("Chat freely. Share privately.", "畅快聊天，私下分享。")}</p></div></div>
     <div className="about-links"><button type="button" className="text-button" onClick={() => setTerms(true)}>{aiTermsLabel()}</button></div>
-  </Dialog>;
+  </>;
+  const dialog = terms && <AiTermsDialog close={() => setTerms(false)} />;
+  if (!close) return <section className="settings-group">{content}{dialog}</section>;
+  return dialog || <Dialog title={t("About Zibblu", "关于 Zibblu")} close={close}>{content}</Dialog>;
 }
 
 
@@ -1274,6 +1277,7 @@ export function SettingsView({ standalone = false, session, cover, privateQuiet,
     { id: "chat_privacy", label: t("Chat & privacy", "聊天与隐私"), Icon: MessageCircle },
     { id: "storage", label: t("Storage", "存储空间"), Icon: HardDrive },
     { id: "assistants", label: t("AI assistants", "AI 助理"), Icon: Bot },
+    { id: "about", label: t("About", "关于"), Icon: Info },
   ] as const;
   type Section = typeof sections[number]["id"];
   type Operation = "preferences" | "retire";
@@ -1492,6 +1496,7 @@ export function SettingsView({ standalone = false, session, cover, privateQuiet,
       </>}
       {section === "storage" && storageSettings}
       {section === "assistants" && assistantSettings}
+      {section === "about" && <About />}
     </div>
   </section>;
 }
