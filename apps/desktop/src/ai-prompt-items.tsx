@@ -35,13 +35,14 @@ function PromptFile({ file, conversation, prompt }: { file: AiPromptFile; conver
     finally { setOpening(false); }
   }
 
-  const label = t("Open", "打开") + " " + file.name + " · " + decimalSize(file.size);
+  const reuse = t("Select the file again to ask about it.", "再次提问时请重新选择文件。");
+  const label = t("Open", "打开") + " " + file.name + " · " + decimalSize(file.size) + " · " + reuse;
   const image = file.has_thumbnail && thumbnail !== null;
   return <div ref={node} className={image ? "chat-media ai-prompt-media" : "shared-file chat-file-card"}>
-    {image ? <button type="button" className="media-tile" aria-label={label} title={file.name}
+    {image ? <button type="button" className="media-tile" aria-label={label} title={file.name + " · " + reuse}
       aria-busy={opening} aria-disabled={opening} onClick={open} data-fit-image="" data-ready={thumbnail ? "" : undefined}>
       {thumbnail && <img src={thumbnail} alt="" draggable={false} onError={() => setThumbnail(null)} />}
-    </button> : <button type="button" className="file-main" aria-label={label} title={file.name}
+    </button> : <button type="button" className="file-main" aria-label={label} title={file.name + " · " + reuse}
       aria-busy={opening} aria-disabled={opening} onClick={open}>
       <span className="file-info">
         <FileName name={file.name} />

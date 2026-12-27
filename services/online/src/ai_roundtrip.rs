@@ -56,6 +56,11 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
             "default_model":"general","models":[{"id":"general","name":"gemini-3-flash-preview","family":"gemini","capabilities":["stream","tools"],"max_output":512,"reasoning_efforts":["low","medium","high"]}],
             "paused":false,"exhausted":false,"input_rate":123,"providers":["hidden"]
         }))}))
+        .route("/v1/documents/pdf/general", post(|headers: HeaderMap| async move {
+            assert_eq!(headers["authorization"], "Bearer synthetic-ai-access");
+            assert_eq!(headers["x-zibblu-coverage"], "1");
+            Json(json!({"sections":["[PDF p.1] data"],"images":[],"warnings":["PDF p.2 图像未读取"],"private":"excluded"}))
+        }))
         .route("/v1/chat/completions",post(fake_completion));
     let uds = tokio::net::UnixListener::bind(&socket)?;
     let fake = tokio::spawn(async move { axum::serve(uds, ai).await.unwrap() });
@@ -154,6 +159,14 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
     assert_eq!(serde_json::from_str::<Value>(&me)?["models"][0]["reasoning_efforts"],
         json!(["low", "medium", "high"]));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
+    let read = || http.post(format!("{origin}/v2/ai/documents/pdf/general"))
+        .bearer_auth(&session.token)
+        .header("Content-Type", "application/octet-stream")
+        .header("X-Zibblu-Coverage", "1")
+        .body("synthetic").send();
+    let pages: Value = read().await?.error_for_status()?.json().await?;
+    assert_eq!(pages["warnings"][0], "PDF p.2 图像未读取");
+    assert!(pages.get("private").is_none());
     let route = format!("{origin}/v2/ai/chat/completions");
     let mut payload = json!({"model":"general","max_tokens":4096,"messages":[{"role":"user","content":"reviewed"}]});
     payload["reasoning_effort"] = json!("none");
@@ -184,6 +197,7 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
             .status(),
         StatusCode::UNAUTHORIZED
     );
+    assert_eq!(read().await?.status(), StatusCode::UNAUTHORIZED);
     let rows: i64 = sqlx::query_scalar("SELECT count(*) FROM ai_refresh_v1 WHERE token_hash=$1")
         .bind(&token_hash)
         .fetch_one(&db)

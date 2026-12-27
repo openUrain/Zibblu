@@ -64,6 +64,7 @@ pub enum SupportedAttachmentKind {
     Txt,
     Markdown,
     Xlsx,
+    Pptx,
     Csv,
 }
 
@@ -80,6 +81,7 @@ impl SupportedAttachmentKind {
             Self::Txt => "TXT",
             Self::Markdown => "Markdown",
             Self::Xlsx => "XLSX",
+            Self::Pptx => "PPTX",
             Self::Csv => "CSV",
         }
     }
@@ -95,6 +97,7 @@ impl SupportedAttachmentKind {
             Self::Docx => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
             Self::Txt => "text/plain",
             Self::Markdown => "text/markdown",
+            Self::Pptx => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
             Self::Xlsx => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             Self::Csv => "text/csv",
         }
@@ -123,6 +126,7 @@ pub fn classify_attachment(attachment: &Attachment) -> Result<SupportedAttachmen
         "docx" => Ok(SupportedAttachmentKind::Docx),
         "txt" | "json" | "jsonl" | "log" | "tsv" | "xml" | "yaml" | "yml" | "rs" | "py" | "js" | "ts" | "toml" | "html" => Ok(SupportedAttachmentKind::Txt),
         "md" | "markdown" => Ok(SupportedAttachmentKind::Markdown),
+        "pptx" => Ok(SupportedAttachmentKind::Pptx),
         "xlsx" => Ok(SupportedAttachmentKind::Xlsx),
         "csv" => Ok(SupportedAttachmentKind::Csv),
         _ => Err(ExtractError::UnsupportedFileFormat(attachment.name.clone())),
@@ -211,6 +215,7 @@ pub enum ExtractedAttachment {
         kind: SupportedAttachmentKind,
         bytes: Vec<u8>,
     },
+    Coverage { name: String, note: String },
     NativePdf {
         name: String,
         file_data: String,
@@ -223,6 +228,7 @@ pub enum ExtractedAttachment {
 
 #[derive(Clone, Debug)]
 pub struct ChunkedAiRequests {
+    pub warnings: Vec<String>,
     pub requests: Vec<Vec<AiInputPart>>,
 }
 
@@ -293,10 +299,16 @@ pub fn extract_open_file(
                 chunks,
             })
         }
-        SupportedAttachmentKind::Docx | SupportedAttachmentKind::Xlsx | SupportedAttachmentKind::Pdf => {
+        SupportedAttachmentKind::Docx | SupportedAttachmentKind::Pptx | SupportedAttachmentKind::Xlsx | SupportedAttachmentKind::Pdf => {
             let bytes = read_bounded(file, MAX_AI_DOC_BYTES, &attachment.name)?;
             let magic = if kind == SupportedAttachmentKind::Pdf { b"%PDF-".as_slice() } else { b"PK\x03\x04" };
-            if !provider.is_managed() || !bytes.starts_with(magic) {
+            if provider.is_managed() && !bytes.starts_with(magic) {
+                let reason = if bytes.starts_with(b"\xd0\xcf\x11\xe0") {
+                    "受保护或旧版 Office 文件，请另存为未加密的新版格式"
+                } else { "文件损坏或格式不符" };
+                return Ok(ExtractedAttachment::Coverage { name:attachment.name.clone(), note:reason.into() });
+            }
+            if !provider.is_managed() {
                 return Err(ExtractError::UnsupportedFileFormat(attachment.name.clone()));
             }
             Ok(ExtractedAttachment::Document {name:attachment.name.clone(),kind,bytes})
@@ -306,6 +318,8 @@ pub fn extract_open_file(
 
 #[derive(Deserialize)]
 struct Pages {
+    #[serde(default)]
+    warnings: Vec<String>,
     sections: Vec<String>,
     images: Vec<RenderedPage>,
 }
@@ -316,8 +330,11 @@ struct RenderedPage {page:u32, data:String}
 impl Pages {
     fn parts(self, name:String) -> Result<Vec<ExtractedAttachment>> {
         let mut parts = Vec::new();
+        ensure!(self.warnings.len() <= 257 && self.warnings.iter().all(|w| w.len() <= 1024),
+            "The document exceeds the processing limits.");
         if self.sections.iter().any(|s| !s.trim().is_empty()) {
-            let chunks = pack_sections_into_chunks(&self.sections, MAX_CHUNK_TEXT_BYTES)?;
+            // A single packing pass in plan_requests accounts for JSON, media and model limits.
+            let chunks = vec![self.sections.join("\n\n")];
             parts.push(ExtractedAttachment::TextChunks { name:name.clone(), chunks });
         }
         ensure!(self.images.len() <= 8, "The document exceeds the processing limits.");
@@ -325,11 +342,18 @@ impl Pages {
             ensure!((1..=512).contains(&image.page) && image.data.starts_with("iVBORw0KGgo"),
                 "This document cannot be opened.");
             parts.push(ExtractedAttachment::Image {
-                name:format!("{name} [page {}]",image.page),
+                name:if name.to_ascii_lowercase().ends_with(".docx") {
+                    format!("{name} [image {}]",image.page)
+                } else if name.to_ascii_lowercase().ends_with(".pptx") {
+                    format!("{name} [slide {}]",image.page)
+                } else {format!("{name} [page {}]",image.page)},
                 image_url:format!("data:image/png;base64,{}",image.data),
             });
         }
         ensure!(!parts.is_empty(), "No readable content was found in the document.");
+        if !self.warnings.is_empty() {
+            parts.push(ExtractedAttachment::Coverage { name, note:self.warnings.join("；") });
+        }
         Ok(parts)
     }
 }
@@ -346,6 +370,7 @@ impl ExtractedAttachment {
         let format = match kind {
             SupportedAttachmentKind::Pdf => "pdf",
             SupportedAttachmentKind::Xlsx => "xlsx",
+            SupportedAttachmentKind::Pptx => "pptx",
             SupportedAttachmentKind::Docx => "docx",
             _ => bail!("This document cannot be opened."),
         };
@@ -357,176 +382,204 @@ impl ExtractedAttachment {
         let url = base.join(&format!("documents/{format}/{}",model.id))?;
         let response = provider_client(Duration::from_secs(120))?.post(url)
             .bearer_auth(key).header("Content-Type", "application/octet-stream")
+            .header("X-Zibblu-Coverage", "1")
             .timeout(Duration::from_secs(60)).body(bytes).send().await
             .map_err(|_|anyhow::anyhow!("Could not reach openUrain AI"))?;
-        let payload = limited_body(response,8 * 1024 * 1024).await?;
-        let pages:Pages = serde_json::from_slice(&payload).context("This document cannot be opened.")?;
+        let status = response.status();
+        let payload = match limited_body(response, 8 * 1024 * 1024).await {
+            Ok(bytes) => bytes,
+            Err(err) => {
+                // Only known, file-local failures may leave other attachments usable.
+                // A lost grant, a transport failure or an unknown response stops the job.
+                let reason = match err.to_string().as_str() {
+                    "This document requires a vision model." => "需要支持视觉的模型或 OCR",
+                    "No readable content was found in the document." => "没有可读取的内容",
+                    "The document exceeds the processing limits." => "超出文档处理上限",
+                    "This document cannot be opened." => "文件损坏或格式不符",
+                    "This document is protected." => "文件受保护，请先解除保护",
+                    "This document contains unsupported content." => "包含不支持的内容或服务版本不兼容",
+                    _ if status.as_u16() == 404 && err.to_string() == "openUrain AI is unavailable." =>
+                        bail!("Document reading is unavailable on this server version."),
+                    _ => return Err(err),
+                };
+                return Ok(vec![Self::Coverage { name, note: reason.into() }]);
+            }
+        };
+        let pages: Pages = serde_json::from_slice(&payload)
+            .context("Document reading is unavailable on this server version.")?;
         pages.parts(name)
     }
 }
 
-pub fn build_chunked_requests(
+#[cfg(test)]
+fn build_chunked_requests(
     prompt: &str,
     messages: &[AiMessage],
     local_files: &[AiFile],
     extracted: &[ExtractedAttachment],
 ) -> Result<ChunkedAiRequests> {
-    let mut text_docs: Vec<(String, Vec<String>)> = Vec::new();
-    let mut media_parts: Vec<AiInputPart> = Vec::new();
+    plan_requests(None, prompt, messages, local_files, extracted)
+}
+
+pub fn plan_requests(
+    model: Option<&PlatformModel>,
+    prompt: &str,
+    messages: &[AiMessage],
+    local_files: &[AiFile],
+    extracted: &[ExtractedAttachment],
+) -> Result<ChunkedAiRequests> {
+    let mut warnings = Vec::new();
+    let mut docs = Vec::new();
+    let mut media = Vec::new();
     for item in extracted {
         match item {
             ExtractedAttachment::Document { .. } => bail!("This document cannot be opened."),
+            ExtractedAttachment::Coverage { name, note } => {
+                warnings.push(format!("{name} · {note}"));
+            }
             ExtractedAttachment::Image { name, image_url } => {
-                media_parts.push(AiInputPart::InputText {text:serde_json::to_string(&serde_json::json!({"image":name}))?});
-                media_parts.push(AiInputPart::InputImage {
-                    image_url: image_url.clone(),
-                });
+                media.push(vec![
+                    AiInputPart::InputText { text: serde_json::json!({"image":name}).to_string() },
+                    AiInputPart::InputImage { image_url: image_url.clone() },
+                ]);
             }
-            ExtractedAttachment::Audio { format, data } => {
-                media_parts.push(AiInputPart::InputAudio { format: format.clone(), data: data.clone() });
-            }
-            ExtractedAttachment::NativePdf { name, file_data } => {
-                media_parts.push(AiInputPart::InputFile {
-                    filename: name.clone(),
-                    file_data: file_data.clone(),
-                });
-            }
-            ExtractedAttachment::TextChunks { name, chunks } => {
-                text_docs.push((name.clone(), chunks.clone()));
-            }
+            ExtractedAttachment::Audio { format, data } => media.push(vec![
+                AiInputPart::InputAudio { format: format.clone(), data: data.clone() },
+            ]),
+            ExtractedAttachment::NativePdf { name, file_data } => media.push(vec![
+                AiInputPart::InputFile { filename: name.clone(), file_data: file_data.clone() },
+            ]),
+            ExtractedAttachment::TextChunks { name, chunks } => docs.push((name, chunks)),
         }
     }
-
-    if text_docs.is_empty() {
-        let input = AiSnapshot {
-            prompt: prompt.to_owned(),
-            messages: messages.to_vec(),
-            files: local_files.to_vec(),
-        }
-        .encode()?;
-        let mut parts = vec![AiInputPart::InputText { text: input }];
-        parts.extend(media_parts);
-        return Ok(ChunkedAiRequests {
-            requests: vec![parts],
-        });
+    if docs.is_empty() && media.is_empty() && local_files.is_empty() && messages.is_empty()
+        && !warnings.is_empty() {
+        return Ok(ChunkedAiRequests { requests: Vec::new(), warnings });
     }
 
-    // Try packing all extracted document text into a single snapshot first.
-    let single_files: Vec<AiFile> = local_files
-        .iter()
-        .cloned()
-        .chain(text_docs.iter().map(|(name, chunks)| AiFile {
-            name: name.clone(),
-            text: chunks.join("\n\n"),
-        }))
-        .collect();
-    if let Ok(input) = (AiSnapshot {
+    let budget = model.filter(|m| m.context > 0)
+        .map(|m| m.context.saturating_sub(m.max_output.min(4096)).saturating_sub(512) as usize)
+        .unwrap_or(256 * 1024).min(256 * 1024);
+    let mut base = AiSnapshot {
         prompt: prompt.to_owned(),
         messages: messages.to_vec(),
-        files: single_files,
-    })
-    .encode()
-    {
-        let mut parts = vec![AiInputPart::InputText { text: input }];
-        parts.extend(media_parts);
-        return Ok(ChunkedAiRequests {
-            requests: vec![parts],
-        });
+        files: local_files.to_vec(),
+    };
+    if !warnings.is_empty() {
+        base.files.push(AiFile { name: "读取范围".into(), text: warnings.join("\n") });
     }
-
-    // Otherwise distribute extracted document chunks sequentially, bounded by MAX_AI_CHUNKS.
-    let mut segments: Vec<AiFile> = Vec::new();
-    for (name, chunks) in text_docs {
-        let total = chunks.len();
-        for (idx, chunk) in chunks.into_iter().enumerate() {
-            let label = if total > 1 {
-                format!("{name} (chunk {}/{})", idx + 1, total)
-            } else {
-                name.clone()
-            };
-            segments.push(AiFile {
-                name: label,
-                text: chunk,
-            });
+    let initial_warnings = warnings.len();
+    let overhead = base.encode()?.len();
+    let available = budget.saturating_sub(overhead + 512);
+    ensure!(docs.is_empty() || available >= 128, "Choose fewer messages or files. AI context is limited to 256 KiB.");
+    let mut requests = Vec::new();
+    let mut used = 0;
+    let initial = base.files.len();
+    let mut truncated = false;
+    // Preserve section references across context splits and avoid re-sending media.
+    'files: for (name, chunks) in docs {
+        for (idx, chunk) in chunks.iter().enumerate() {
+            let mut rest = chunk.as_str();
+            while !rest.is_empty() {
+                let mut end = rest.len().min(available);
+                let label = if chunks.len() == 1 { name.clone() } else {
+                    format!("{name} (chunk {}/{})", idx + 1, chunks.len())
+                };
+                let segment = loop {
+                    while !rest.is_char_boundary(end) { end -= 1; }
+                    ensure!(end > 0, "The document exceeds the processing limits.");
+                    if end < rest.len() {
+                        if let Some(boundary) = rest[..end].rfind("\n\n[")
+                            && boundary > end / 2 {
+                            end = boundary + 2;
+                        }
+                    }
+                    let offset = chunk.len()-rest.len();
+                    let prefix = &chunk[..offset];
+                    let reference = if offset > 0 && !rest.starts_with('[') {
+                        let start = prefix.rfind("\n\n[").map_or(0,|pos|pos+2);
+                        prefix[start..].lines().next().and_then(|line| {
+                            let tag = line.get(..=line.find(']')?)?;
+                            (tag.len() <= 256 && tag.starts_with('[')).then_some(tag)
+                        })
+                    } else { None };
+                    let text = match reference {
+                        Some(tag) => format!("{tag}\n{}", &rest[..end]),
+                        None => rest[..end].to_owned(),
+                    };
+                    let file = AiFile { name: label.clone(), text };
+                    let size = serde_json::to_vec(&file)?.len() + 1;
+                    if size <= available { break (file, size); }
+                    end /= 2;
+                };
+                if used + segment.1 > available {
+                    if requests.len() == MAX_AI_CHUNKS - 1 {
+                        warnings.push(format!("达到分块上限，{label} 及后续内容未完整读取"));
+                        truncated = true;
+                        break 'files;
+                    }
+                    requests.push(vec![AiInputPart::InputText { text: base.encode()? }]);
+                    base.files.truncate(initial);
+                    used = 0;
+                }
+                used += segment.1;
+                base.files.push(segment.0);
+                rest = &rest[end..];
+            }
         }
     }
-
-    let mut requests: Vec<Vec<AiInputPart>> = Vec::new();
-    let mut current_batch: Vec<AiFile> = Vec::new();
-    for segment in segments {
-        let mut candidate: Vec<AiFile> = if requests.is_empty() {
-            local_files.to_vec()
-        } else {
-            Vec::new()
-        };
-        candidate.extend(current_batch.iter().cloned());
-        candidate.push(segment.clone());
-
-        let snapshot = AiSnapshot {
-            prompt: prompt.to_owned(),
-            messages: messages.to_vec(),
-            files: candidate,
-        };
-        if snapshot.encode().is_ok() {
-            current_batch.push(segment);
-            continue;
+    requests.push(vec![AiInputPart::InputText { text: base.encode()? }]);
+    base.files.truncate(initial);
+    let mut batch = 0;
+    let mut bytes = serde_json::to_vec(&requests[batch])?.len();
+    for (index, group) in media.into_iter().enumerate() {
+        let size = serde_json::to_vec(&group)?.len();
+        while requests[batch].len() + group.len() > 24 || bytes + size + 2048 > 12 * 1024 * 1024 {
+            if batch + 1 == MAX_AI_CHUNKS {
+                let name = match &group[0] {
+                    AiInputPart::InputFile {filename, ..} => filename.clone(),
+                    AiInputPart::InputText {text} => serde_json::from_str::<serde_json::Value>(text)?
+                        ["image"].as_str().unwrap_or("图片").to_owned(),
+                    _ => "音频".to_owned(),
+                };
+                warnings.push(format!("达到分块上限，第 {} 项媒体 {name} 及后续媒体未发送",index+1));
+                truncated = true;
+                break;
+            }
+            batch += 1;
+            if batch == requests.len() {
+                requests.push(vec![AiInputPart::InputText { text: base.encode()? }]);
+                ensure!(size + 2048 + base.encode()?.len() < 12 * 1024 * 1024,
+                    "The selection exceeds the openUrain AI request limit. Select fewer attachments.");
+            }
+            bytes = serde_json::to_vec(&requests[batch])?.len();
         }
-
-        if current_batch.is_empty() {
-            bail!(
-                "Extracted content from '{}' exceeds the per-request limit even after splitting.",
-                segment.name
-            );
+        if requests[batch].len() + group.len() > 24 || bytes + size + 2048 > 12 * 1024 * 1024 {
+            break;
         }
-        let mut flush_files = if requests.is_empty() {
-            local_files.to_vec()
-        } else {
-            Vec::new()
-        };
-        flush_files.extend(std::mem::take(&mut current_batch));
-        let input = AiSnapshot {
-            prompt: prompt.to_owned(),
-            messages: messages.to_vec(),
-            files: flush_files,
-        }
-        .encode()?;
-        let mut parts = vec![AiInputPart::InputText { text: input }];
-        if requests.is_empty() {
-            parts.extend(media_parts.clone());
-        }
-        requests.push(parts);
-        ensure!(
-            requests.len() < MAX_AI_CHUNKS,
-            "Selected content exceeds the maximum of {MAX_AI_CHUNKS} sequential AI chunks. Choose fewer files or messages."
-        );
-        current_batch.push(segment);
+        bytes += size;
+        requests[batch].extend(group);
     }
-
-    if !current_batch.is_empty() {
-        let mut flush_files = if requests.is_empty() {
-            local_files.to_vec()
-        } else {
-            Vec::new()
-        };
-        flush_files.extend(current_batch);
-        let input = AiSnapshot {
-            prompt: prompt.to_owned(),
-            messages: messages.to_vec(),
-            files: flush_files,
+    if truncated || requests.len() > 1 {
+        let count = requests.len();
+        for (i, request) in requests.iter_mut().enumerate() {
+            if let AiInputPart::InputText {text} = &mut request[0] {
+                let mut snapshot: serde_json::Value = serde_json::from_str(text)?;
+                // The snapshot already carries parser warnings. Include gaps discovered
+                // during packing in every independent analysis request as well.
+                snapshot["coverage"] = serde_json::json!({
+                    "part":i+1, "parts":count, "truncated":truncated,
+                    "omitted":&warnings[initial_warnings..],
+                });
+                *text = snapshot.to_string();
+                ensure!(text.len() <= budget, "Choose fewer messages or files. AI context is limited to 256 KiB.");
+            }
         }
-        .encode()?;
-        let mut parts = vec![AiInputPart::InputText { text: input }];
-        if requests.is_empty() {
-            parts.extend(media_parts);
-        }
-        requests.push(parts);
     }
-
-    ensure!(
-        requests.len() <= MAX_AI_CHUNKS,
-        "Selected content exceeds the maximum of {MAX_AI_CHUNKS} sequential AI chunks. Choose fewer files or messages."
-    );
-    Ok(ChunkedAiRequests { requests })
+    if let Some(model) = model {
+        model.check_chunks(&requests)?;
+    }
+    Ok(ChunkedAiRequests {requests, warnings})
 }
 
 fn read_bounded(file: impl Read, max_bytes: u64, name: &str) -> Result<Vec<u8>, ExtractError> {
@@ -597,47 +650,6 @@ fn split_text_chunks(text: &str, max_bytes: usize) -> Result<Vec<String>, Extrac
     }
     if !current.is_empty() {
         chunks.push(current);
-    }
-    if chunks.len() > MAX_AI_CHUNKS {
-        return Err(ExtractError::Other(anyhow::anyhow!(
-            "File exceeds the maximum of {MAX_AI_CHUNKS} sequential AI chunks"
-        )));
-    }
-    Ok(chunks)
-}
-
-fn pack_sections_into_chunks(
-    sections: &[String],
-    max_bytes: usize,
-) -> Result<Vec<String>, ExtractError> {
-    let mut chunks = Vec::new();
-    let mut current = String::new();
-    for section in sections {
-        let section = section.trim();
-        if section.is_empty() {
-            continue;
-        }
-        if section.len() > max_bytes {
-            if !current.is_empty() {
-                chunks.push(std::mem::take(&mut current));
-            }
-            chunks.extend(split_text_chunks(section, max_bytes)?);
-            continue;
-        }
-        let sep_len = if current.is_empty() { 0 } else { 2 };
-        if current.len() + sep_len + section.len() > max_bytes && !current.is_empty() {
-            chunks.push(std::mem::take(&mut current));
-        }
-        if !current.is_empty() {
-            current.push_str("\n\n");
-        }
-        current.push_str(section);
-    }
-    if !current.is_empty() {
-        chunks.push(current);
-    }
-    if chunks.is_empty() {
-        chunks.push(String::new());
     }
     if chunks.len() > MAX_AI_CHUNKS {
         return Err(ExtractError::Other(anyhow::anyhow!(
@@ -754,14 +766,64 @@ mod tests {
         assert!(matches!(file.clone().resolve(&model,"").await?[0],ExtractedAttachment::NativePdf{..}));
         model.max_attachment_bytes = Some(8);
         assert!(file.resolve(&model,"").await.is_err());
-        let pages = Pages { sections: vec!["[Page 1] 中文".into(), "".into(), "[Page 3] OK".into()],
+        let pages = Pages { warnings:vec![], sections: vec!["[Page 1] 中文".into(), "".into(), "[Page 3] OK".into()],
             images:vec![RenderedPage{page:2,data:"iVBORw0KGgo=".into()}]};
         let parts = pages.parts("a.pdf".into())?;
         let requests = build_chunked_requests("read",&[],&[],&parts)?.requests;
         let body = serde_json::to_string(&requests)?;
         assert!(body.contains("[Page 1] 中文") && body.contains("[page 2]") && body.contains("[Page 3] OK"));
         assert_eq!(body.matches("data:image/png").count(),1);
-        assert!(Pages{sections:vec!["".into()],images:vec![]}.parts("blank.pdf".into()).is_err());
+        assert!(Pages{warnings:vec![],sections:vec!["".into()],images:vec![]}.parts("blank.pdf".into()).is_err());
         Ok(())
     }
+    #[test]
+    fn coverage_survives_extraction_and_request_packing() -> Result<()> {
+        let pages: Pages = serde_json::from_value(serde_json::json!({
+            "sections":["[PDF p.2] evidence"],"images":[],"warnings":["PDF p.4 图像未读取"]
+        }))?;
+        let parts = pages.parts("invoice.pdf".into())?;
+        let request = build_chunked_requests("read", &[], &[], &parts)?;
+        let body = serde_json::to_string(&request.requests)?;
+        assert!(body.contains("PDF p.2") && body.contains("PDF p.4"));
+        Ok(())
+    }
+
+    #[test]
+    fn mixed_files_and_coverage_limits_do_not_trigger_blind_retries() -> Result<()> {
+        let model: PlatformModel = serde_json::from_value(serde_json::json!({
+            "id":"m","family":"openai","name":"text","context":4096,"max_output":1024,"capabilities":[]
+        }))?;
+        let missing = ExtractedAttachment::Coverage { name:"bad.xlsx".into(), note:"文件受保护".into() };
+        let empty=plan_requests(Some(&model),"read",&[],&[],std::slice::from_ref(&missing))?;
+        assert!(empty.requests.is_empty());
+        let input = ExtractedAttachment::TextChunks {
+            name:"one.pptx".into(),
+            chunks:vec![format!("[幻灯片 3] {}","数据".repeat(5000))],
+        };
+        let plan = plan_requests(Some(&model),"read",&[],&[],&[missing,input])?;
+        assert_eq!(plan.requests.len(),MAX_AI_CHUNKS);
+        assert_eq!(plan.warnings.len(),2);
+        for request in plan.requests {
+            let body = serde_json::to_string(&request)?;
+            assert!(body.contains("达到分块上限"));
+            assert!(body.contains("bad.xlsx") && body.contains("幻灯片 3") && body.contains("truncated"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn media_budget_reports_first_skipped_image_in_each_request() -> Result<()> {
+        let images = (1..=90).map(|n| ExtractedAttachment::Image {
+            name: format!("slides.pptx #{n}"),
+            image_url: "data:image/png;base64,AAAA".into(),
+        }).collect::<Vec<_>>();
+        let plan = build_chunked_requests("read",&[],&[],&images)?;
+        assert_eq!(plan.requests.len(), MAX_AI_CHUNKS);
+        for request in plan.requests {
+            let AiInputPart::InputText {text}=&request[0] else {panic!()};
+            assert!(text.contains("slides.pptx #89") && text.contains("未发送"));
+        }
+        Ok(())
+    }
+
 }
