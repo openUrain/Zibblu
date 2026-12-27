@@ -468,6 +468,7 @@ pub fn plan_requests(
     if !warnings.is_empty() {
         base.files.push(AiFile { name: "读取范围".into(), text: warnings.join("\n") });
     }
+    let initial_warnings = warnings.len();
     let overhead = base.encode()?.len();
     let available = budget.saturating_sub(overhead + 512);
     ensure!(docs.is_empty() || available >= 128, "Choose fewer messages or files. AI context is limited to 256 KiB.");
@@ -497,8 +498,10 @@ pub fn plan_requests(
                     let prefix = &chunk[..offset];
                     let reference = if offset > 0 && !rest.starts_with('[') {
                         let start = prefix.rfind("\n\n[").map_or(0,|pos|pos+2);
-                        prefix[start..].lines().next().filter(|s|
-                            s.len() <= 256 && s.starts_with('[') && s.ends_with(']'))
+                        prefix[start..].lines().next().and_then(|line| {
+                            let tag = line.get(..=line.find(']')?)?;
+                            (tag.len() <= 256 && tag.starts_with('[')).then_some(tag)
+                        })
                     } else { None };
                     let text = match reference {
                         Some(tag) => format!("{tag}\n{}", &rest[..end]),
@@ -529,11 +532,17 @@ pub fn plan_requests(
     base.files.truncate(initial);
     let mut batch = 0;
     let mut bytes = serde_json::to_vec(&requests[batch])?.len();
-    for group in media {
+    for (index, group) in media.into_iter().enumerate() {
         let size = serde_json::to_vec(&group)?.len();
         while requests[batch].len() + group.len() > 24 || bytes + size + 2048 > 12 * 1024 * 1024 {
             if batch + 1 == MAX_AI_CHUNKS {
-                warnings.push("达到分块上限，部分图片或媒体未发送".into());
+                let name = match &group[0] {
+                    AiInputPart::InputFile {filename, ..} => filename.clone(),
+                    AiInputPart::InputText {text} => serde_json::from_str::<serde_json::Value>(text)?
+                        ["image"].as_str().unwrap_or("图片").to_owned(),
+                    _ => "音频".to_owned(),
+                };
+                warnings.push(format!("达到分块上限，第 {} 项媒体 {name} 及后续媒体未发送",index+1));
                 truncated = true;
                 break;
             }
@@ -556,8 +565,14 @@ pub fn plan_requests(
         for (i, request) in requests.iter_mut().enumerate() {
             if let AiInputPart::InputText {text} = &mut request[0] {
                 let mut snapshot: serde_json::Value = serde_json::from_str(text)?;
-                snapshot["coverage"] = serde_json::json!({"part":i+1,"parts":count,"truncated":truncated});
+                // The snapshot already carries parser warnings. Include gaps discovered
+                // during packing in every independent analysis request as well.
+                snapshot["coverage"] = serde_json::json!({
+                    "part":i+1, "parts":count, "truncated":truncated,
+                    "omitted":&warnings[initial_warnings..],
+                });
                 *text = snapshot.to_string();
+                ensure!(text.len() <= budget, "Choose fewer messages or files. AI context is limited to 256 KiB.");
             }
         }
     }
@@ -783,14 +798,30 @@ mod tests {
         assert!(empty.requests.is_empty());
         let input = ExtractedAttachment::TextChunks {
             name:"one.pptx".into(),
-            chunks:vec![format!("[幻灯片 3]\n{}","数据".repeat(5000))],
+            chunks:vec![format!("[幻灯片 3] {}","数据".repeat(5000))],
         };
         let plan = plan_requests(Some(&model),"read",&[],&[],&[missing,input])?;
         assert_eq!(plan.requests.len(),MAX_AI_CHUNKS);
         assert_eq!(plan.warnings.len(),2);
         for request in plan.requests {
             let body = serde_json::to_string(&request)?;
+            assert!(body.contains("达到分块上限"));
             assert!(body.contains("bad.xlsx") && body.contains("幻灯片 3") && body.contains("truncated"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn media_budget_reports_first_skipped_image_in_each_request() -> Result<()> {
+        let images = (1..=90).map(|n| ExtractedAttachment::Image {
+            name: format!("slides.pptx #{n}"),
+            image_url: "data:image/png;base64,AAAA".into(),
+        }).collect::<Vec<_>>();
+        let plan = build_chunked_requests("read",&[],&[],&images)?;
+        assert_eq!(plan.requests.len(), MAX_AI_CHUNKS);
+        for request in plan.requests {
+            let AiInputPart::InputText {text}=&request[0] else {panic!()};
+            assert!(text.contains("slides.pptx #89") && text.contains("未发送"));
         }
         Ok(())
     }
