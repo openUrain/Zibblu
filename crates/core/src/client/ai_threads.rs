@@ -137,7 +137,10 @@ impl Client {
             if !files.is_empty() && !access.attachments {
                 continue;
             }
-            if context.turns.is_empty()
+            // Newest first. An intervening text reply does not revoke the
+            // latest single image. Never infer which of multiple images to use.
+            if context.image.is_none()
+                && context.turns.iter().all(|t| t.files.is_empty())
                 && let [(file, name, true)] = files.as_slice()
             {
                 context.image = Some((
@@ -289,7 +292,27 @@ async fn local_threads_survive_restart_and_invalidate_dependents() -> Result<()>
     client
         .insert_thread_reply(&access, &reply, Some((0, true)))
         .await?;
+    let follow_up = AiLocalPrompt {
+        id: Uuid::new_v4(),
+        prompt_text: "Which team?".into(),
+        created_at: 12,
+        ..file_prompt.clone()
+    };
+    client
+        .insert_thread_prompt(&follow_up, &[], &[], Some((b, 0)))
+        .await?;
+    let answer = AiLocalReply {
+        id: Uuid::new_v4(),
+        prompt_id: follow_up.id,
+        text: "Mercedes".into(),
+        created_at: 13,
+        ..reply
+    };
+    client
+        .insert_thread_reply(&access, &answer, Some((0, true)))
+        .await?;
     let before = client.thread_context(b, &access).await?;
+    assert_eq!(before.turns.last().unwrap().answer, "Mercedes");
     assert_eq!(before.image.unwrap().0, file_prompt.id);
     client.clear_ai_prompt_items().await?;
     let after = client.thread_context(b, &access).await?;
