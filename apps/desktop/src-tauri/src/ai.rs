@@ -21,7 +21,7 @@ use zibblu_core::{
     },
     assistant_extract::{
         AuthorizedAiAttachment, ExtractError, ExtractedAttachment, SupportedAttachmentKind, attachment_type_label, classify_attachment,
-        build_chunked_requests, check_supported_attachment_for_provider, extract_attachment,
+        plan_requests, check_supported_attachment_for_provider, extract_attachment,
     },
 };
 
@@ -1282,6 +1282,21 @@ fn stream_text(app:&AppHandle, job:Uuid, origin:Uuid) -> impl FnMut(&str) + '_ {
     }
 }
 
+fn with_coverage(answer: String, warnings: &[String]) -> String {
+    if warnings.is_empty() { return answer; }
+    // The renderer treats answers as Markdown. File and sheet names are untrusted.
+    let mut result = answer;
+    for note in warnings {
+        let safe: String = note.chars().map(|c| match c {
+            '`' => 'ˋ',
+            _ if c.is_control() => ' ',
+            _ => c,
+        }).collect();
+        result.push_str(&format!("\n\n读取范围 · `{}`", safe));
+    }
+    result.trim_start().to_owned()
+}
+
 async fn execute_ai_job(
     platform: Option<&zibblu_core::PlatformModel>,
     app: &AppHandle,
@@ -1292,7 +1307,7 @@ async fn execute_ai_job(
     cancelled: &Arc<AtomicBool>,
     cancel_notify: &Arc<Notify>,
     cancel_rx: &mut watch::Receiver<bool>,
-) -> Result<String> {
+) -> Result<(String, Vec<String>)> {
     let conversation_id = approved.conversation_id;
     let provider = approved.assistant.info.provider;
     let base = provider.gateway_url()?;
@@ -1448,23 +1463,25 @@ async fn extract_and_send<EFut, RFut, SFut>(
     extract_all: impl FnOnce() -> EFut,
     recheck: impl FnMut() -> RFut,
     send: impl FnMut(usize, usize, Vec<zibblu_core::assistant::AiInputPart>) -> SFut,
-) -> Result<String>
+) -> Result<(String, Vec<String>)>
 where
     EFut: std::future::Future<Output = Result<Vec<ExtractedAttachment>>>,
     RFut: std::future::Future<Output = Result<()>>,
     SFut: std::future::Future<Output = Result<String>>,
 {
     let extracted = extract_all().await?;
-    let requests = build_chunked_requests(prompt, messages, files, &extracted)?;
-    if let Some(model) = platform {
-        model.check_chunks(&requests.requests)?;
+    let requests = plan_requests(platform, prompt, messages, files, &extracted)?;
+    if requests.requests.is_empty() {
+        let mut check = recheck;
+        check().await?;
+        return Ok((String::new(), requests.warnings));
     }
     let mut answers = send_chunks(requests.requests, cancelled, recheck, send).await?;
 
     if answers.len() == 1 {
-        Ok(answers.pop().expect("single chunk answer"))
+        Ok((answers.pop().expect("single chunk answer"), requests.warnings))
     } else {
-        let mut combined = format!("已顺序处理全部 {} 个分块：", answers.len());
+        let mut combined = format!("分块回答（{}）", answers.len());
         for (idx, chunk_answer) in answers.iter().enumerate() {
             combined.push_str(&format!(
                 "\n\n[分块 {}/{}]\n{}",
@@ -1473,7 +1490,7 @@ where
                 chunk_answer
             ));
         }
-        Ok(combined)
+        Ok((combined, requests.warnings))
     }
 }
 
@@ -1551,13 +1568,13 @@ async fn run_ai_job(
                 Ok((text, sources, Vec::new()))
             }
             AiTask::Selected => {
-                let text = execute_ai_job(
+                let (text, warnings) = execute_ai_job(
                     platform.as_ref(),
                     &app, &client, job_id, &approved, &key, &cancelled, &cancel_notify, &mut cancel_rx,
                 ).await?;
                 approved.check(&app.state::<Desktop>(), &client, &[], &approved.message_seqs, &[]).await?;
                 agent::ensure_assistant_unchanged(&client, &approved)?;
-                Ok((text, Vec::new(), Vec::new()))
+                Ok((with_coverage(text, &warnings), Vec::new(), Vec::new()))
             }
         }
     }.await;
@@ -2120,7 +2137,8 @@ mod tests {
                 async { Ok("ok".into()) }
             },
         ))?;
-        assert_eq!(reply, "ok");
+        assert_eq!(reply.0, "ok");
+        assert!(reply.1.is_empty());
         assert_eq!(sends.load(Ordering::SeqCst), 1);
         Ok(())
     }

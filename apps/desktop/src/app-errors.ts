@@ -167,6 +167,8 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["Invalid model tool id", "工具调用标识无效，无法继续检索。"],
   ["Invalid model arguments", "模型返回的检索参数无效。"],
   ["This model cannot process that request.", "当前模型不支持这次请求，请检查模型或附件。"],
+  ["This document is protected.", "文件受保护，请先解除保护。"],
+  ["Document reading is unavailable on this server version.", "服务版本不支持文档读取，请更新服务后重试。"],
   ["This document requires a vision model.", "文档含图片或扫描页，请改用支持视觉的模型。"],
   ["This document contains unsupported content.", "文档包含无法完整读取的内容，请转为 PDF 或纯文本。"],
   ["This document cannot be opened.", "无法打开文档，请检查格式或加密状态。"],
@@ -288,8 +290,8 @@ function technicalFailure(message: string): [string, string] | undefined {
     return ["Something went wrong. Try again.", "操作未完成，请重试。"];
   }
   if (message.startsWith("Unsupported file format: ")) return [
-    "This file type cannot be analyzed. Choose text, PDF, DOCX, XLSX, an image or supported audio.",
-    "暂不支持分析这种文件。请选择文本、PDF、DOCX、XLSX、图片或支持的音频。",
+    "This file type cannot be analyzed. Choose text, PDF, DOCX, XLSX, PPTX, an image or supported audio.",
+    "暂不支持分析这种文件。请选择文本、PDF、DOCX、XLSX、PPTX、图片或支持的音频。",
   ];
   if (/^(Invalid model |Missing model tool|The model requested an unsupported tool)/.test(message)) return [
     "The model returned an invalid tool request.", "模型返回的工具请求无效，检索未完成。",

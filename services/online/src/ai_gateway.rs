@@ -177,6 +177,7 @@ impl Relay {
             "unsupported_capability" | "unsupported_reasoning" | "output_too_large" => {
                 "This model cannot process that request."
             }
+            "document_protected" => "This document is protected.",
             "document_needs_vision" => "This document requires a vision model.",
             "document_incomplete" => "This document contains unsupported content.",
             "document_empty" => "No readable content was found in the document.",
@@ -478,7 +479,7 @@ pub(crate) async fn document(
     headers: HeaderMap,
     payload: Bytes,
 ) -> Result<Response> {
-    if !matches!(kind.as_str(), "pdf" | "docx" | "xlsx")
+    if !matches!(kind.as_str(), "pdf" | "docx" | "xlsx" | "pptx")
         || payload.is_empty()
         || headers.get("content-type").and_then(|h| h.to_str().ok())
             != Some("application/octet-stream")
@@ -499,18 +500,24 @@ pub(crate) async fn document(
         ));
     }
     still_current(ai, &app, &auth, &access).await?;
+    let coverage = headers.get("x-zibblu-coverage").is_some_and(|v| v == "1");
     let reply = ai
         .send(
             &access,
             ai.http
                 .post(format!("{BASE}/documents/{kind}/{model}"))
+                .header("X-Zibblu-Coverage", if coverage { "1" } else { "0" })
                 .header("Content-Type", "application/octet-stream")
                 .body(payload),
         )
         .await?;
     let content: Value = Relay::decode(reply, 8 * 1024 * 1024).await?;
     still_current(ai, &app, &auth, &access).await?;
-    Ok(Json(json!({"sections":content["sections"],"images":content["images"]})).into_response())
+    let warnings = content["warnings"].as_array().cloned().unwrap_or_default();
+    if !coverage && !warnings.is_empty() {
+        return Err(Error::bad("This document contains unsupported content."));
+    }
+    Ok(Json(json!({"sections":content["sections"],"images":content["images"],"warnings":warnings})).into_response())
 }
 
 async fn dispatch(
