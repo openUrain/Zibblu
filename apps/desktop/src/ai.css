@@ -214,10 +214,6 @@
   background: var(--hover); color: var(--ink);
 }
 .builtin-composer-input { container-type: inline-size; }
-.builtin-effort {
-  display: inline-flex; align-items: center; flex: none; gap: 3px; color: var(--muted);
-  font-size: 12px; font-weight: 500; white-space: nowrap; user-select: none;
-}
 @media (prefers-reduced-motion: no-preference) {
   .ai-settings-form, .builtin-chat-chip, .ai-mention-menu {
     animation: ai-reveal 160ms var(--ease-out);

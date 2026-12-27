@@ -348,6 +348,7 @@ pub fn run() {
             ai::ai_prepare,
             ai::ai_send,
             ai_terms::ai_terms,
+            #[cfg(not(windows))]
             ai_terms::ai_record_use,
             ai::ai_data_access,
             ai::ai_change_data_access,

@@ -1,7 +1,9 @@
 use crate::commands::{AppLanguage, Desktop, Result as CommandResult};
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
-use std::{fs, io::Write, path::Path};
+use std::{fs, path::Path};
+#[cfg(not(windows))]
+use std::io::Write;
 use tauri::State;
 
 #[cfg(any(not(target_os = "ios"), test))]
@@ -22,8 +24,12 @@ fn terms() -> (&'static str, &'static str) {
     #[cfg(not(any(windows, target_os = "ios")))]
     {
         static TERMS: std::sync::LazyLock<(String, String)> = std::sync::LazyLock::new(|| (
-            ENGLISH_TERMS.replace("Windows ", "").replace("this user profile", "this device"),
-            CHINESE_TERMS.replace("Windows 用户资料", "设备").replace("Windows ", ""),
+            ENGLISH_TERMS.replace("Windows ", "").replace("Version 9", "Version 8")
+                .replace("By installing Zibblu you agree to these terms. Setup records this version on this device when installation completes.",
+                         "By using Zibblu you agree to these terms. This device records the current version on first use."),
+            CHINESE_TERMS.replace("Windows ", "").replace("第 9 版", "第 8 版")
+                .replace("安装 Zibblu 即表示同意本说明。安装完成后，安装程序会在本机记录这一版本。",
+                         "使用 Zibblu 即表示同意本说明。首次使用后，本机会记录这一版本。"),
         ));
         (&TERMS.0, &TERMS.1)
     }
@@ -49,6 +55,9 @@ fn is_accepted(data: &Path) -> Result<bool> {
 }
 
 pub(crate) fn require_accepted(data: &Path) -> Result<()> {
+    #[cfg(windows)]
+    ensure!(is_accepted(data)?, "Run the current Windows installer interactively to enable AI.");
+    #[cfg(not(windows))]
     ensure!(is_accepted(data)?, "Open the main Zibblu window to see the current data notice before using AI.");
     Ok(())
 }
@@ -74,6 +83,7 @@ pub(crate) fn ai_terms(state: State<'_, Desktop>, language: Option<AppLanguage>)
     })
 }
 
+#[cfg(not(windows))]
 #[tauri::command]
 pub(crate) fn ai_record_use(
     window: tauri::WebviewWindow, state: State<'_, Desktop>, text: String,
@@ -84,6 +94,7 @@ pub(crate) fn ai_record_use(
     Ok(())
 }
 
+#[cfg(not(windows))]
 fn record_use(data: &Path, window: &str, text: &str) -> Result<()> {
     ensure!(window == "main", "Use the main window to view the AI notice.");
     let (english, chinese) = terms();
@@ -127,6 +138,7 @@ mod tests {
         Ok(())
     }
 
+    #[cfg(not(windows))]
     #[test]
     fn use_requires_the_current_notice_and_the_main_window() -> Result<()> {
         let profile = tempfile::tempdir()?;
@@ -162,10 +174,10 @@ mod tests {
     #[test]
     fn missing_and_old_terms_fail_closed() -> Result<()> {
         let profile = tempfile::tempdir()?;
-        assert!(ENGLISH_TERMS.contains("Version 8") && ENGLISH_TERMS.contains("web search"));
-        assert!(CHINESE_TERMS.contains("第 8 版") && CHINESE_TERMS.contains("联网搜索"));
-        assert!(!ENGLISH_TERMS.contains("第 8 版"));
-        assert!(!CHINESE_TERMS.contains("Version 8"));
+        assert!(ENGLISH_TERMS.contains("Version 9") && ENGLISH_TERMS.contains("web search"));
+        assert!(CHINESE_TERMS.contains("第 9 版") && CHINESE_TERMS.contains("联网搜索"));
+        assert!(!ENGLISH_TERMS.contains("第 9 版"));
+        assert!(!CHINESE_TERMS.contains("Version 9"));
         assert!(require_accepted(profile.path()).is_err());
         let accepted = profile.path().join(ACCEPTED_FILE);
         fs::write(&accepted, "Zibblu Windows AI Terms and Privacy Notice · Version 1\n")?;
@@ -175,7 +187,9 @@ mod tests {
             fs::write(&accepted, terms)?;
             require_accepted(profile.path())?;
         }
-        for previous in [LEGACY_TERMS, &english.replace("Version 8", "Version 7"), &chinese.replace("第 8 版", "第 7 版")] {
+        let old_en = english.replacen("Version ", "Previous version ", 1);
+        let old_zh = chinese.replacen("第 ", "旧版 ", 1);
+        for previous in [LEGACY_TERMS, &old_en, &old_zh] {
             fs::write(&accepted, previous)?;
             assert!(require_accepted(profile.path()).is_err());
         }

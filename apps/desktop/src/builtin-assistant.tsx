@@ -20,7 +20,6 @@ import type { MenuItem } from "./context-menu";
 import { ComposerInput } from "./composer-input";
 import { usePopupDismiss } from "./use-popup-dismiss";
 import { WebSearchButton, WebSources } from "./assistant-web";
-import { ThinkingEffort } from "./thinking-effort";
 import { LanguageContext, t } from "./locale";
 import { RichMessage } from "./rich-message";
 import { windows } from "./window-chrome";
@@ -487,7 +486,6 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
               {provider && model && <WebSearchButton enabled={searchEnabled} supported={!!destination}
                 attached={!!attachedIds.length || !!local.files.length} busy={busy}
                 onToggle={() => setSearchTarget(searchEnabled ? undefined : destination)} />}
-              {selection && !unavailable && <ThinkingEffort />}
             </ComposerInput>
           </div>
         </form>

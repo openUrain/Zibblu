@@ -11,7 +11,7 @@
 | `preview-chat.png` | 宽窗口预览 | 会话列表、群头像、免打扰红点、文件卡片 |
 | `preview-compact.png` | 紧凑窗口预览 | 窄窗口里的聊天与输入区 |
 | `preview-editor.png` / `preview-editor-zh.png` | 视频剪辑 | 本地生成的山景视频、V1 缩略图、A1 波形与播放头 |
-| `preview-assistant-slider.png` / `preview-assistant-slider-zh.png` | Zibblu 助手 | 思考强度滑块、单次联网与网页来源 |
+| `preview-assistant-slider.png` / `preview-assistant-slider-zh.png` | Zibblu 助手（历史截图） | 旧版思考强度滑块，当前版本已移除 |
 | `preview-settings.png` / `preview-settings-zh.png` | 独立设置 | 左侧分类、语言与关闭行为 |
 | `preview-private.png` | 私密会话预览 | 文字聊天与连接状态 |
 | `01-sign-in.png` | Windows 登录 / 继续登录 | 品牌首屏、登录账户选择 |

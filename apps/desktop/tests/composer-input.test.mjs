@@ -19,7 +19,6 @@ const vite = await createServer({
 after(() => vite.close());
 const { ComposerInput } = await vite.ssrLoadModule("/src/composer-input.tsx");
 const { AiPromptBubble } = await vite.ssrLoadModule("/src/ai.tsx");
-const { ThinkingEffort } = await vite.ssrLoadModule("/src/thinking-effort.tsx");
 const { AssistantModelChoices } = await vite.ssrLoadModule("/src/builtin-assistant.tsx");
 const { WebSearchButton, WebSources } = await vite.ssrLoadModule("/src/assistant-web.tsx");
 const { applyAppLanguage, forwardNotice } = await vite.ssrLoadModule("/src/locale.ts");
@@ -67,17 +66,15 @@ test("a compact label leaves the full accessible name and a matching outline", (
   assert.equal(html.match(/class="composer-label-full">Ask with web search</g)?.length, 2);
 });
 
-test("automatic thinking stays visible with and without search and never offers a manual override", () => {
-  for (const [language, label] of [["en", "Thinking effort · Auto"], ["zh-CN", "思考强度 · 自动"]]) {
+test("the assistant composer keeps web search beside send without a reasoning control", () => {
+  for (const language of ["en", "zh-CN"]) {
     applyAppLanguage(language);
     for (const enabled of [false, true]) {
-      const html = render("assistant", { attach, children: [
-        h(WebSearchButton, { key: "search", enabled, supported: true, attached: false, busy: false, onToggle() {} }),
-        h(ThinkingEffort, { key: "effort" }),
-      ] });
+      const html = render("assistant", { attach, children:
+        h(WebSearchButton, { enabled, supported: true, attached: false, busy: false, onToggle() {} }),
+      });
       assert.ok(html.includes('aria-pressed="' + enabled + '"'));
-      assert.ok(html.includes('aria-label="' + label + '"'));
-      assert.doesNotMatch(html, /role="slider"|popoverTarget|type="range"|effort-button/);
+      assert.doesNotMatch(html, /role="slider"|type="range"|builtin-effort|Thinking effort|思考强度/);
     }
   }
 });

@@ -3,6 +3,7 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ai, hasCatalog, type PlatformQuota } from "./ai-api";
 import { noticeAccepted } from "./ai-terms";
+import { windows } from "./platform";
 import { errorMessage } from "./api";
 import { appLanguage } from "./locale";
 
@@ -31,7 +32,8 @@ export function useModelCatalog(server: string, owner: string) {
     setFailure("");
     if (force) setLoading(true);
     try {
-      if (!await noticeAccepted(language) || ticket !== order.current) return;
+      // Windows checks the installation receipt in the native catalog command.
+      if ((!windows && !await noticeAccepted(language)) || ticket !== order.current) return;
       const live = await ai.quota(owner, force);
       if (ticket === order.current) setQuota(live);
     } catch (error) {

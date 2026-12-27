@@ -93,7 +93,7 @@ function App({ initialPreferences, settingsError }: { initialPreferences?: Prefe
       setPreferences(current => current && { ...current, server: result.server, saved_account: undefined, saved_accounts: undefined });
       setSession(result);
     }} />}
-    {label === "main" && session && preferences && !settingsError && <AiUseNotice />}
+    {!windows && label === "main" && session && preferences && !settingsError && <AiUseNotice />}
     {windows && <WindowClosePrompt save={setCloseAction} />}
   </CompactWindowBar.Provider>;
 }

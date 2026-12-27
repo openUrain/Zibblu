@@ -62,6 +62,7 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["The Zibblu server took too long to respond. Try again in a moment.", "服务器响应超时，请稍后重试。"],
   ["The server's security certificate could not be verified. Check the address and your system clock, or contact the server administrator.", "无法验证服务器的安全证书。请检查地址与系统时间，或联系服务器管理员。"],
   ["The service returned an invalid response.", "无法读取服务器返回的内容，请重试。", "Can’t read the server’s reply. Try again."],
+  ["Run the current Windows installer interactively to enable AI.", "请打开当前版本的 Windows 安装包，完成安装后再使用 AI。"],
   ["Open the main Zibblu window to see the current data notice before using AI.", "请先在 Zibblu 主窗口查看本版数据说明。"],
   ["AI data access changed. Ask again.", "AI 数据权限已变更，请重新提问。"],
   ["AI access to this data is off. Review AI data access in Settings.", "已撤销此类数据的读取权限。可在设置中管理 AI 数据权限。"],

@@ -4,6 +4,7 @@ import type { AiTerms } from "./ai-api";
 import { errorMessage } from "./api";
 import { Dialog } from "./common";
 import { appLanguage, t } from "./locale";
+import { windows } from "./platform";
 
 export const aiTermsLabel = () => t("AI terms and privacy", "AI 条款与隐私说明");
 
@@ -18,6 +19,7 @@ export function useAiTerms() {
   const language = appLanguage();
   return useCallback(async () => {
     if (!await noticeAccepted(language)) {
+      if (windows) throw new Error(t("Run the current Windows installer interactively to enable AI.", "请打开当前版本的 Windows 安装包，完成安装后再使用 AI。"));
       throw new Error(t("Open the main Zibblu window to see the current data notice before using AI.", "请先在 Zibblu 主窗口查看本版数据说明。"));
     }
   }, [language]);
