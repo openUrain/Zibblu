@@ -84,6 +84,14 @@ impl GatewayTurns {
                 Message::System { content } => {
                     input.push(json!({"role":"system","content":content}))
                 }
+                Message::Assistant(reply)
+                    if reply
+                        .content
+                        .iter()
+                        .all(|part| matches!(part, AssistantContent::Text(_))) =>
+                {
+                    input.push(json!({"role":"assistant","content":reply.text()}))
+                }
                 Message::Assistant(_) => input.push(
                     envelopes
                         .next()
@@ -166,6 +174,22 @@ mod tests {
     use super::*;
     use rig_agent::run::{AgentRunStep, PendingToolCall};
     use zibblu_core::assistant::AiToolCall;
+
+    #[test]
+    fn prior_text_does_not_consume_a_tool_envelope() -> Result<()> {
+        let previous = [
+            Arc::new(Message::user("photo")),
+            Arc::new(Message::assistant("a racing car")),
+        ];
+        let input =
+            GatewayTurns::default().input(&previous, &Message::user("which one?"), false)?;
+        assert_eq!(
+            input[1],
+            json!({"role":"assistant","content":"a racing car"})
+        );
+        assert_eq!(input[2]["content"], "which one?");
+        Ok(())
+    }
 
     #[test]
     fn rig_pairs_an_over_budget_batch_and_keeps_the_gateway_envelope() -> Result<()> {

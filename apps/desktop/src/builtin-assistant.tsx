@@ -1,13 +1,13 @@
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowLeft, ChevronDown, MessageSquare, RefreshCw, Settings, Paperclip, X } from "./icons";
+import { ArrowLeft, Clock, Plus, ChevronDown, MessageSquare, RefreshCw, Settings, Paperclip, X } from "./icons";
 import { Fragment, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { FormEvent } from "react";
 import { useAssistantFiles } from "./use-assistant-files";
 import { AiFileChips, MAX_FILES, AiHistoryNotice, AiJobBubble, AiPromptBubble, AiSources, builtinAssistantName, ProviderLogo, ProviderTabs, ShareAiReply, useAiMessageMenu } from "./ai";
 import { ai, aiProviders, builtinAssistantId, familyModels, hasCatalog, managed, managedProviders, providerLabel } from "./ai-api";
 import { PlatformQuotaView, limitMessage, modelLabel } from "./platform-quota";
-import type { AiProvider, PlatformQuota } from "./ai-api";
+import type { AiProvider, PlatformQuota, Thread, ThreadList } from "./ai-api";
 import { useModelCatalog } from "./use-model-catalog";
 import { useAiTerms } from "./ai-terms";
 import type { AiJob, AiReply, Assistant, BuiltinModel, BuiltinSelection } from "./ai-api";
@@ -15,7 +15,7 @@ import type { ChatAiHistory } from "./chat-ai-history";
 import { errorMessage } from "./api";
 import { canReselectAiFiles } from "./app-errors";
 import type { Conversation, Directory, User } from "./api";
-import { Blank, Brand, chatName, displayName, ChatTime, People, startsTimeGroup } from "./common";
+import { Blank, Brand, Dialog, chatName, displayName, ChatTime, People, startsTimeGroup } from "./common";
 import { clearMessageSelectionOnBlank, menuItemName, useEditMenu, useMenu, useMenuAnchor } from "./context-menu";
 import type { MenuItem } from "./context-menu";
 import { ComposerInput } from "./composer-input";
@@ -24,6 +24,15 @@ import { WebSearchButton, WebSources } from "./assistant-web";
 import { LanguageContext, t } from "./locale";
 import { RichMessage } from "./rich-message";
 import { windows } from "./window-chrome";
+
+function newThread(temporary = false): Thread { return { id: crypto.randomUUID(), temporary }; }
+
+export function threadPromptIds(data: ThreadList, thread: Thread, existing: string[]) {
+  if (thread.temporary) return new Set(data.prompts.map(p => p.id));
+  if (thread.id) return new Set(data.threads.find(row => row.id === thread.id)?.prompts ?? []);
+  const assigned = new Set(data.threads.flatMap(row => row.prompts));
+  return new Set(existing.filter(id => !assigned.has(id)));
+}
 
 const MAX_ATTACHED_CHATS = 8;
 
@@ -160,7 +169,36 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
   const atBottom = useRef(true);
   const pickerId = useId();
   const failed = (error: unknown) => setFailure(errorMessage(error));
-  const local = useAssistantFiles(owner, !!pending || searchEnabled, failed);
+  const local = useAssistantFiles(owner, !!pending, failed);
+  const [thread, setThread] = useState<Thread>();
+  const [listing, setListing] = useState<ThreadList>();
+  const [edit, setEdit] = useState<"rename" | "delete">();
+  const [title, setTitle] = useState("");
+  const current = listing?.threads.find(row => row.id === thread?.id);
+  const temporary = thread?.temporary ? thread.id : undefined;
+  const legacy = thread?.id === "";
+  useEffect(() => {
+    let active = true;
+    void ai.threads(own.id, temporary).then(data => {
+      if (!active) return;
+      setListing(data);
+      setThread(previous => previous ?? (data.threads.length ? { id: data.threads[0].id, temporary: false } : newThread()));
+    }).catch(error => { if (active) failed(error); });
+    return () => { active = false; };
+  }, [owner, prompts, replies, temporary]);
+  useEffect(() => () => {
+    if (temporary) void ai.editThread(own.id, { id: temporary, temporary: true }).catch(() => {});
+  }, [owner, temporary]);
+  const ids = listing && thread ? threadPromptIds(listing, thread, [
+    ...prompts.map(p => p.id), ...replies.map(r => r.prompt_id),
+  ]) : new Set<string>();
+  const visibleJobs = jobs.filter(job => ids.has(job.prompt_id));
+  const running = visibleJobs.some(job => job.phase !== "failed");
+  const confirmation = visibleJobs.find(job => job.phase === "confirm_image" || job.phase === "confirm_query");
+  const reverse = confirmation?.phase === "confirm_image";
+  const decide = (allow: boolean) => {
+    if (confirmation) void ai.confirmLookup(own.id, confirmation.id, allow).catch(failed);
+  };
   const busy = !!pending || local.reading;
   const menu = useAiMessageMenu(failed);
   const language = useContext(LanguageContext);
@@ -175,10 +213,11 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
   useLayoutEffect(() => () => {
     requestScope.current += 1;
   }, [own.id, server, selection?.provider, selection?.model,
-    destination, attachedIds, attachedChats.length, local.files]);
+    destination, attachedIds, attachedChats.length, local.files, thread?.id]);
 
   useLayoutEffect(() => {
     currentOwner.current = owner;
+    setThread(undefined); setListing(undefined); setEdit(undefined);
     saved.current = null;
     setModel(null);
     setFailure("");
@@ -280,10 +319,46 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
     });
   }
 
+  function switchThread(next: Thread) {
+    if (next.id === thread?.id) return;
+    requestScope.current++;
+    atBottom.current = true;
+    setFailure(""); setQuestion(""); setAttachedIds([]); setSearchTarget(undefined);
+    local.clear(); setThread(next); setEdit(undefined);
+    if (temporary) setListing(data => data && { ...data, prompts: [], replies: [] });
+  }
+
+  function historyMenu(anchor: HTMLElement) {
+    const items: MenuItem[] = [
+      { label: t("Temporary chat", "临时对话"), checked: !!temporary, action: () => switchThread(newThread(true)) },
+    ];
+    if (thread && current) items.push(
+      { label: t("Rename", "重命名"), action: () => { setTitle(current.title); setEdit("rename"); } },
+      { label: t("Delete conversation", "删除对话"), danger: true, action: () => setEdit("delete") },
+    );
+    listing?.threads.forEach((row, i) => items.push({ label: row.title || t("Untitled", "未命名对话"),
+      id: row.id, checked: thread?.id === row.id, divider: i === 0,
+      action: () => switchThread({ id: row.id, temporary: false }) }));
+    const known = new Set(listing?.threads.flatMap(row => row.prompts));
+    if (prompts.some(p => !known.has(p.id)) || replies.some(r => !known.has(r.prompt_id))) items.push({
+      label: t("Earlier messages", "旧版记录"), divider: true, checked: legacy, action: () => switchThread({ id: "", temporary: false }),
+    });
+    openMenu(anchor, items);
+  }
+
+  async function updateThread() {
+    if (!thread || !edit) return;
+    try {
+      await ai.editThread(own.id, thread, edit === "rename" ? title.trim() : undefined);
+      if (edit === "delete") switchThread(newThread());
+      setEdit(undefined);
+    } catch (error) { setEdit(undefined); failed(error); }
+  }
+
   async function submit(event?: FormEvent) {
     event?.preventDefault();
     const trimmed = question.trim();
-    if (!selection || !provider || !trimmed || oversized || busy || unavailable) return;
+    if (!thread || running || !selection || !provider || !trimmed || oversized || busy || unavailable) return;
     const scope = requestScope.current;
     const isCurrent = () => requestScope.current === scope;
     setFailure("");
@@ -294,9 +369,11 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
       if (!isCurrent() || currentOwner.current !== owner || stored?.model !== selection.model
         || stored.provider !== selection.provider) return;
       setSearchTarget(undefined);
+      const target = legacy ? newThread() : thread;
       await ai.startBuiltin(selection, trimmed,
-        searchEnabled ? [] : attachedChats.map(chat => chat.id), searchEnabled, own.id, local.selection);
+        searchEnabled ? [] : attachedChats.map(chat => chat.id), searchEnabled, own.id, target, local.selection);
       if (currentOwner.current !== owner) return;
+      if (legacy) setThread(target);
       setQuestion("");
       setAttachedIds([]);
       local.clear();
@@ -313,9 +390,9 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
   const remove = (id: string, kind: "prompt" | "reply" | "job") =>
     void ai.deleteLocal(builtinAssistantId, id, kind).catch(failed);
   const timeline = [
-    ...prompts.map(item => ({ type: "prompt" as const, item })),
-    ...replies.map(item => ({ type: "reply" as const, item })),
-    ...jobs.map(item => ({ type: "job" as const, item })),
+    ...(temporary ? listing?.prompts ?? [] : prompts).filter(p => ids.has(p.id)).map(item => ({ type: "prompt" as const, item })),
+    ...(temporary ? listing?.replies ?? [] : replies).filter(r => ids.has(r.prompt_id)).map(item => ({ type: "reply" as const, item })),
+    ...visibleJobs.map(item => ({ type: "job" as const, item })),
   ].sort((a, b) => a.item.created_at - b.item.created_at
     || Number(a.type !== "prompt") - Number(b.type !== "prompt")
     || a.item.id.localeCompare(b.item.id));
@@ -323,9 +400,10 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
 
   useLayoutEffect(() => {
     if (log.current && atBottom.current) log.current.scrollTop = log.current.scrollHeight;
-  }, [prompts, replies, jobs]);
+  }, [prompts, replies, jobs, thread, listing]);
 
-  const name = builtinAssistantName(remarks[builtinAssistantId]);
+  const name = temporary ? t("Temporary chat", "临时对话") : legacy ? t("Earlier messages", "旧版记录")
+    : current?.title || builtinAssistantName(remarks[builtinAssistantId]);
   const oversized = new TextEncoder().encode(question.trim()).length > 8192;
   const needsSetup = !retryHistory && !selection && timeline.length === 0;
   const active = selection && managed(selection.provider)
@@ -400,6 +478,10 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
           </div>}
         </div>
       </div>
+      <button type="button" className="icon-button" title={t("New chat", "新对话")} aria-label={t("New chat", "新对话")}
+        disabled={busy} onClick={() => switchThread(newThread())}><Plus size={20} /></button>
+      <button type="button" className="icon-button" title={t("Chat history", "历史对话")} aria-label={t("Chat history", "历史对话")}
+        disabled={busy || !listing} aria-haspopup="menu" onClick={event => historyMenu(event.currentTarget)}><Clock size={19} /></button>
       <button type="button" className="icon-button" aria-label={t("AI assistant settings", "AI 助手设置")}
         title={t("AI assistant settings", "AI 助手设置")} onClick={settings}>
         <Settings size={20} />
@@ -447,6 +529,9 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
           </div>
         </div>
         <form className="composer" onSubmit={event => void submit(event)}>
+          {(temporary || legacy) && <small className="muted">{temporary
+            ? t("Cleared when you leave. Model usage still counts.", "离开后清除临时对话，模型调用仍计入额度。")
+            : t("Your next message starts a new chat.", "旧版记录仅供查看，发送消息将开启新对话。")}</small>}
           {!pickerOpen && feedback}
           {oversized && <div className="inline-error" role="alert">{t("Question too long. Shorten it and try again.", "问题太长，请缩短后再发。")}</div>}
           <div className="composer-box">
@@ -466,12 +551,12 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
               value={question} onChange={event => setQuestion(event.currentTarget.value)}
               onPaste={local.onPaste} onKeyDown={local.onKeyDown}
               onContextMenu={windows ? event => openEditMenu(event, local.pasteClipboard) : undefined}
-              sendLabel={sendLabel} sending={pending === "send"} sendDisabled={!provider || !question.trim() || oversized || busy || unavailable}
+              sendLabel={sendLabel} sending={pending === "send"} sendDisabled={!thread || running || !provider || !question.trim() || oversized || busy || unavailable}
               attach={{
                 label: t("Add files or chats", "添加文件或关联聊天"),
-                title: searchEnabled ? t("Turn off web search to add files or chats", "关闭联网搜索后可添加文件或关联聊天") : undefined,
+
                 expanded: menuAnchor?.classList.contains("builtin-attach-button") ?? false,
-                disabled: busy || searchEnabled,
+                disabled: busy,
                 onClick: event => {
                   const items: MenuItem[] = Array.from(attachableChats.values(), chat => {
                     const selected = attachedIds.includes(chat.id);
@@ -499,13 +584,34 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
                 },
               }}>
               {provider && model && <WebSearchButton enabled={searchEnabled} supported={!!destination}
-                attached={!!attachedIds.length || !!local.files.length} busy={busy}
+                attached={!!attachedIds.length} busy={busy}
                 onToggle={() => setSearchTarget(searchEnabled ? undefined : destination)} />}
             </ComposerInput>
           </div>
         </form>
       </div>
     </div>
+    {confirmation && <Dialog title={reverse ? t("Find matching images?", "查找这张图的出处？") : t("Search the web?", "联网查询？")} close={() => decide(false)}>
+      <p>{reverse ? t("Send a re-encoded copy to Google Cloud Vision for this search only. No filename, question or history is sent to Google.",
+        "仅本次向 Google Cloud Vision 发送重新编码的图片，不附带文件名、问题或聊天记录。")
+        : t("Only these keywords will go to web search.", "本次只将以下关键词交给联网搜索。")}</p>
+      <p className="lookup-detail" dir="auto">{confirmation.status_text}</p>
+      <small className="muted">{t("Counts toward your weekly quota.", "本次查询计入周额度。")}</small>
+      <div className="dialog-actions">
+        <button className="button subtle" onClick={() => decide(false)}>{t("Answer without searching", "仅根据现有内容回答")}</button>
+        <button className="button primary" onClick={() => decide(true)}>{reverse ? t("Send image once", "同意本次搜图") : t("Search", "搜索")}</button>
+      </div>
+    </Dialog>}
+    {edit && <Dialog title={edit === "rename" ? t("Rename", "重命名") : t("Delete conversation", "删除对话")} close={() => setEdit(undefined)}>
+      {edit === "rename" ? <input className="input" maxLength={80} value={title} aria-label={t("Title", "对话名称")}
+        onChange={event => setTitle(event.target.value)} /> :
+        <p>{t("Delete this chat and its local attachments? This cannot be undone.", "删除本次对话及其本机附件副本？此操作无法撤销。")}</p>}
+      <div className="dialog-actions">
+        <button className="button subtle" onClick={() => setEdit(undefined)}>{t("Cancel", "取消")}</button>
+        <button className={edit === "rename" ? "button primary" : "button danger"} disabled={edit === "rename" && !title.trim()}
+          onClick={() => void updateThread()}>{edit === "rename" ? t("Save", "保存") : t("Delete", "删除")}</button>
+      </div>
+    </Dialog>}
     {sharing && <ShareAiReply reply={sharing} members={[]} own={own.id} destinations={chats} close={() => setSharing(undefined)} published={async () => {
       await refresh(); setSharing(undefined);
     }} />}

@@ -25,6 +25,17 @@ pub struct AiWebAnswer {
 }
 
 impl AiProvider {
+    pub async fn image_search(self, model:&str,session:&str,jpeg:&str) -> Result<AiWebAnswer> {
+        ensure!(self.is_managed() && jpeg.len()<=2_800_000 && jpeg.starts_with("/9j/"), UNSUPPORTED);
+        let base=self.gateway_url()?;
+        super::gateway::validate(&base,session)?;
+        let response=provider_client(Duration::from_secs(120))?.post(base.join("web-search")?)
+            .bearer_auth(session).header("Idempotency-Key",uuid::Uuid::new_v4().simple().to_string())
+            .json(&json!({"model":model,"image_jpeg":jpeg})).send().await
+            .map_err(|_|anyhow::anyhow!("Could not reach openUrain AI"))?;
+        self.web_answer(&response_body(response).await?)
+    }
+
     pub async fn web_search(self,model:&str,session:&str,prompt:&str) -> Result<AiWebAnswer> {
         let http=provider_client(Duration::from_secs(120))?;
         let request=self.web_request(&http,model,session,prompt)?;

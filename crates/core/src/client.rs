@@ -4,6 +4,8 @@ mod ai_access;
 pub use ai_access::{AiAccess, AiData, AiDirectoryScope};
 mod ai_context;
 mod ai_prompts;
+mod ai_threads;
+pub use ai_threads::{AssistantThread, PriorTurn, ThreadContext};
 mod ai_prompt_items;
 mod chat_prefs;
 mod device;

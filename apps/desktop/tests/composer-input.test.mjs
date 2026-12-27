@@ -106,7 +106,7 @@ test("a web search stays unavailable when a chat is attached or the provider is 
     assert.match(button(blocked), /aria-pressed="false" aria-disabled="true"/);
   }
   assert.match(button({ enabled: true }), /aria-pressed="true" aria-disabled="false"/);
-  assert.match(button({ attached: true }), /Remove chats and files to search the web/);
+  assert.match(button({ attached: true }), /Detach chats to search the web/);
 });
 
 test("historical sources stay collapsed and contain only distinct HTTP links", () => {

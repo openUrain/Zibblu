@@ -17,7 +17,7 @@ const vite = await createServer({
   configFile: false, server: { watch: null, ws: false }, appType: "custom",
 });
 after(() => vite.close());
-const { attachmentChoices, AttachedChat } = await vite.ssrLoadModule("/src/builtin-assistant.tsx");
+const { attachmentChoices, AttachedChat, threadPromptIds } = await vite.ssrLoadModule("/src/builtin-assistant.tsx");
 const { captureMenuTarget, menuItemName, MenuItems, moveMenuFocus } = await vite.ssrLoadModule("/src/context-menu.tsx");
 const { builtinAssistantId } = await vite.ssrLoadModule("/src/ai-api.ts");
 const { applyAppLanguage } = await vite.ssrLoadModule("/src/locale.ts");
@@ -142,4 +142,13 @@ test("right-click then keyboard has independent focus, danger and high-contrast 
   assert.match(code, /^\.app-menu\[data-navigation="keyboard"\] button:enabled:focus::before\s*\{[^}]*outline:\s*2px solid currentColor/m);
   assert.match(code, /^\.app-menu\[data-navigation="keyboard"\] button\.danger:enabled:focus,[^{]*\{[^}]*--menu-row-highlight:\s*var\(--danger-bg\)/m);
   assert.match(code, /@media \(forced-colors: active\)\s*\{\s*\.app-menu\[data-navigation="keyboard"\] button:enabled:focus::before,[^{]*\{[^}]*outline:\s*2px solid Highlight/);
+});
+
+test("assistant history keeps earlier, saved and temporary prompts separate", () => {
+  const data = { threads: [{ id: "A", prompts: ["p1"] }, { id: "B", prompts: ["p2"] }], prompts: [{ id: "temp" }] };
+  const rows = ["legacy", "p1", "p2"];
+  assert.deepEqual([...threadPromptIds(data, { id: "A" }, rows)], ["p1"]);
+  assert.deepEqual([...threadPromptIds(data, { id: "" }, rows)], ["legacy"]);
+  assert.deepEqual([...threadPromptIds(data, { id: "tmp", temporary: true }, rows)], ["temp"]);
+  assert.equal(threadPromptIds(data, { id: "new" }, rows).size, 0);
 });

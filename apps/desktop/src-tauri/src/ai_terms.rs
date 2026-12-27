@@ -24,10 +24,10 @@ fn terms() -> (&'static str, &'static str) {
     #[cfg(not(any(windows, target_os = "ios")))]
     {
         static TERMS: std::sync::LazyLock<(String, String)> = std::sync::LazyLock::new(|| (
-            ENGLISH_TERMS.replace("Windows ", "").replace("Version 9", "Version 8")
+            ENGLISH_TERMS.replace("Windows ", "").replace("Version 10", "Version 9")
                 .replace("By installing Zibblu you agree to these terms. Setup records this version on this device when installation completes.",
                          "By using Zibblu you agree to these terms. This device records the current version on first use."),
-            CHINESE_TERMS.replace("Windows ", "").replace("第 9 版", "第 8 版")
+            CHINESE_TERMS.replace("Windows ", "").replace("第 10 版", "第 9 版")
                 .replace("安装 Zibblu 即表示同意本说明。安装完成后，安装程序会在本机记录这一版本。",
                          "使用 Zibblu 即表示同意本说明。首次使用后，本机会记录这一版本。"),
         ));
@@ -174,10 +174,10 @@ mod tests {
     #[test]
     fn missing_and_old_terms_fail_closed() -> Result<()> {
         let profile = tempfile::tempdir()?;
-        assert!(ENGLISH_TERMS.contains("Version 9") && ENGLISH_TERMS.contains("web search"));
-        assert!(CHINESE_TERMS.contains("第 9 版") && CHINESE_TERMS.contains("联网搜索"));
-        assert!(!ENGLISH_TERMS.contains("第 9 版"));
-        assert!(!CHINESE_TERMS.contains("Version 9"));
+        assert!(ENGLISH_TERMS.contains("Version 10") && ENGLISH_TERMS.contains("web search"));
+        assert!(CHINESE_TERMS.contains("第 10 版") && CHINESE_TERMS.contains("联网搜索"));
+        assert!(!ENGLISH_TERMS.contains("第 10 版"));
+        assert!(!CHINESE_TERMS.contains("Version 10"));
         assert!(require_accepted(profile.path()).is_err());
         let accepted = profile.path().join(ACCEPTED_FILE);
         fs::write(&accepted, "Zibblu Windows AI Terms and Privacy Notice · Version 1\n")?;
