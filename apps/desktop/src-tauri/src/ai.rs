@@ -1,4 +1,4 @@
-use crate::commands::{Desktop, Result as CommandResult};
+use crate::commands::{AppLanguage, Desktop, Result as CommandResult};
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 use zibblu_core::{
     AiAccess, AiData, AiLocalPrompt, AiLocalReply, AiScope, Attachment, AttachmentKind, Client, MAX_AI_PROMPT_BYTES,
     assistant::{
-        AiCancelledError, AiFile, AiMessage, AiProvider, AiSnapshot, valid_model_id,
+        AiCancelledError, AiFile, AiMessage, AiProvider, AiSnapshot, IncompleteReply, valid_model_id,
     },
     assistant_extract::{
         AuthorizedAiAttachment, ExtractError, ExtractedAttachment, SupportedAttachmentKind, attachment_type_label, classify_attachment,
@@ -1286,13 +1286,15 @@ fn with_coverage(answer: String, warnings: &[String]) -> String {
     if warnings.is_empty() { return answer; }
     // The renderer treats answers as Markdown. File and sheet names are untrusted.
     let mut result = answer;
-    for note in warnings {
+    result.push_str("\n\n读取范围 · ");
+    for (index, note) in warnings.iter().enumerate() {
         let safe: String = note.chars().map(|c| match c {
             '`' => 'ˋ',
             _ if c.is_control() => ' ',
             _ => c,
         }).collect();
-        result.push_str(&format!("\n\n读取范围 · `{}`", safe));
+        if index > 0 { result.push_str("  \n"); }
+        result.push_str(&format!("`{safe}`"));
     }
     result.trim_start().to_owned()
 }
@@ -1324,9 +1326,10 @@ async fn execute_ai_job(
     let mut extract_cancel_rx = cancel_rx.clone();
     extract_and_send(
         platform,
+        approved.task,
+        app.state::<Desktop>().app_language().unwrap_or_default(),
         &approved.prompt,
         &approved.messages,
-        &[],
         cancelled,
         || async {
             let mut extracted: Vec<ExtractedAttachment> =
@@ -1456,9 +1459,10 @@ async fn execute_ai_job(
 
 async fn extract_and_send<EFut, RFut, SFut>(
     platform: Option<&zibblu_core::PlatformModel>,
+    task: AiTask,
+    language: AppLanguage,
     prompt: &str,
     messages: &[AiMessage],
-    files: &[AiFile],
     cancelled: &AtomicBool,
     extract_all: impl FnOnce() -> EFut,
     recheck: impl FnMut() -> RFut,
@@ -1470,25 +1474,32 @@ where
     SFut: std::future::Future<Output = Result<String>>,
 {
     let extracted = extract_all().await?;
-    let requests = plan_requests(platform, prompt, messages, files, &extracted)?;
+    let requests = plan_requests(platform, prompt, messages, &[], &extracted)?;
     if requests.requests.is_empty() {
         let mut check = recheck;
         check().await?;
         return Ok((String::new(), requests.warnings));
     }
-    let mut answers = send_chunks(requests.requests, cancelled, recheck, send).await?;
+    let total = requests.requests.len();
+    let mut answers = send_chunks(requests.requests, task, cancelled, recheck, send).await?;
 
-    if answers.len() == 1 {
+    if total == 1 {
         Ok((answers.pop().expect("single chunk answer"), requests.warnings))
     } else {
-        let mut combined = format!("分块回答（{}）", answers.len());
+        let completed = answers.len();
+        let mut combined = match (language, completed == total) {
+            (AppLanguage::English, true) => format!("Reply in {total} parts"),
+            (AppLanguage::SimplifiedChinese, true) => format!("分块回答（{total}）"),
+            (AppLanguage::English, false) => format!(
+                "Completed {completed} of {total} parts. The next reply reached the output limit. Ask a narrower question or request a shorter answer."
+            ),
+            (AppLanguage::SimplifiedChinese, false) => format!(
+                "仅完成前 {completed}/{total} 块。下一块的回复超出长度上限，已停止。请缩小范围或要求简短回答。"
+            ),
+        };
+        let label = language.text("Part", "分块");
         for (idx, chunk_answer) in answers.iter().enumerate() {
-            combined.push_str(&format!(
-                "\n\n[分块 {}/{}]\n{}",
-                idx + 1,
-                answers.len(),
-                chunk_answer
-            ));
+            combined.push_str(&format!("\n\n[{label} {}/{total}]\n{chunk_answer}", idx + 1));
         }
         Ok((combined, requests.warnings))
     }
@@ -1498,6 +1509,7 @@ where
 /// revocation that lands between chunks stops the remaining sends.
 async fn send_chunks<P, RFut, SFut>(
     requests: Vec<P>,
+    task: AiTask,
     cancelled: &AtomicBool,
     mut recheck: impl FnMut() -> RFut,
     mut send: impl FnMut(usize, usize, P) -> SFut,
@@ -1516,7 +1528,25 @@ where
         if cancelled.load(Ordering::Acquire) {
             return Err(AiCancelledError.into());
         }
-        answers.push(send(idx, total, parts).await?);
+        let result = send(idx, total, parts).await;
+        if cancelled.load(Ordering::Acquire) {
+            return Err(AiCancelledError.into());
+        }
+        match result {
+            Ok(answer) => answers.push(answer),
+            // Only completed, directly displayed answers may survive a later output limit.
+            // Never feed partial evidence into another model turn.
+            Err(error) if task == AiTask::Selected && !answers.is_empty()
+                && matches!(error.downcast_ref::<IncompleteReply>(), Some(IncompleteReply::Length)) =>
+            {
+                recheck().await?;
+                if cancelled.load(Ordering::Acquire) {
+                    return Err(AiCancelledError.into());
+                }
+                break;
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(answers)
 }
@@ -1807,6 +1837,70 @@ mod tests {
     }
 
     #[test]
+    fn coverage_uses_one_label_and_keeps_file_names_inside_markdown_code() {
+        let notes = ["draft`\n[link](https://example.org)".into(), "invoice.pdf · PDF p.4 图像未读取".into()];
+        let reply = with_coverage(String::new(), &notes);
+        assert_eq!(reply.matches("读取范围").count(), 1);
+        assert!(reply.contains("`draftˋ [link](https://example.org)`"));
+        assert!(reply.contains("`invoice.pdf · PDF p.4 图像未读取`"));
+    }
+
+    #[test]
+    fn selected_chunks_mark_the_gap_and_stop_at_the_first_output_limit() -> Result<()> {
+        let model = serde_json::from_value(serde_json::json!({
+            "id":"m", "family":"openai", "name":"text", "context":4096, "max_output":1024, "capabilities":[]
+        }))?;
+        let cancelled = AtomicBool::new(false);
+        let (answer, warnings) = tauri::async_runtime::block_on(extract_and_send(
+            Some(&model), AiTask::Selected, AppLanguage::SimplifiedChinese, "Summarize", &[], &cancelled,
+            || async { Ok(vec![ExtractedAttachment::TextChunks {
+                name: "notes.txt".into(), chunks: vec!["x".repeat(1500); 3],
+            }]) },
+            || async { Ok(()) },
+            |idx, _, _| async move {
+                match idx {
+                    0 => Ok("first answer".to_owned()),
+                    1 => Err(IncompleteReply::Length.into()),
+                    _ => panic!("no further requests after the limit"),
+                }
+            },
+        ))?;
+        assert!(answer.starts_with("仅完成前 1/3 块"));
+        assert!(answer.contains("[分块 1/3]\nfirst answer"));
+        assert!(warnings.is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn incomplete_reply_does_not_bypass_a_denial_or_supply_agent_evidence() {
+        use std::cell::Cell;
+        for (task, failure, revoke, cancel) in [
+            (AiTask::Agent, IncompleteReply::Length, false, false),
+            (AiTask::Selected, IncompleteReply::ContentFilter, false, false),
+            (AiTask::Selected, IncompleteReply::Length, true, false),
+            (AiTask::Selected, IncompleteReply::Length, false, true),
+        ] {
+            let cancelled = AtomicBool::new(false);
+            let failed = Cell::new(false);
+            let mut error = Some(failure);
+            let result = tauri::async_runtime::block_on(send_chunks(
+                vec![(), ()], task, &cancelled,
+                || std::future::ready(if revoke && failed.get() {
+                    Err(anyhow::anyhow!("attachment revoked"))
+                } else { Ok(()) }),
+                |idx, _, _| std::future::ready(if idx == 0 {
+                    Ok("first answer".to_owned())
+                } else {
+                    failed.set(true);
+                    cancelled.store(cancel, Ordering::Release);
+                    Err(error.take().unwrap().into())
+                }),
+            ));
+            assert!(failed.get() && result.is_err());
+        }
+    }
+
+    #[test]
     fn revoked_attachment_stops_before_any_provider_request() {
         use std::sync::atomic::AtomicUsize;
         let cancelled = AtomicBool::new(false);
@@ -1817,6 +1911,7 @@ mod tests {
             sends.store(0, Ordering::SeqCst);
             tauri::async_runtime::block_on(send_chunks(
                 vec!["a", "b", "c"],
+                AiTask::Selected,
                 &cancelled,
                 || {
                     let seen = rechecks.fetch_add(1, Ordering::SeqCst);
@@ -1856,6 +1951,7 @@ mod tests {
             let cancelled = AtomicBool::new(false);
             let result = tauri::async_runtime::block_on(send_chunks(
                 vec!["first", "second", "third"],
+                AiTask::Selected,
                 &cancelled,
                 || std::future::ready(ensure_ordinary(origin, read_from, |chat| {
                     sends.get() > 0 && chat == enters_private
@@ -2092,8 +2188,9 @@ mod tests {
             let sends = AtomicUsize::new(0);
             let res = tauri::async_runtime::block_on(extract_and_send(
                 None,
+                AiTask::Selected,
+                AppLanguage::English,
                 "Summarize",
-                &[],
                 &[],
                 &cancelled,
                 || async {
@@ -2122,8 +2219,9 @@ mod tests {
         let sends = AtomicUsize::new(0);
         let reply = tauri::async_runtime::block_on(extract_and_send(
             None,
+            AiTask::Selected,
+            AppLanguage::English,
             "Summarize",
-            &[],
             &[],
             &cancelled,
             || async {

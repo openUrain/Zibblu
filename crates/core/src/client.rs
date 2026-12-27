@@ -17,7 +17,7 @@ mod staging;
 mod storage_stats;
 mod transfer;
 
-pub use ai_context::{AiContextMessage, AiScope, AiSearch, AuthorizedAiAttachment};
+pub use ai_context::{AiContextMessage, AiDirection, AiMedia, AiScope, AiSearch, AuthorizedAiAttachment};
 pub use ai_prompt_items::{AiPromptChat, AiPromptEntry, AiPromptFile, AiPromptUpload};
 pub use ai_prompts::{AiLocalPrompt, AiLocalReply, AiLocalSource, ZIBBLU_ASSISTANT};
 pub use chat_prefs::{ConversationPrefState, sort_conversations};

@@ -241,8 +241,15 @@ fn choice(bytes: &[u8]) -> Result<Value> {
 }
 
 fn text(reply: &Value) -> Result<String> {
+    match reply["finish_reason"].as_str() {
+        Some("length") => return Err(super::IncompleteReply::Length.into()),
+        Some("content_filter") => return Err(super::IncompleteReply::ContentFilter.into()),
+        _ => {}
+    }
     ensure!(
-        reply["finish_reason"] == "stop" && reply["message"]["tool_calls"].is_null(),
+        reply["finish_reason"] == "stop"
+            && (reply["message"]["tool_calls"].is_null()
+                || reply["message"]["tool_calls"].as_array().is_some_and(Vec::is_empty)),
         "The model did not complete the requested response."
     );
     reply["message"]["content"]
@@ -260,11 +267,12 @@ pub(super) fn answer(bytes: &[u8]) -> Result<String> {
 pub(super) fn turn(bytes: &[u8], tools: &[Value], require_tool: bool) -> Result<AiAgentTurn> {
     let reply = choice(bytes)?;
     if reply["finish_reason"] != "tool_calls" {
+        let answer = text(&reply)?;
         ensure!(
             !require_tool,
             "The selected model did not perform autonomous retrieval."
         );
-        return Ok(AiAgentTurn::Answer(text(&reply)?));
+        return Ok(AiAgentTurn::Answer(answer));
     }
     let raw = reply["message"]["tool_calls"]
         .as_array()
@@ -323,6 +331,21 @@ mod tests {
         assert!(status_error(429).contains("Try again"));
         assert!(status_error(413).contains("attachments"));
         assert_eq!(status_error(500), "openUrain AI is unavailable.");
+    }
+
+    #[test]
+    fn finish_reasons_distinguish_incomplete_replies_from_empty_call_lists() -> Result<()> {
+        use crate::assistant::IncompleteReply;
+        let reply = |reason| serde_json::to_vec(&json!({"choices":[{
+            "finish_reason":reason,"message":{"role":"assistant","content":"text","tool_calls":[]}
+        }]}));
+        assert_eq!(answer(&reply("stop")?)?, "text");
+        assert!(matches!(answer(&reply("length")?).unwrap_err().downcast_ref::<IncompleteReply>(),
+            Some(IncompleteReply::Length)));
+        let error = turn(&reply("content_filter")?, &[], false).err().unwrap();
+        assert!(matches!(error.downcast_ref::<IncompleteReply>(), Some(IncompleteReply::ContentFilter)));
+        assert!(answer(&reply("unknown")?).is_err());
+        Ok(())
     }
 
     fn body(request: &Request) -> Value {

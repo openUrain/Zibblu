@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { chineseErrorMessage, englishErrorMessage } from "../src/app-errors.ts";
+import { canReselectAiFiles, chineseErrorMessage, englishErrorMessage } from "../src/app-errors.ts";
 
 test("keeps save replacement recovery instructions in Chinese", () => {
   assert.equal(
@@ -16,6 +16,25 @@ test("keeps save replacement recovery instructions in Chinese", () => {
 test("preserves unmapped diagnostic details", () => {
   const diagnostic = "The server needs a newer client. Update and retry.";
   assert.equal(chineseErrorMessage(diagnostic), diagnostic);
+});
+
+test("assistant failures distinguish search limits, output length, and denied or interrupted requests", () => {
+  for (const [message, zh, reselect] of [
+    ["The task reached its retrieval limit. Ask a narrower question.", /检索上限.*时间/, false],
+    ["AI retrieval reached its context limit. Ask a narrower question.", /检索内容过多/, false],
+    ["The task reached its attachment analysis limit.", /附件分析上限/, false],
+    ["This model cannot search chats. Choose a model with tools.", /换用支持检索/, false],
+    ["The reply reached the model output limit. Ask for a shorter answer.", /长度上限.*简短/, true],
+    ["The model did not complete the requested response.", /未完成回复/, true],
+    ["The model did not return a text answer.", /没有返回文字/, true],
+    ["The provider filtered the reply.", /过滤/, false],
+    ["AI reply was interrupted. Usage may be pending.", /未自动重试.*用量/, false],
+    ["AI data access changed. Ask again.", /权限已变更/, false],
+  ]) {
+    assert.match(chineseErrorMessage(message), zh);
+    assert.equal(canReselectAiFiles(message), reselect);
+  }
+  assert.equal(canReselectAiFiles(null), false);
 });
 
 test("AI failures use only the status, even for older jobs that saved provider details", () => {

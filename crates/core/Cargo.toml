@@ -7,6 +7,7 @@ license.workspace = true
 
 [features]
 client = [
+  "dep:aho-corasick", "dep:schemars",
   "dep:anyhow", "dep:base64", "dep:eventsource-stream", "dep:futures-util", "dep:reqwest", "dep:serde_json", "dep:sha2", "dep:sqlx",
   "dep:rustls", "dep:tempfile", "dep:thiserror", "dep:tokio", "dep:walkdir", "dep:windows-sys", "dep:zeroize", "dep:zip",
   "dep:jni", "dep:ndk-context",
@@ -19,6 +20,7 @@ private-chat = [
 ]
 
 [dependencies]
+aho-corasick = { version = "1", optional = true }
 anyhow = { workspace = true, optional = true }
 base64 = { version = "0.22", optional = true }
 eventsource-stream = { version = "0.2.3", optional = true }
@@ -31,6 +33,7 @@ rcgen = { version = "0.14", default-features = false, features = ["ring"], optio
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "rustls-tls-native-roots", "json", "stream"], optional = true }
 ring = { version = "0.17", optional = true }
 rustls = { version = "0.23", default-features = false, optional = true }
+schemars = { version = "1", optional = true }
 serde.workspace = true
 serde_json = { workspace = true, optional = true }
 sha2 = { workspace = true, optional = true }

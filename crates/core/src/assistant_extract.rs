@@ -327,6 +327,34 @@ struct Pages {
 #[derive(Deserialize)]
 struct RenderedPage {page:u32, data:String}
 
+// Keep the locations, but include each omission only once in the answer and each request.
+fn coverage_note(warnings: &[String]) -> String {
+    let mut groups = std::collections::BTreeMap::<(&str, &str), Vec<u32>>::new();
+    for warning in warnings {
+        let location = ["§", "PDF p.", "幻灯片 "].into_iter().find_map(|prefix| {
+            let (number, reason) = warning.strip_prefix(prefix)?.split_once(' ')?;
+            Some((prefix, number.parse::<u32>().ok()?, reason))
+        });
+        if let Some((prefix, number, reason)) = location {
+            groups.entry((prefix, reason)).or_default().push(number);
+        } else {
+            groups.entry(("", warning)).or_default();
+        }
+    }
+    groups.into_iter().map(|((prefix, reason), mut positions)| {
+        if positions.is_empty() {
+            return reason.to_owned();
+        }
+        positions.sort_unstable();
+        positions.dedup();
+        let ranges = positions.chunk_by(|a, b| b - a == 1).map(|run| {
+            if run.len() == 1 { run[0].to_string() }
+            else { format!("{}–{}", run[0], run[run.len() - 1]) }
+        }).collect::<Vec<_>>();
+        format!("{prefix}{} {reason}", ranges.join("、"))
+    }).collect::<Vec<_>>().join("；")
+}
+
 impl Pages {
     fn parts(self, name:String) -> Result<Vec<ExtractedAttachment>> {
         let mut parts = Vec::new();
@@ -352,7 +380,7 @@ impl Pages {
         }
         ensure!(!parts.is_empty(), "No readable content was found in the document.");
         if !self.warnings.is_empty() {
-            parts.push(ExtractedAttachment::Coverage { name, note:self.warnings.join("；") });
+            parts.push(ExtractedAttachment::Coverage { name, note: coverage_note(&self.warnings) });
         }
         Ok(parts)
     }
@@ -785,6 +813,29 @@ mod tests {
         let request = build_chunked_requests("read", &[], &[], &parts)?;
         let body = serde_json::to_string(&request.requests)?;
         assert!(body.contains("PDF p.2") && body.contains("PDF p.4"));
+        Ok(())
+    }
+
+    #[test]
+    fn repeated_omissions_keep_locations_once_in_model_and_user_notes() -> Result<()> {
+        let scans = [6, 1, 3, 2, 1].map(|n| format!("PDF p.{n} 图像未读取"));
+        assert_eq!(coverage_note(&scans), "PDF p.1–3、6 图像未读取");
+        let pages: Pages = serde_json::from_value(serde_json::json!({
+            "sections":["[§1] 正文"], "images":[], "warnings":[
+                "§4 图形未读取", "§14 图形未读取", "§4 图形未读取", "§230 图形未读取",
+                "§14 裁剪图片未读取", "脚注未读取", "脚注未读取", "§A 其他说明"
+            ]
+        }))?;
+        let parts = pages.parts("plan.docx".into())?;
+        let plan = build_chunked_requests("read", &[], &[], &parts)?;
+        let input = serde_json::to_string(&plan.requests)?;
+        assert_eq!(plan.warnings.len(), 1);
+        for note in [&input, &plan.warnings[0]] {
+            assert!(note.contains("§4、14、230 图形未读取"));
+            assert_eq!(note.matches("图形未读取").count(), 1);
+            assert_eq!(note.matches("脚注未读取").count(), 1);
+            assert!(note.contains("§14 裁剪图片未读取") && note.contains("§A 其他说明"));
+        }
         Ok(())
     }
 

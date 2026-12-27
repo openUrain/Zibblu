@@ -185,11 +185,7 @@ async fn current_device_membership_and_recall_are_checked_without_waiting_for_sy
             AiScope::Recent { limit: 8 },
             AiScope::Search(AiSearch {
                 query: "fixture".into(),
-                sender: None,
-                since: None,
-                until: None,
-                near: None,
-                files_only: false,
+                ..AiSearch::default()
             }),
         ]
     };

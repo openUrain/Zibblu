@@ -529,21 +529,29 @@ impl Attachment {
             && safe_filename(&self.name)
     }
 
+    // The local file search and the preview must classify the same suffixes.
+    pub(crate) const PREVIEW_FORMATS: &'static [(&'static str, &'static str)] = &[
+        ("png", "image/png"),
+        ("apng", "image/png"),
+        ("jpg", "image/jpeg"),
+        ("jpeg", "image/jpeg"),
+        ("gif", "image/gif"),
+        ("webp", "image/webp"),
+        ("bmp", "image/bmp"),
+        ("mp4", "video/mp4"),
+        ("m4v", "video/mp4"),
+        ("webm", "video/webm"),
+        ("mov", "video/quicktime"),
+    ];
+
     pub fn preview_mime(&self) -> Option<&'static str> {
         if self.kind != AttachmentKind::File || self.size == 0 {
             return None;
         }
-        match self.name.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
-            "png" | "apng" => Some("image/png"),
-            "jpg" | "jpeg" => Some("image/jpeg"),
-            "gif" => Some("image/gif"),
-            "webp" => Some("image/webp"),
-            "bmp" => Some("image/bmp"),
-            "mp4" | "m4v" => Some("video/mp4"),
-            "webm" => Some("video/webm"),
-            "mov" => Some("video/quicktime"),
-            _ => None,
-        }
+        let extension = self.name.rsplit_once('.')?.1;
+        Self::PREVIEW_FORMATS.iter().find_map(|&(suffix, mime)| {
+            extension.eq_ignore_ascii_case(suffix).then_some(mime)
+        })
     }
 }
 

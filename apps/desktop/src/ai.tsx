@@ -641,8 +641,9 @@ export function AiPromptBubble({ prompt, assistantName, sender, menu, builtin = 
   </div>;
 }
 
-export function AiJobBubble({ job, onCancel, onDismiss, menu }: {
+export function AiJobBubble({ job, onCancel, onDismiss, onEditFileQuestion, menu }: {
   job: AiJob; onCancel: (jobId: string) => void; onDismiss?: (jobId: string) => void; menu?: React.HTMLAttributes<HTMLDivElement>;
+  onEditFileQuestion?: () => void;
 }) {
   const phaseLabel = job.phase === "web_searching" ? t("Searching the web…", "正在搜索网页…")
     : job.phase === "searching" ? t("Searching messages…", "正在搜索消息…")
@@ -666,6 +667,9 @@ export function AiJobBubble({ job, onCancel, onDismiss, menu }: {
           <div className="ai-job-copy">
             <strong>{t("AI request failed", "AI 生成失败")}</strong>
             <span className="ai-job-error-text">{job.error ? errorMessage(job.error) : t("No reply received.", "未收到回复。")}</span>
+            {onEditFileQuestion && <button type="button" className="text-button" onClick={onEditFileQuestion}>
+              {t("Edit question and reselect files", "编辑问题并重新选择文件")}
+            </button>}
           </div>
           {onDismiss && <button type="button" className="icon-button ai-job-cancel"
             aria-label={t("Dismiss failed AI status", "关闭失败提示")} title={t("Dismiss", "关闭")}
