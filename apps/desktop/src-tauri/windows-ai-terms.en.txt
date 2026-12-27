@@ -1,4 +1,4 @@
-﻿Zibblu Windows AI Terms and Privacy Notice · Version 9
+﻿Zibblu Windows AI Terms and Privacy Notice · Version 10
 
 By installing Zibblu you agree to these terms. Setup records this version on this device when installation completes. You can read it again in Settings → About. AI also requires a valid openUrain Account and platform authorization.
 
@@ -6,11 +6,13 @@ On this device, AI has ongoing, read-only access by default to ordinary messages
 
 Zibblu sends your question and retrieves relevant data only when you ask. Assistants can search across your authorized ordinary chats as needed for this question. You do not need to name or attach each chat. For example, write chat "Project" to search another chat, or contact @Alice or group "Project" for public details. The file picker grants access only to the files you pick for this request.
 
-This device saves copies of the files you add to a question, including names, sizes and available previews, in your local account history. It also saves references to chats you attach. These copies do not authorize later AI requests. Clear them under Settings → Storage → AI prompt attachments. Your questions, answers, original files and chats stay intact.
+Outside temporary conversations, this device saves copies of the files you add to a question, including names, sizes and available previews, in your local account history. It also saves references to chats you attach. These copies do not authorize later AI requests. Clear them under Settings → Storage → AI prompt attachments. Your questions, answers, original files and chats stay intact.
 
 If you attach chats in Zibblu Assistant, message and chat attachment searches are limited to those chats for this question.
 
-For models that support web search, enable web search before sending. Only your current question is supplied as search content. Zibblu excludes chat history, earlier questions and replies, and files. The provider may pass search terms to search services and charge for the search against the same weekly quota. Web search is off again for the next question.
+The assistant shares recent eligible turns and prior file analysis from this conversation with the selected model, including when you switch providers. It may summarize older turns using that model. Questions, answers and summaries remain in local history until deleted. Temporary conversations are held in memory and cleared when you leave. Start a new conversation to separate topics.
+
+The assistant can identify an image or propose a search. A web search uses your explicitly submitted question or keywords you approve. The provider may share search terms with search services. For image matching, only after your confirmation, the Gateway sends Google Cloud Vision one re-encoded image from this question or the immediately preceding eligible turn. It excludes the filename, question and conversation history. You may decline. Model calls, summaries and searches count toward the weekly quota, even if a search finds no matches.
 
 Zibblu uses your openUrain Account to load authorized models and shared weekly usage. When you ask a question, Zibblu Online and the openUrain AI Gateway forward it and the data authorized for this task (including selected images, documents and WAV or MP3 audio) to the model provider. The Gateway can parse authorized documents in memory and send text or pages supported by the selected model. The Gateway records usage against your shared weekly quota. By default it does not store questions, responses or attachment contents. The provider processes data under its own terms. Replies stay on your device.
 

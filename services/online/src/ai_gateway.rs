@@ -366,26 +366,28 @@ fn require_quota(quota: &AiQuota) -> Result<()> {
 
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
-struct Question {
-    model: String,
-    prompt: String,
+#[serde(untagged)]
+enum Question {
+    Text {model:String,prompt:String},
+    Image {model:String,image_jpeg:String},
 }
+pub(crate) const MAX_SEARCH:usize=3*1024*1024;
 
 fn prepare_search(payload: &[u8], quota: &AiQuota) -> Result<Vec<u8>> {
     let invalid = || Error::bad("Invalid search question.");
     require_quota(quota)?;
-    if payload.len() > 64 * 1024 {
+    if payload.len() > MAX_SEARCH {
         return Err(invalid());
     }
     let question: Question = serde_json::from_slice(payload).map_err(|_| invalid())?;
-    if question.prompt.trim().is_empty()
-        || question.prompt.contains('\0')
-        || question.prompt.len() > zibblu_core::MAX_AI_PROMPT_BYTES
-        || !quota
-            .models
-            .iter()
-            .any(|m| m.id == question.model && m.capabilities.iter().any(|s| s == "web_search"))
-    {
+    let (model,capability) = match &question {
+        Question::Text{model,prompt} if payload.len()<=64*1024 && !prompt.trim().is_empty()
+            && !prompt.contains('\0') && prompt.len()<=zibblu_core::MAX_AI_PROMPT_BYTES => (model,"web_search"),
+        Question::Image{model,image_jpeg} if image_jpeg.starts_with("/9j/") && image_jpeg.len()<=2_800_000
+            => (model,"image_search"),
+        _ => return Err(invalid()),
+    };
+    if !quota.models.iter().any(|m| &m.id == model && m.capabilities.iter().any(|s| s == capability)) {
         return Err(invalid());
     }
     serde_json::to_vec(&question).map_err(|_| invalid())
@@ -689,6 +691,11 @@ mod tests {
         let payload = prompt.to_string();
         assert!(prepare_search(payload.as_bytes(), &q).is_err());
         q.models[0].capabilities.push("web_search".into());
+        let image=json!({"model":"general","image_jpeg":"/9j/AAAA/9k="});
+        assert!(prepare_search(image.to_string().as_bytes(), &q).is_err());
+        q.models[0].capabilities.push("image_search".into());
+        assert!(prepare_search(image.to_string().as_bytes(), &q).is_ok());
+        assert!(prepare_search(br#"{"model":"general","image_jpeg":"/9j/AAAA/9k=","prompt":"private"}"#, &q).is_err());
         let request = prepare_search(payload.as_bytes(), &q).ok().unwrap();
         assert_eq!(serde_json::from_slice::<Value>(&request).unwrap(), prompt);
         for other in [

@@ -110,7 +110,9 @@ impl AiProvider {
         generation: Generation<'_>,
         on_text: impl FnMut(&str),
     ) -> Result<AiAgentTurn> {
-        ensure!(serde_json::to_vec(input)?.len() <= MAX_INPUT_BYTES,
+        let media_bytes:usize=input.iter().filter_map(|m|m["content"][1]["image_url"]["url"].as_str())
+            .map(str::len).sum();
+        ensure!(media_bytes <= 2_800_030 && serde_json::to_vec(input)?.len() <= MAX_INPUT_BYTES + media_bytes,
             "AI retrieval reached its context limit. Ask a narrower question.");
         let http = provider_client(Duration::from_secs(120))?;
         ensure!(self.is_managed(), "Choose an openUrain AI model.");

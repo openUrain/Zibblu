@@ -72,7 +72,7 @@ export type AiJob = {
   prompt_id: string;
   conversation_id: string;
   provider: AiProvider;
-  phase: "downloading" | "preparing" | "searching" | "web_searching" | "generating" | "streaming" | "saving" | "failed";
+  phase: "confirm_query" | "confirm_image" | "downloading" | "preparing" | "searching" | "web_searching" | "generating" | "streaming" | "saving" | "failed";
   status_text: string;
   progress?: [number, number] | null;
   error?: string | null;
@@ -159,7 +159,13 @@ export const builtinAssistantId = "00000000-0000-0000-0000-000000000000";
 export type BuiltinSelection = { provider: AiProvider; model: string };
 export type BuiltinModel = { selection: BuiltinSelection };
 
+export type Thread = { id: string; temporary: boolean };
+export type ThreadList = { threads: { id: string; title: string; prompts: string[] }[]; prompts: AiPrompt[]; replies: AiReply[] };
+
 export const ai = {
+  threads: (owner: string, temporary?: string) => invoke<ThreadList>("ai_threads", { owner, temporary }),
+  editThread: (owner: string, thread: Thread, title?: string) => invoke<void>("ai_edit_thread", { owner, thread, title }),
+  confirmLookup: (owner: string, job: string, allow: boolean) => invoke<void>("ai_confirm_lookup", { owner, job, allow }),
   quota: (owner: string, refresh = false) => invoke<PlatformQuota>("ai_platform_quota", { owner, refresh }),
   terms: (language: AppLanguage) => invoke<AiTerms>("ai_terms", { language }),
   recordUse: (text: string) => invoke<void>("ai_record_use", { text }),
@@ -168,8 +174,8 @@ export const ai = {
     invoke<AiAccess>("ai_change_data_access", { revision, data, allow }),
   openBuiltinSettings: () => invoke<void>("ai_open_builtin_settings"),
   builtinModel: (selection?: BuiltinSelection, owner?: string) => invoke<BuiltinModel | null>("ai_builtin_model", { selection, owner }),
-  startBuiltin: (selection: BuiltinSelection, prompt: string, conversations: string[], webSearch: boolean, owner: string, local?: LocalSelection) =>
-    invoke<void>("ai_start_builtin", { selection, prompt, conversations, webSearch, owner, local }),
+  startBuiltin: (selection: BuiltinSelection, prompt: string, conversations: string[], webSearch: boolean, owner: string, thread: Thread, local?: LocalSelection) =>
+    invoke<void>("ai_start_builtin", { selection, prompt, conversations, webSearch, owner, thread, local }),
   locateSource: (conversation: string, seq: number) => invoke<Message>("ai_locate_source", { conversation, seq }),
   deleteLocal: (conversation: string, id: string, kind: "prompt" | "reply" | "job") =>
     invoke<void>("ai_delete_local", { conversation, id, kind }),

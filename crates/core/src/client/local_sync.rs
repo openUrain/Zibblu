@@ -251,6 +251,7 @@ impl Client {
             sqlx::query("ALTER TABLE ai_local_prompts ADD COLUMN reply_deleted INTEGER NOT NULL DEFAULT 0")
                 .execute(&mut *tx).await?;
         }
+        sqlx::Executor::execute(&mut *tx, include_str!("ai_threads.sql")).await?;
         super::ai_prompts::ensure_web_source_column(&mut tx).await?;
         let saved: Option<String> =
             sqlx::query_scalar("SELECT device_id FROM sync_checkpoint WHERE id = 1")

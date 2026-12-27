@@ -273,6 +273,17 @@ pub(crate) fn verified_mime(bytes: &[u8]) -> Result<&'static str> {
     Ok(format.to_mime_type())
 }
 
+pub(crate) fn search_jpeg(bytes:&[u8])->Result<String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let (_,image)=decode_image(bytes,true)?;
+    // Re-encode oriented pixels only. Do not forward EXIF, GPS or the filename.
+    let mut jpeg=Vec::new();
+    let pixels=image.thumbnail(1280,1280).into_rgb8();
+    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg,85).encode_image(&pixels)?;
+    ensure!(jpeg.len()<=2_100_000,"Image too large");
+    Ok(STANDARD.encode(jpeg))
+}
+
 pub(crate) fn preview_image(bytes: &[u8]) -> Result<(&'static str, Vec<u8>)> {
     let (format, image) = decode_image(bytes, true)?;
     let thumbnail = encode_png(&image.thumbnail(320, 320).into_rgba8())?;

@@ -75,7 +75,11 @@ impl Client {
         files: &[AiPromptUpload<'_>],
         chats: &[AiPromptChat],
     ) -> Result<()> {
-        if files.is_empty() && chats.is_empty() {
+        self.insert_thread_prompt(prompt,files,chats,None).await
+    }
+
+    pub async fn insert_thread_prompt(&self, prompt:&AiLocalPrompt, files:&[AiPromptUpload<'_>], chats:&[AiPromptChat], thread:Option<(Uuid,i64)>) -> Result<()> {
+        if thread.is_none() && files.is_empty() && chats.is_empty() {
             return self.insert_ai_prompt(prompt).await;
         }
         self.ensure_open()?;
@@ -90,6 +94,14 @@ impl Client {
             return Ok(());
         }
         let key = prompt.id.to_string();
+        if let Some((id,epoch))=thread {
+            ensure!(prompt.conversation_id==ZIBBLU_ASSISTANT && !id.is_nil(),"Invalid assistant thread");
+            let inserted=sqlx::query("INSERT INTO ai_thread_turns(prompt_id,thread,title,epoch)
+                SELECT ?1,?2,(SELECT title FROM ai_thread_turns WHERE thread=?2 LIMIT 1),?3
+                WHERE coalesce((SELECT max(epoch) FROM ai_thread_turns WHERE thread=?2),0)=?3")
+                .bind(&key).bind(id.to_string()).bind(epoch).execute(&mut *tx).await?;
+            ensure!(inserted.rows_affected()==1,"Assistant history changed. Ask again.");
+        }
         for (position, chat) in chats.iter().enumerate() {
             ai_context::ensure_normal_chat(&mut tx, self.user.id, chat.id).await?;
             sqlx::query("INSERT INTO ai_prompt_items (prompt_id,position,id,name) VALUES (?,?,?,?)")

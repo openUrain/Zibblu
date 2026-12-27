@@ -100,11 +100,20 @@ impl Client {
     }
 
     pub async fn insert_ai_reply(&self, expected: &crate::AiAccess, reply: &AiLocalReply) -> Result<bool> {
+        self.insert_thread_reply(expected,reply,None).await
+    }
+
+    pub async fn insert_thread_reply(&self, expected: &crate::AiAccess, reply: &AiLocalReply, eligible_epoch:Option<(i64,bool)>) -> Result<bool> {
         self.ensure_open()?;
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         ensure!(self.ai_access_in_tx(&mut tx).await? == *expected, "AI data access changed. Ask again.");
         ensure_ai_history(&mut tx, self.user.id, reply.conversation_id).await?;
         let inserted = insert_ai_reply_in_tx(&mut tx, reply).await?;
+        if inserted && reply.conversation_id==ZIBBLU_ASSISTANT && let Some((epoch,replay))=eligible_epoch {
+            sqlx::query("UPDATE ai_thread_turns SET revision=?,replay_answer=? WHERE prompt_id=? AND epoch=?")
+                .bind(expected.revision[1].to_string()).bind(replay && reply.sources.is_empty()).bind(reply.prompt_id.to_string()).bind(epoch)
+                .execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         if inserted { self.history_changed(); }
         Ok(inserted)

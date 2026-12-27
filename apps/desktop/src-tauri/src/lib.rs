@@ -356,6 +356,12 @@ pub fn run() {
             #[cfg(full_client)]
             ai::agent::ai_start_builtin,
             #[cfg(full_client)]
+            ai::threads::ai_threads,
+            #[cfg(full_client)]
+            ai::threads::ai_edit_thread,
+            #[cfg(full_client)]
+            ai::lookup::ai_confirm_lookup,
+            #[cfg(full_client)]
             ai::agent::ai_builtin_model,
             #[cfg(full_client)]
             ai::agent::ai_open_builtin_settings,

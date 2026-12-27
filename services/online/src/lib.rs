@@ -152,7 +152,7 @@ async fn build_router(
         .route("/v2/ai/me", get(ai_gateway::quota))
         .route("/v2/ai/check-access", post(ai_access::check).layer(DefaultBodyLimit::max(16*1024)))
         .route("/v2/ai/chat/completions", post(ai_gateway::complete))
-        .route("/v2/ai/web-search", post(ai_gateway::search).layer(DefaultBodyLimit::max(64*1024)))
+        .route("/v2/ai/web-search", post(ai_gateway::search).layer(DefaultBodyLimit::max(ai_gateway::MAX_SEARCH)))
         .layer(DefaultBodyLimit::max(ai_gateway::MAX_BODY));
     let documents = Router::new()
         .route("/v2/ai/documents/{kind}/{model}", post(ai_gateway::document))
