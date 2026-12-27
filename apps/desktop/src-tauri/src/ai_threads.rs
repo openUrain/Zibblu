@@ -29,6 +29,10 @@ pub(super) struct Temporary {
 }
 
 impl Temporary {
+    pub(super) fn reply(&self, id: Uuid) -> Option<AiLocalReply> {
+        self.replies.iter().find(|r| r.id == id).cloned()
+    }
+
     pub(super) fn remove(&mut self, id: Uuid) -> bool {
         let before = self.prompts.len() + self.replies.len();
         self.prompts.retain(|p| p.id != id);
@@ -156,15 +160,20 @@ impl Conversation {
             return false;
         };
         let mut ai = state.ai.lock().expect("AI state");
+        if !ai.jobs.contains_key(&reply.prompt_id) {
+            return false;
+        }
         if let Some(t) = ai.temporary.get_mut(&id) {
-            if !self.used_chat.load(Ordering::Acquire)
-                && let Some(p) = t.prompts.iter().find(|p| p.id == reply.prompt_id)
-            {
+            if let Some(p) = t.prompts.iter().find(|p| p.id == reply.prompt_id) {
                 t.turns = self.context.turns.clone();
                 t.summary = self.context.summary.clone();
                 t.turns.push(PriorTurn {
                     question: p.prompt_text.clone(),
-                    answer: reply.text.clone(),
+                    answer: if self.used_chat.load(Ordering::Acquire) || !reply.sources.is_empty() {
+                        String::new()
+                    } else {
+                        reply.text.clone()
+                    },
                     ..Default::default()
                 });
                 if t.turns.len() > 40 {

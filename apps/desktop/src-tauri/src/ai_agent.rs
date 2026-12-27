@@ -362,7 +362,9 @@ pub(crate) async fn ai_source(
     number: usize,
 ) -> CommandResult<Option<zibblu_core::Message>> {
     let client = state.client().await?;
-    let reply = client.ai_reply(reply_id).await?.context("Source unavailable.")?;
+    let reply = client.ai_reply(reply_id).await?.or_else(||{
+        state.ai.lock().expect("AI state").temporary.values().find_map(|t|t.reply(reply_id))
+    }).context("Source unavailable.")?;
     let conversation = reply.conversation_id;
     let source = reply.sources.iter().find(|source| source.number == number)
         .context("Source unavailable.")?;

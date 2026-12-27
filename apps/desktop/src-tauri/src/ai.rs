@@ -1231,7 +1231,11 @@ pub(crate) async fn ai_delete_local(
     ensure_available(&state, &client, conversation, conversation).await?;
     if conversation==zibblu_core::ZIBBLU_ASSISTANT && !matches!(kind,LocalAiMessage::Job) {
         let mut ai=state.ai.lock().expect("AI state");
-        if ai.temporary.values_mut().any(|temp|temp.remove(id)) {
+        if let Some(thread)=ai.temporary.iter_mut().find_map(|(key,t)|t.remove(id).then_some(*key)) {
+            ai.jobs.retain(|_,job| {
+                if job.thread==Some(thread) { job.cancel(); false } else { true }
+            });
+            drop(ai);
             let _=app.emit(AI_CHANGED_EVENT,conversation);
             return Ok(());
         }

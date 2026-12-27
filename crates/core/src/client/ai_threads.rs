@@ -260,6 +260,42 @@ async fn local_threads_survive_restart_and_invalidate_dependents() -> Result<()>
     assert!(cleared.turns.is_empty() && cleared.summary.is_empty());
     client.edit_assistant_thread(a, None).await?;
     assert_eq!(client.assistant_threads().await?.len(), 1);
+    let file_prompt = AiLocalPrompt {
+        id: Uuid::new_v4(),
+        conversation_id: ZIBBLU_ASSISTANT,
+        provider: AiProvider::ManagedOpenai,
+        prompt_text: "photo".into(),
+        created_at: 10,
+    };
+    let photo = super::AiPromptUpload {
+        name: "car.jpg",
+        data: b"fixture",
+        sha256: &"a".repeat(64),
+        thumbnail: Some("image"),
+    };
+    client
+        .insert_thread_prompt(&file_prompt, &[photo], &[], Some((b, 0)))
+        .await?;
+    let reply = AiLocalReply {
+        id: Uuid::new_v4(),
+        prompt_id: file_prompt.id,
+        conversation_id: ZIBBLU_ASSISTANT,
+        provider: file_prompt.provider,
+        text: "car".into(),
+        created_at: 11,
+        sources: vec![],
+        web_sources: vec![],
+    };
+    client
+        .insert_thread_reply(&access, &reply, Some((0, true)))
+        .await?;
+    let before = client.thread_context(b, &access).await?;
+    assert_eq!(before.image.unwrap().0, file_prompt.id);
+    client.clear_ai_prompt_items().await?;
+    let after = client.thread_context(b, &access).await?;
+    assert!(after.image.is_none());
+    assert_eq!(after.turns.len(), 1);
+    assert_ne!(before.epoch, after.epoch);
     let changed = client
         .change_ai_access(
             access.revision,
