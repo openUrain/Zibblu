@@ -2,12 +2,14 @@ use super::*;
 use crate::assistant::AiMessage;
 pub use crate::assistant::AiContextMessage;
 pub use crate::assistant_extract::AuthorizedAiAttachment;
+use aho_corasick::AhoCorasickBuilder;
 use sha2::{Digest, Sha256};
 use sqlx::SqliteConnection;
 use std::collections::HashSet;
 use tokio::{io::AsyncWriteExt, sync::Notify};
 
 const MAX_MESSAGES: usize = 60;
+const MAX_SEARCH_RESULTS: usize = 8;
 
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
@@ -19,7 +21,28 @@ pub enum AiScope {
     Search(AiSearch),
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(inline)]
+#[serde(rename_all = "snake_case")]
+pub enum AiDirection {
+    #[default]
+    Any,
+    Sent,
+    Received,
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq, schemars::JsonSchema)]
+#[schemars(inline)]
+#[serde(rename_all = "snake_case")]
+pub enum AiMedia {
+    #[default]
+    Any,
+    Image,
+    Video,
+    File,
+}
+
+#[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AiSearch {
     #[serde(default)]
@@ -28,8 +51,101 @@ pub struct AiSearch {
     pub since: Option<i64>,
     pub until: Option<i64>,
     pub near: Option<i64>,
+    #[serde(default)]
+    pub direction: AiDirection,
+    #[serde(default)]
+    pub kind: AiMedia,
+    pub limit: Option<usize>,
     #[serde(skip)]
     pub files_only: bool,
+}
+
+impl AiSearch {
+    pub const NAME_QUOTES: [(char, char); 6] =
+        [('"', '"'), ('“', '”'), ('‘', '’'), ('「', '」'), ('『', '』'), ('《', '》')];
+
+    pub fn limit(&self) -> usize {
+        self.limit.unwrap_or(MAX_SEARCH_RESULTS)
+    }
+
+    pub fn is_filtered_media(&self) -> bool {
+        self.kind != AiMedia::Any
+    }
+
+    pub fn media_kind(attachment: &Attachment) -> &'static str {
+        match attachment.preview_mime() {
+            Some(mime) if mime.starts_with("image/") => "image",
+            Some(mime) if mime.starts_with("video/") => "video",
+            _ => "file",
+        }
+    }
+
+    // Apply the same rules as Attachment::preview_mime in both query passes,
+    // before LIMIT. A page of newer videos must not hide an older photo.
+    fn filter_media(&self, query: &mut sqlx::QueryBuilder<'static, sqlx::Sqlite>) -> Result<()> {
+        let patterns: Vec<_> = Attachment::PREVIEW_FORMATS.iter()
+            .filter(|(_, mime)| match self.kind {
+                AiMedia::Image => mime.starts_with("image/"),
+                AiMedia::Video => mime.starts_with("video/"),
+                AiMedia::File => mime.starts_with("image/") || mime.starts_with("video/"),
+                AiMedia::Any => unreachable!(),
+            })
+            .map(|(suffix, _)| format!("*.{suffix}"))
+            .collect();
+        query.push(if self.kind == AiMedia::File { " AND NOT (" } else { " AND (" })
+            .push("json_extract(payload, '$.attachment.kind') = 'file'
+                   AND json_extract(payload, '$.attachment.size') > 0
+                   AND EXISTS (SELECT 1 FROM json_each(")
+            .push_bind(serde_json::to_string(&patterns)?)
+            .push(") ext WHERE lower(json_extract(payload, '$.attachment.name')) GLOB ext.value))");
+        Ok(())
+    }
+
+    pub(super) fn valid_chat_name(name: &str) -> bool {
+        !name.is_empty() && name.trim() == name && name.len() <= 256 && !name.chars().any(char::is_control)
+    }
+
+    /// Require a literal name in the current question. The model cannot
+    /// derive lookup authority from previous turns, files or other chats.
+    pub fn prompt_names_chat(prompt: &str, name: &str) -> bool {
+        if !Self::valid_chat_name(name) {
+            return false;
+        }
+        let Ok(matcher) = AhoCorasickBuilder::new().ascii_case_insensitive(true).build([name]) else {
+            return false;
+        };
+        // Handle characters belong to one token, but Chinese text may
+        // directly adjoin a handle (e.g. "我给dell发的图片").
+        let token = |c: u8| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-');
+        let unquoted = |text: &str| {
+            let bytes = text.as_bytes();
+            matcher.find_overlapping_iter(text).any(|m| {
+                let left = m.start() > 0 && token(bytes[m.start() - 1]) && token(bytes[m.start()]);
+                let right = m.end() < bytes.len() && token(bytes[m.end()]) && token(bytes[m.end() - 1]);
+                !left && !right
+            })
+        };
+        // An explicitly quoted span names one object. A model must not
+        // shorten 「Project Alpha」 to a different chat called Project.
+        let mut rest = prompt;
+        while let Some((index, open, close)) = rest.char_indices().find_map(|(i, c)| {
+            Self::NAME_QUOTES.iter().find(|(open, _)| c == *open)
+                .map(|&(open, close)| (i, open, close))
+        }) {
+            let (text, quoted) = rest.split_at(index);
+            if unquoted(text) {
+                return true;
+            }
+            let Some((target, tail)) = quoted[open.len_utf8()..].split_once(close) else {
+                return false;
+            };
+            if target.trim().eq_ignore_ascii_case(name) {
+                return true;
+            }
+            rest = tail;
+        }
+        unquoted(rest)
+    }
 }
 
 struct TempCleanupGuard {
@@ -96,7 +212,7 @@ impl Client {
         // Do not load stale content into AI while waiting for a remote recall
         // or membership change to sync. Only local, visible sequence IDs go
         // to the owning service. Never hold a SQLite transaction over HTTP.
-        let candidates = context_candidates(&access, &mut tx, conversation, joined_after, &scope, now).await?;
+        let candidates = context_candidates(self.user.id, &access, &mut tx, conversation, joined_after, &scope, now).await?;
         tx.commit().await?;
         if candidates.is_empty() {
             return Ok(Vec::new());
@@ -108,7 +224,7 @@ impl Client {
         ensure!(ensure_normal_chat(&mut tx, self.user.id, conversation).await? == joined_after,
             "Conversation access changed. Ask again.");
         let messages = checked_context_messages(
-            &access, &mut tx, &[(conversation,joined_after)], &scope, self.server_now(), &candidates,
+            self.user.id, &access, &mut tx, &[(conversation,joined_after)], &scope, self.server_now(), &candidates,
         ).await?;
         tx.commit().await?;
         self.check_ai_access(expected).await?;
@@ -126,7 +242,7 @@ impl Client {
         ensure!(self.ai_access_in_tx(&mut tx).await? == *expected, "AI data access changed. Ask again.");
         let targets = search_targets(&mut tx, self.user.id, restrict, &ordinary).await?;
         if targets.is_empty() { return Ok(Vec::new()); }
-        let (mut query, _) = context_query(expected, &targets, &scope, self.server_now(), None)?;
+        let (mut query, _) = context_query(self.user.id, expected, &targets, &scope, self.server_now(), None)?;
         let rows: Vec<(i64,String)> = query.build_query_as().fetch_all(&mut *tx).await?;
         tx.commit().await?;
         if rows.is_empty() { return Ok(Vec::new()); }
@@ -150,7 +266,7 @@ impl Client {
             ensure!(ordinary(id) && targets.contains(&(id,cutoff)), "Conversation access changed. Ask again.");
             checked.push((id,cutoff));
         }
-        let messages = checked_context_messages(expected,&mut tx,&checked,&scope,self.server_now(),&seqs).await?;
+        let messages = checked_context_messages(self.user.id,expected,&mut tx,&checked,&scope,self.server_now(),&seqs).await?;
         tx.commit().await?;
         self.check_ai_access(expected).await?;
         Ok(messages)
@@ -468,6 +584,7 @@ async fn search_targets(
 }
 
 fn context_query(
+    owner: Uuid,
     access: &AiAccess,
     targets: &[(Uuid, Option<i64>)],
     scope: &AiScope,
@@ -555,6 +672,16 @@ fn context_query(
         }
         AiScope::Search(search) => {
             ensure!(search.query.len() <= MAX_AI_PROMPT_BYTES, "Search keyword is too long");
+            ensure!((1..=MAX_SEARCH_RESULTS).contains(&search.limit()), "Choose up to 8 results");
+            if search.direction != AiDirection::Any {
+                query.push(" AND json_extract(payload, '$.sender.id')")
+                    .push(if search.direction == AiDirection::Sent { " = " } else { " <> " })
+                    .push_bind(owner.to_string());
+            }
+            if search.is_filtered_media() {
+                ensure!(search.files_only, "Media filters require a file search");
+                search.filter_media(&mut query)?;
+            }
             if let Some(sender) = &search.sender {
                 query.push(" AND lower(json_extract(payload, '$.sender.handle')) = lower(")
                     .push_bind(sender.clone()).push(")");
@@ -577,10 +704,11 @@ fn context_query(
                 }
             }
             if let Some(near) = search.near.filter(|seq| *seq > 0) {
-                query.push(" ORDER BY abs(seq - ").push_bind(near).push("), seq DESC LIMIT 8");
+                query.push(" ORDER BY abs(seq - ").push_bind(near).push("), seq DESC");
             } else {
-                query.push(" ORDER BY json_extract(payload, '$.created_at') DESC, seq DESC LIMIT 8");
+                query.push(" ORDER BY json_extract(payload, '$.created_at') DESC, seq DESC");
             }
+            query.push(" LIMIT ").push_bind(search.limit() as i64);
             None
         }
     };
@@ -589,6 +717,7 @@ fn context_query(
 }
 
 async fn context_candidates(
+    owner: Uuid,
     access: &AiAccess,
     db: &mut SqliteConnection,
     conversation: Uuid,
@@ -599,7 +728,7 @@ async fn context_candidates(
     if matches!(scope, AiScope::Prompt) {
         return Ok(Vec::new());
     }
-    let (mut query, expected) = context_query(access, &[(conversation,joined_after)], scope, now, None)?;
+    let (mut query, expected) = context_query(owner, access, &[(conversation,joined_after)], scope, now, None)?;
     let ids: Vec<i64> = query.build_query_scalar().fetch_all(db).await?;
     ensure!(expected.is_none_or(|count| ids.len() == count),
         "Some selected messages are unavailable in this chat");
@@ -607,6 +736,7 @@ async fn context_candidates(
 }
 
 async fn checked_context_messages(
+    owner: Uuid,
     access: &AiAccess,
     db: &mut SqliteConnection,
     targets: &[(Uuid, Option<i64>)],
@@ -614,7 +744,7 @@ async fn checked_context_messages(
     now: i64,
     verified: &[i64],
 ) -> Result<Vec<AiContextMessage>> {
-    let (mut query, _) = context_query(access, targets, scope, now, Some(verified))?;
+    let (mut query, _) = context_query(owner, access, targets, scope, now, Some(verified))?;
     let mut rows: Vec<String> = query.build_query_scalar().fetch_all(db).await?;
     ensure!(rows.len() == verified.len(), "Some selected messages are unavailable in this chat");
     if matches!(scope, AiScope::Recent { .. }) {
@@ -643,6 +773,7 @@ async fn checked_context_messages(
             Ok(AiContextMessage {
                 conversation_id:message.conversation_id,
                 seq: message.seq,
+                sent: message.sender.id == owner,
                 sender: message.sender.handle,
                 text: message.text,
                 attachment: message.attachment,
@@ -664,9 +795,9 @@ mod tests {
         access: &AiAccess, db: &mut SqliteConnection, conversation: Uuid,
         joined_after: Option<i64>, scope: AiScope, now: i64,
     ) -> Result<Vec<AiContextMessage>> {
-        let ids = context_candidates(access, db, conversation, joined_after, &scope, now).await?;
+        let ids = context_candidates(Uuid::nil(), access, db, conversation, joined_after, &scope, now).await?;
         if ids.is_empty() { return Ok(Vec::new()); }
-        checked_context_messages(access, db, &[(conversation,joined_after)], &scope, now, &ids).await
+        checked_context_messages(Uuid::nil(), access, db, &[(conversation,joined_after)], &scope, now, &ids).await
     }
 
     async fn setup_schema(db: &mut SqliteConnection) -> Result<()> {
@@ -732,17 +863,110 @@ mod tests {
         assert_eq!(targets.len(),2);
         let mut access = AiAccess {revision:[Uuid::new_v4(),Uuid::new_v4()],messages:true,contacts:false,groups:false,attachments:false};
         let scope = AiScope::Search(serde_json::from_str("{}")?);
-        let (mut query,_) = context_query(&access,&targets,&scope,6000,None)?;
+        let (mut query,_) = context_query(own.id,&access,&targets,&scope,6000,None)?;
         let rows:Vec<(i64,String)> = query.build_query_as().fetch_all(&mut db).await?;
         assert_eq!(rows,[(2,ids[1].to_string()),(1,ids[0].to_string())]);
-        let verified = checked_context_messages(&access,&mut db,&targets,&scope,6000,&[1,2]).await?;
+        let verified = checked_context_messages(own.id,&access,&mut db,&targets,&scope,6000,&[1,2]).await?;
         assert!(verified.iter().all(|row|row.sender.is_empty()));
         assert_eq!(verified[0].conversation_id,ids[1]);
         assert_eq!(search_targets(&mut db,own.id,Some(&ids[..1]),|_|true).await?.len(),1);
+        assert!(search_targets(&mut db,own.id,Some(&[]),|_|true).await?.is_empty());
         sqlx::query("INSERT INTO hidden_messages VALUES (1)").execute(&mut db).await?;
-        assert!(checked_context_messages(&access,&mut db,&targets,&scope,6000,&[1,2]).await.is_err());
+        assert!(checked_context_messages(own.id,&access,&mut db,&targets,&scope,6000,&[1,2]).await.is_err());
         access.messages=false;
-        assert!(context_query(&access,&targets,&scope,6000,None).is_err());
+        assert!(context_query(own.id,&access,&targets,&scope,6000,None).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn chat_names_must_be_literal_and_account_tokens_cannot_be_split() {
+        for (prompt, name) in [
+            ("帮我看看我给dell发了什么消息", "Dell"),
+            ("我给Dell发的那张图片里面是啥", "dell"),
+            ("Find @dell_1", "Dell_1"),
+            ("总结「考研小组」的聊天", "考研小组"),
+            ("我给张三发的消息", "张三"),
+            ("查「Project Alpha」和“Dell”", "dell"),
+            ("查「Project Alpha」和Project的消息", "Project"),
+            ("Dell2 and Dell", "Dell"),
+        ] {
+            assert!(AiSearch::prompt_names_chat(prompt, name));
+        }
+        for name in ["", "Dell", "D", "Dell_1", "秘密", "Dell_12\n"] {
+            assert!(!AiSearch::prompt_names_chat("我给dell_12和Adell发的图片", name));
+        }
+        for (open, close) in AiSearch::NAME_QUOTES {
+            let prompt = format!("Check chat {open}Project Alpha{close}");
+            assert!(AiSearch::prompt_names_chat(&prompt, "Project Alpha"));
+            assert!(!AiSearch::prompt_names_chat(&prompt, "Project"));
+            assert!(!AiSearch::prompt_names_chat(&prompt, "Alpha"));
+        }
+        assert!(!AiSearch::prompt_names_chat("查聊天「考研小组」", "考研"));
+        assert!(!AiSearch::prompt_names_chat("查聊天「考研小组", "考研"));
+    }
+
+    #[tokio::test]
+    async fn direction_and_media_filter_both_passes_before_the_page_limit() -> Result<()> {
+        use sqlx::Connection;
+        let mut db = SqliteConnection::connect("sqlite::memory:").await?;
+        setup_schema(&mut db).await?;
+        let chat = Uuid::new_v4();
+        let own = User { id: Uuid::new_v4(), handle: "alice".into() };
+        let peer = User { id: Uuid::new_v4(), handle: "dell".into() };
+        let access = AiAccess {
+            revision: [Uuid::new_v4(), Uuid::new_v4()], messages: false,
+            contacts: false, groups: false, attachments: true,
+        };
+        for seq in 1..=14 {
+            let from = if seq == 14 { &peer } else { &own };
+            let name = match seq {
+                1 | 2 | 14 => "race.JPeG",
+                3 => "empty.png",
+                4 => "folder.jpg",
+                _ => "demo.mp4",
+            };
+            let att = Attachment {
+                id: Uuid::new_v4(), name: name.into(),
+                kind: if seq == 4 { AttachmentKind::Folder } else { AttachmentKind::File },
+                size: if seq == 3 { 0 } else { 128 }, sha256: "a".repeat(64),
+            };
+            let msg = make_message(seq, chat, from.clone(), Some("caption"), Some(att.clone()), false, None);
+            sqlx::query("INSERT INTO inbox VALUES (?, ?, ?, ?)").bind(seq).bind(chat.to_string())
+                .bind(serde_json::to_string(&msg)?).bind(att.id.to_string()).execute(&mut db).await?;
+        }
+        let targets = [(chat, None)];
+        for (direction, kind, expected) in [
+            ("sent", "image", 2), ("received", "image", 14), ("sent", "file", 4),
+            ("sent", "video", 13), ("any", "any", 14),
+        ] {
+            let mut search: AiSearch = serde_json::from_value(serde_json::json!({
+                "direction": direction, "kind": kind, "limit": 1
+            }))?;
+            search.files_only = true;
+            let scope = AiScope::Search(search);
+            let ids = context_candidates(own.id, &access, &mut db, chat, None, &scope, 100_000).await?;
+            assert_eq!(ids, [expected]);
+            let rows = checked_context_messages(own.id, &access, &mut db, &targets, &scope, 100_000, &ids).await?;
+            assert_eq!(rows[0].sent, expected != 14);
+            assert!(rows[0].sender.is_empty() && rows[0].text.is_none());
+            if kind != "any" {
+                assert_eq!(AiSearch::media_kind(rows[0].attachment.as_ref().unwrap()), kind);
+            }
+            if direction == "sent" && kind == "image" {
+                assert!(checked_context_messages(own.id, &access, &mut db, &targets, &scope, 100_000, &[14]).await.is_err());
+                assert!(checked_context_messages(own.id, &access, &mut db, &targets, &scope, 100_000, &[13]).await.is_err());
+            }
+        }
+        let text = AiAccess { messages: true, attachments: false, ..access };
+        let sent = AiScope::Search(serde_json::from_str(r#"{"direction":"sent","limit":1}"#)?);
+        assert_eq!(context_candidates(own.id, &text, &mut db, chat, None, &sent, 100_000).await?, [13]);
+        for input in [r#"{"kind":"image"}"#, r#"{"limit":0}"#, r#"{"limit":9}"#, r#"{"sender":"alice"}"#] {
+            let scope = AiScope::Search(serde_json::from_str(input)?);
+            assert!(context_query(own.id, &text, &targets, &scope, 100_000, None).is_err());
+        }
+        for invalid in [r#"{"direction":"someone"}"#, r#"{"kind":"raw"}"#, r#"{"files_only":true}"#] {
+            assert!(serde_json::from_str::<AiSearch>(invalid).is_err());
+        }
         Ok(())
     }
 
@@ -772,7 +996,7 @@ mod tests {
                 .bind(attachment.id.to_string()).execute(&mut db).await?;
         }
         let search = |files_only| AiScope::Search(AiSearch {
-            query: String::new(), sender: None, since: None, until: None, near: None, files_only,
+            files_only, ..AiSearch::default()
         });
         let text = scoped_context_messages(&access, &mut db, chat, None, search(false), 100_000).await?;
         assert_eq!(text.len(), 1);
@@ -784,15 +1008,15 @@ mod tests {
         // A new message arriving during the server check cannot replace a
         // checked candidate, even if it sorts ahead of every earlier row.
         let recent = AiScope::Recent { limit: 1 };
-        let ids = context_candidates(&access, &mut db, chat, None, &recent, 100_000).await?;
+        let ids = context_candidates(user.id, &access, &mut db, chat, None, &recent, 100_000).await?;
         assert_eq!(ids, vec![10]);
-        let newer = make_message(11, chat, user, Some("newer"), None, false, None);
+        let newer = make_message(11, chat, user.clone(), Some("newer"), None, false, None);
         sqlx::query("INSERT INTO inbox VALUES (11, ?, ?, NULL)")
             .bind(chat.to_string()).bind(serde_json::to_string(&newer)?).execute(&mut db).await?;
-        let checked = checked_context_messages(&access, &mut db, &[(chat,None)], &recent, 100_000, &ids).await?;
+        let checked = checked_context_messages(user.id, &access, &mut db, &[(chat,None)], &recent, 100_000, &ids).await?;
         assert_eq!(checked[0].seq, 10);
         sqlx::query("INSERT INTO hidden_messages VALUES (10)").execute(&mut db).await?;
-        assert!(checked_context_messages(&access, &mut db, &[(chat,None)], &recent, 100_000, &ids).await.is_err());
+        assert!(checked_context_messages(user.id, &access, &mut db, &[(chat,None)], &recent, 100_000, &ids).await.is_err());
         Ok(())
     }
 
@@ -883,7 +1107,7 @@ mod tests {
         assert!(files[0].text.is_none() && files[0].attachment.is_some());
         for (permissions, file_search) in [(&files_only, false), (&text_only, true)] {
             let scope = AiScope::Search(AiSearch {
-                query: "hello".into(), sender: None, since: None, until: None, near: None, files_only: file_search,
+                query: "hello".into(), files_only: file_search, ..AiSearch::default()
             });
             assert!(scoped_context_messages(permissions, &mut db, chat, cutoff, scope, 100_000).await.is_err());
         }
@@ -941,8 +1165,7 @@ mod tests {
         let latest = scoped_context_messages(
             &access,
             &mut db, chat, cutoff, AiScope::Search(AiSearch {
-                query: String::new(), sender: None, since: Some(4000), until: Some(6000),
-                near: None, files_only: false,
+                since: Some(4000), until: Some(6000), ..AiSearch::default()
             }), 100_000,
         ).await?;
         assert_eq!(latest.iter().map(|message| message.seq).collect::<Vec<_>>(), vec![6, 4]);
@@ -950,7 +1173,7 @@ mod tests {
         sqlx::query("UPDATE inbox SET payload = json_set(payload, '$.created_at', 4500) WHERE seq = 6")
             .execute(&mut db).await?;
         let by_time = scoped_context_messages(&access, &mut db, chat, cutoff, AiScope::Search(AiSearch {
-            query: String::new(), sender: None, since: Some(4500), until: Some(5000), near: None, files_only: true,
+            since: Some(4500), until: Some(5000), files_only: true, ..AiSearch::default()
         }), 100_000).await?;
         assert_eq!(by_time.iter().map(|message| message.seq).collect::<Vec<_>>(), vec![5, 6]);
         assert!(by_time.iter().all(|message| message.text.is_none()));

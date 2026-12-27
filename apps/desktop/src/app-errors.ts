@@ -1,3 +1,12 @@
+const outputLimit = "The reply reached the model output limit. Ask for a shorter answer.";
+const incompleteReply = "The model did not complete the requested response.";
+const missingText = "The model did not return a text answer.";
+
+// Offer a fresh picker only for generation failures, never on denial or uncertain usage.
+export function canReselectAiFiles(message?: string | null) {
+  return message === outputLimit || message === incompleteReply || message === missingText;
+}
+
 // The first string matches the native error exactly. Supply an English label
 // when the native message describes an implementation detail.
 const messages: [native: string, chinese: string, english?: string][] = [
@@ -163,6 +172,12 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["Sign in again with openUrain Account to use AI.", "请重新登录 openUrain 账号以使用 AI。", "Sign in to openUrain Account again to use AI."],
   ["Sign in with openUrain Account to use AI.", "请先登录 openUrain 账号。", "Sign in with openUrain Account."],
   ["AI tool interaction failed. Ask again.", "工具调用未完成，请重新提问。"],
+  ["The task reached its retrieval limit. Ask a narrower question.", "已达到检索上限。请指定联系人、时间或关键词，缩小搜索范围。"],
+  ["AI retrieval reached its context limit. Ask a narrower question.", "检索内容过多。请缩小时间范围或指定一段对话。"],
+  ["The task reached its attachment analysis limit.", "已达到附件分析上限。请指定要查看的文件或图片。"],
+  ["Choose fewer messages or files. AI context is limited to 256 KiB.", "所选内容过多，请减少消息或文件。"],
+  ["This model cannot search chats. Choose a model with tools.", "当前模型无法搜索聊天记录。请换用支持检索的模型。"],
+  ["Use the tool appropriate to the retrieved file type.", "模型选错了附件读取方式。请明确要查看的文件或图片。"],
   ["Invalid model tool call.", "模型返回的工具请求无效。"],
   ["Invalid model tool id", "工具调用标识无效，无法继续检索。"],
   ["Invalid model arguments", "模型返回的检索参数无效。"],
@@ -176,7 +191,7 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["Select up to three files.", "每次提问最多添加 3 个文件。"],
   ["The selected file is empty.", "所选文件为空。"],
   ["The document exceeds the processing limits.", "文档超过处理限制，请拆分后再试。"],
-  ["AI reply was interrupted. Usage may be pending.", "回复中断，用量待核对。未自动重试。"],
+  ["AI reply was interrupted. Usage may be pending.", "回复中断，未自动重试。本次请求可能已计入用量。", "Reply interrupted. This request may count toward usage. It wasn’t retried automatically."],
   ["This AI request was already submitted.", "这次提问已提交，请勿重复发送。"],
   ["Thinking mode unavailable. Select the model again.", "思考模式不可用，请重新选择模型。"],
   ["Could not reach openUrain AI", "暂时无法连接，请稍后再试。", "Can't connect. Try again later."],
@@ -199,10 +214,17 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["The AI provider response was interrupted", "连接中断，回复不完整。", "Connection lost before the reply finished."],
   ["The AI provider response was too large", "AI 回复过长。", "The AI reply was too long."],
   ["The AI provider returned no answer", "未收到 AI 回复。", "No reply from the AI service."],
+  ["The AI provider returned no answer. Try a shorter prompt or a different model.", "未收到 AI 回复。请缩短问题或更换模型。"],
+  ["No AI answer returned", "未收到 AI 回复。", "No reply from the AI service."],
+  ["Invalid AI answer", "无法显示这次回复。", "Can’t display the reply."],
+  ["Invalid openUrain AI response", "无法显示这次回复。", "Can’t display the reply."],
   ["Invalid AI provider response", "无法显示 AI 回复。", "Can’t display the AI reply."],
   ["Malformed model tool call", "这次检索未完成。", "Search did not finish."],
   ["The selected model did not perform autonomous retrieval.", "模型没有检索聊天记录。", "The model didn’t search chat history."],
-  ["The model did not complete the requested response.", "模型没有完成回复。", "The model didn’t finish its reply."],
+  [incompleteReply, "模型未完成回复。请缩小问题范围或更换模型。", "The model didn’t finish. Try a narrower question or another model."],
+  [missingText, "模型没有返回文字。请缩短问题或更换模型。", "No text returned. Try a shorter question or another model."],
+  [outputLimit, "回复超出模型长度上限。请要求简短回答，或分几次提问。"],
+  ["The provider filtered the reply.", "AI 服务商过滤了这次回复。"],
   ["The AI provider returned unsupported content", "无法显示这种格式的回复。", "This reply format isn’t supported."],
   ["The AI provider returned an unsupported action", "不支持此 AI 操作。", "That AI action isn’t supported."],
   ["The model returned an unsupported action.", "不支持此模型操作。", "That model action isn’t supported."],

@@ -10,9 +10,10 @@ import { PlatformQuotaView, limitMessage, modelLabel } from "./platform-quota";
 import type { AiProvider, PlatformQuota } from "./ai-api";
 import { useModelCatalog } from "./use-model-catalog";
 import { useAiTerms } from "./ai-terms";
-import type { AiReply, Assistant, BuiltinModel, BuiltinSelection } from "./ai-api";
+import type { AiJob, AiReply, Assistant, BuiltinModel, BuiltinSelection } from "./ai-api";
 import type { ChatAiHistory } from "./chat-ai-history";
 import { errorMessage } from "./api";
+import { canReselectAiFiles } from "./app-errors";
 import type { Conversation, Directory, User } from "./api";
 import { Blank, Brand, chatName, displayName, ChatTime, People, startsTimeGroup } from "./common";
 import { clearMessageSelectionOnBlank, menuItemName, useEditMenu, useMenu, useMenuAnchor } from "./context-menu";
@@ -336,6 +337,19 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
     ? active?.name ?? providerLabel(assistants, selection.provider)
     : t("Select model", "选择模型");
 
+  function editFileQuestion(job: AiJob) {
+    if (job.phase !== "failed" || !canReselectAiFiles(job.error) || !provider || unavailable
+      || busy || searchEnabled || question || local.files.length || attachedIds.length) return;
+    const prompt = prompts.find(item => item.id === job.prompt_id);
+    if (!prompt?.files?.length || prompt.chats?.length) return;
+    return () => {
+      // Only the question can be reused. Files need a fresh selection and a separate Send.
+      setFailure("");
+      setQuestion(prompt.prompt_text);
+      void local.add();
+    };
+  }
+
   function togglePicker() {
     if (!official) { settings(); return; }
     if (!pickerOpen) {
@@ -414,6 +428,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
                   {heading && <div className="day-divider"><ChatTime value={time} /></div>}
                   {type === "prompt" ? <AiPromptBubble builtin prompt={item} sender={own} conversations={chats} menu={menu(item.prompt_text, () => remove(item.id, type))} />
                     : type === "job" ? <AiJobBubble job={item} onCancel={id => void ai.cancelJob(id).catch(failed)}
+                        onEditFileQuestion={editFileQuestion(item)}
                         onDismiss={id => remove(id, "job")} menu={menu(undefined, () => remove(item.id, type))} />
                     : <div className={time >= openedAt ? "message-row message-arrival" : "message-row"} tabIndex={0} aria-haspopup="menu"
                         {...menu(item.text, () => remove(item.id, type), managed(item.provider) ? undefined : () => setSharing(item))}>

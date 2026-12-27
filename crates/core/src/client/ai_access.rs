@@ -83,9 +83,17 @@ pub(super) async fn initialize(db: &mut SqliteConnection, session: &DeviceSessio
 #[derive(Clone, Copy)]
 pub enum AiDirectoryScope<'a> {
     Attached(&'a [Uuid]),
+    /// A display-name match also returns the matched public contact for
+    /// subsequent relationship checks. No remarks or roster names.
     NamedChat(&'a str),
     Contact(&'a str),
     Group(&'a str),
+}
+
+#[derive(Default, PartialEq, Eq)]
+struct DirectoryCandidates {
+    chats: Vec<Uuid>,
+    contacts: Vec<Uuid>,
 }
 
 impl Client {
@@ -94,7 +102,7 @@ impl Client {
         tx: &mut SqliteConnection,
         expected: &AiAccess,
         scope: AiDirectoryScope<'_>,
-    ) -> Result<Vec<Uuid>> {
+    ) -> Result<DirectoryCandidates> {
         ensure!(self.ai_access_in_tx(tx).await? == *expected, CHANGED);
         let (ids, name, groups_only) = match scope {
             AiDirectoryScope::Contact(name) => {
@@ -110,16 +118,19 @@ impl Client {
                 .bind(name)
                 .fetch_all(tx)
                 .await?;
-                return ids
-                    .into_iter()
-                    .map(|id| Ok(Uuid::parse_str(&id)?))
-                    .collect();
+                return Ok(DirectoryCandidates {
+                    chats: Vec::new(),
+                    contacts: ids.into_iter().map(|id| Uuid::parse_str(&id)).collect::<Result<_, _>>()?,
+                });
             }
             AiDirectoryScope::Group(name) => {
                 expected.require(AiData::Groups)?;
                 (Vec::new(), Some(name), true)
             }
-            AiDirectoryScope::NamedChat(name) => (Vec::new(), Some(name), false),
+            AiDirectoryScope::NamedChat(name) => {
+                ensure!(AiSearch::valid_chat_name(name), "Invalid chat name.");
+                (Vec::new(), Some(name), false)
+            }
             AiDirectoryScope::Attached(ids) => (ids.to_vec(), None, false),
         };
         if !groups_only {
@@ -128,25 +139,44 @@ impl Client {
                 "AI access to this data is off. Review AI data access in Settings."
             );
         }
-        let rows: Vec<String> = sqlx::query_scalar(
-            "SELECT json_extract(chat.value,'$.id')
+        // A direct peer may also have a public display name. Only current
+        // contacts qualify for that lookup. Keep their IDs for Online, as
+        // membership alone doesn't verify the contact relationship.
+        let rows: Vec<(String, Option<String>)> = sqlx::query_as(
+            "WITH named_contacts AS (
+                SELECT display.key FROM directory d, json_each(d.payload,'$.names') display
+                WHERE d.id=1 AND ?4 AND NOT ?6 AND lower(display.value)=lower(?5)
+                  AND EXISTS (SELECT 1 FROM json_each(d.payload,'$.contacts') c
+                              WHERE json_extract(c.value,'$.id')=display.key)
+             )
+             SELECT json_extract(chat.value,'$.id'),
+                    CASE WHEN lower(json_extract(p.value,'$.handle'))<>lower(?5)
+                         THEN json_extract(p.value,'$.id') END
              FROM directory d, json_each(d.payload,'$.conversations') chat
+             LEFT JOIN json_each(chat.value,'$.members') p
+                    ON ?4 AND NOT ?6 AND ?5 IS NOT NULL AND json_extract(chat.value,'$.title') IS NULL
+                       AND json_extract(p.value,'$.id')<>?1
              WHERE d.id=1 AND EXISTS (SELECT 1 FROM json_each(chat.value,'$.members') own
                     WHERE json_extract(own.value,'$.id')=?1)
                AND NOT EXISTS (SELECT 1 FROM local_deleted_chats
                     WHERE conversation_id=json_extract(chat.value,'$.id'))
                AND (json_extract(chat.value,'$.id') IN (SELECT value FROM json_each(?2))
                   OR (?3 AND lower(json_extract(chat.value,'$.title'))=lower(?5))
-                  OR (?4 AND NOT ?6 AND json_extract(chat.value,'$.title') IS NULL
-                    AND EXISTS (SELECT 1 FROM json_each(chat.value,'$.members') p
-                        WHERE json_extract(p.value,'$.id')<>?1 AND lower(json_extract(p.value,'$.handle'))=lower(?5))))
-             ORDER BY 1 LIMIT 9"
+                  OR lower(json_extract(p.value,'$.handle'))=lower(?5)
+                  OR json_extract(p.value,'$.id') IN (SELECT key FROM named_contacts))
+             ORDER BY 1 LIMIT ?7"
         ).bind(self.user.id.to_string()).bind(serde_json::to_string(&ids)?)
             .bind(expected.groups).bind(expected.contacts).bind(name).bind(groups_only)
+            .bind(if matches!(scope, AiDirectoryScope::NamedChat(_)) { 2 } else { 9 })
             .fetch_all(tx).await?;
-        rows.into_iter()
-            .map(|id| Ok(Uuid::parse_str(&id)?))
-            .collect()
+        let mut result = DirectoryCandidates::default();
+        for (chat, contact) in rows {
+            result.chats.push(Uuid::parse_str(&chat)?);
+            if let Some(contact) = contact {
+                result.contacts.push(Uuid::parse_str(&contact)?);
+            }
+        }
+        Ok(result)
     }
 
     pub async fn ai_directory(
@@ -162,15 +192,10 @@ impl Client {
             .await?;
         tx.commit().await?;
         let mut result = Directory::default();
-        if ids.is_empty() {
+        if ids.chats.is_empty() && ids.contacts.is_empty() {
             return Ok(result);
         }
-        let contacts = matches!(scope, AiDirectoryScope::Contact(_));
-        if contacts {
-            self.check_ai_context(expected, &[], &[], &ids).await?;
-        } else {
-            self.check_ai_context(expected, &ids, &[], &[]).await?;
-        }
+        self.check_ai_context(expected, &ids.chats, &[], &ids.contacts).await?;
 
         let mut tx = self.db.begin().await?;
         ensure!(
@@ -179,8 +204,8 @@ impl Client {
                 == ids,
             CHANGED
         );
-        let verified = serde_json::to_string(&ids)?;
-        if contacts {
+        if matches!(scope, AiDirectoryScope::Contact(_)) {
+            let verified = serde_json::to_string(&ids.contacts)?;
             let rows: Vec<(String, Option<String>)> = sqlx::query_as(
                 "SELECT contact.value, display.value FROM directory d,
                     json_each(d.payload,'$.contacts') AS contact
@@ -196,6 +221,7 @@ impl Client {
                 result.contacts.push(user);
             }
         } else {
+            let verified = serde_json::to_string(&ids.chats)?;
             // Directory remarks, invitations, previews and avatars are not AI
             // data. A group roster is never exposed to the model.
             let rows: Vec<String> = sqlx::query_scalar(
@@ -214,6 +240,11 @@ impl Client {
                 .fetch_all(&mut *tx).await?;
             for row in rows {
                 result.conversations.push(serde_json::from_str(&row)?);
+            }
+            for id in ids.contacts {
+                let peer = result.conversations.iter().flat_map(|chat| &chat.members)
+                    .find(|member| member.id == id).context(CHANGED)?;
+                result.contacts.push(peer.clone());
             }
         }
         tx.commit().await?;
@@ -352,6 +383,67 @@ mod tests {
             false,
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn named_chat_uses_exact_public_names_and_keeps_ambiguous_candidates_separate() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let own = Uuid::new_v4();
+        let peer = Uuid::new_v4();
+        let chat = Uuid::new_v4();
+        let group = Uuid::new_v4();
+        let client = open(root.path(), own, Uuid::new_v4()).await?;
+        let directory = serde_json::json!({
+            "contacts": [{"id": peer, "handle": "laptop_1"}],
+            "names": {peer.to_string(): "Dell", own.to_string(): "My name"},
+            "remarks": {peer.to_string(): "Secret"},
+            "conversations": [
+                {"id": chat, "title": null, "joined_after": 0,
+                    "members": [{"id": own, "handle": "owner"}, {"id": peer, "handle": "laptop_1"}]},
+                {"id": group, "title": "Report", "joined_after": 0,
+                    "members": [{"id": own}, {"id": peer}]}
+            ]
+        });
+        sqlx::query("INSERT OR REPLACE INTO directory(id,payload) VALUES (1,?)")
+            .bind(directory.to_string()).execute(&client.db).await?;
+        let access = client.ai_access().await?;
+        let mut tx = client.db.begin().await?;
+        let named = AiDirectoryScope::NamedChat;
+        let exact = client.ai_directory_candidates(&mut tx, &access, named("dell")).await?;
+        assert_eq!(exact.chats, [chat]);
+        assert_eq!(exact.contacts, [peer]);
+        let handle = client.ai_directory_candidates(&mut tx, &access, named("LAPTOP_1")).await?;
+        assert_eq!(handle.chats, [chat]);
+        assert!(handle.contacts.is_empty());
+        for name in ["Secret", "Del", "My name", "owner"] {
+            let denied = client.ai_directory_candidates(&mut tx, &access, named(name)).await?;
+            assert!(denied.chats.is_empty() && denied.contacts.is_empty());
+        }
+        for name in ["", " ", "Dell\n"] {
+            assert!(client.ai_directory_candidates(&mut tx, &access, named(name)).await.is_err());
+        }
+        sqlx::query("UPDATE directory SET payload=json_set(payload,'$.conversations[1].title','DELL')")
+            .execute(&mut *tx).await?;
+        let both = client.ai_directory_candidates(&mut tx, &access, named("Dell")).await?;
+        assert_eq!(both.chats.len(), 2);
+        assert!(both.chats.contains(&chat) && both.chats.contains(&group));
+        assert_eq!(both.contacts, [peer]);
+        sqlx::query("UPDATE directory SET payload=json_set(payload,'$.contacts',json('[]'))")
+            .execute(&mut *tx).await?;
+        let stale = client.ai_directory_candidates(&mut tx, &access, named("Dell")).await?;
+        assert_eq!(stale.chats, [group]);
+        assert!(stale.contacts.is_empty());
+        tx.rollback().await?;
+        let denied = client.change_ai_access(access.revision, AiData::Contacts, false).await?;
+        let mut tx = client.db.begin().await?;
+        assert!(client.ai_directory_candidates(&mut tx, &access, named("Dell")).await.is_err());
+        for name in ["Dell", "laptop_1"] {
+            let result = client.ai_directory_candidates(&mut tx, &denied, named(name)).await?;
+            assert!(result.chats.is_empty() && result.contacts.is_empty());
+        }
+        tx.commit().await?;
+        client.close().await;
+        Ok(())
     }
 
     #[cfg(full_client)]

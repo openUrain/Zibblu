@@ -60,7 +60,8 @@ where
             text.push_str(value);
             on_text(&text);
         }
-        if !delta["tool_calls"].is_null() {
+        if !delta["tool_calls"].is_null()
+            && !delta["tool_calls"].as_array().is_some_and(Vec::is_empty) {
             ensure!(choice["finish_reason"] == "tool_calls", "AI tool interaction failed. Ask again.");
             message["tool_calls"] = delta["tool_calls"].clone();
             if !delta["replay_state"].is_null() {
@@ -91,6 +92,23 @@ mod tests {
         assert_eq!(gateway::answer(&body)?, "中文");
         for end in ["", "event: error\ndata: {}\n\n", "data: malformed\n\n"] {
             assert!(assemble(stream::iter([Ok::<_, ()>(prefix),Ok(end)]), |_| {}).await.is_err());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn empty_call_list_does_not_mask_text_or_output_limit() -> Result<()> {
+        for reason in ["stop", "length"] {
+            let frame = json!({"choices":[{"delta":{"content":"text","tool_calls":[]},"finish_reason":reason}]});
+            let data = format!("data: {frame}\n\ndata: [DONE]\n\n");
+            let body = assemble(stream::iter([Ok::<_, ()>(data)]), |_| {}).await?;
+            let result = gateway::answer(&body);
+            if reason == "stop" {
+                assert_eq!(result?, "text");
+            } else {
+                assert!(matches!(result.unwrap_err().downcast_ref::<crate::assistant::IncompleteReply>(),
+                    Some(crate::assistant::IncompleteReply::Length)));
+            }
         }
         Ok(())
     }

@@ -160,7 +160,7 @@ npm ci
 npm run tauri dev
 ```
 
-Requires Rust, Node.js, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). For builds, local-network setup, and contribution rules, see the [deployment guide](docs/ONLINE_DEPLOYMENT.md), [roadmap](docs/ROADMAP.md), [workflows](.github/workflows), and [AGENTS.md](AGENTS.md).
+The Tauri client requires Rust 1.97.1 or newer, Node.js, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). For builds, local-network setup, and contribution rules, see the [deployment guide](docs/ONLINE_DEPLOYMENT.md), [roadmap](docs/ROADMAP.md), [workflows](.github/workflows), and [AGENTS.md](AGENTS.md).
 
 **Debian 13 desktop client**
 

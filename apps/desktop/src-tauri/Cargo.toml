@@ -2,7 +2,7 @@
 name = "zibblu-desktop"
 version = "0.1.2"
 edition.workspace = true
-rust-version.workspace = true
+rust-version = "1.97.1"
 license.workspace = true
 
 [lib]
@@ -21,7 +21,10 @@ if-addrs = "0.15"
 image = { version = "0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "webp"] }
 url = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots"] }
+rig-agent = { version = "=0.47.2", default-features = false }
+rig-core = { version = "=0.47.2", default-features = false }
 same-file = "1"
+schemars = "1"
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

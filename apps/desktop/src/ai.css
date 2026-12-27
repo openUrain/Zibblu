@@ -352,6 +352,7 @@
 .ai-job-copy {
   display: grid; gap: 2px; min-width: 0; flex: 1;
 }
+.mobile .ai-job-copy .text-button { min-height: 44px; }
 .ai-job-primary { font-weight: 500; color: var(--ink); }
 .ai-job-progress {
   color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums;
