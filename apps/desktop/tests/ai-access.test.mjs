@@ -50,3 +50,14 @@ test("self-hosted accounts can revoke local access without model or AI terms con
   assert.match(ui, /AI is unavailable on this server/);
   assert.doesNotMatch(ui, /AI terms|AI services|View available models|checkbox/);
 });
+
+test("a model lookup is owned by the signed-in account and only explicit refresh bypasses reuse", async () => {
+  calls.length = 0;
+  const owner = crypto.randomUUID();
+  await ai.quota(owner);
+  await ai.quota(owner, true);
+  assert.deepEqual(calls, [
+    { command: "ai_platform_quota", args: { owner, refresh: false } },
+    { command: "ai_platform_quota", args: { owner, refresh: true } },
+  ]);
+});

@@ -31,9 +31,6 @@
   padding-block: 12px clamp(22px, calc(100dvh - 452px), 56px);
 }
 .windows .signin-form:has(#confirm-password) { padding-bottom: 12px; }
-.windows .signin:has(+ .ai-use-notice) .signin-form:not(.signin-code) { padding-block: 7px; }
-.windows .signin:has(+ .ai-use-notice) :is(.signin-heading, .server-picker) { margin-bottom: 7px; }
-.windows .signin:has(+ .ai-use-notice) .signin-footer-links { margin-top: 6px; }
 .windows .signin-form > form { gap: 14px; }
 .windows .signin-form > form input { min-height: 38px; padding-block: 7px; }
 .windows .signin-form > form :is(.signin-submit, .saved-identity) { height: 40px; min-height: 40px; }
@@ -220,6 +217,5 @@
 
 .signin-account-provider { display: grid; justify-items: center; gap: 8px; text-align: center; }
 .signin-unified { display: grid; gap: 18px; padding-block: 12px; text-align: center; }
-.signin-unified .muted { line-height: 1.65; text-wrap: balance; }
 .signin-unified .signin-submit { width: 100%; display: flex; justify-content: center; align-items: center; gap: 8px; }
 .signin-unified .signin-account-mark { width: 20px; height: 20px; }

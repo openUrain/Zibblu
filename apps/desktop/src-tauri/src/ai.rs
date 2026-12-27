@@ -101,14 +101,27 @@ fn platform_session(client: &Client) -> Result<&str> {
 }
 
 #[tauri::command]
-pub(crate) async fn ai_platform_quota(state: State<'_, Desktop>) -> CommandResult<zibblu_core::AiQuota> {
+pub(crate) async fn ai_platform_quota(
+    window: WebviewWindow, state: State<'_, Desktop>, owner: Uuid, refresh: bool,
+) -> CommandResult<zibblu_core::AiQuota> {
     crate::ai_terms::after_acceptance(state.data_dir(), async {
         let client = state.client().await?;
-        let quota = zibblu_core::AiQuota::load(platform_session(&client)?).await?;
-        if !Arc::ptr_eq(&client, &state.client().await?) {
+        // Each webview has its own JS runtime. Coalesce opening Settings and the
+        // assistant, but keep manual refresh and the send-time checks independent.
+        let _loading = state.ai_catalog.lock().await;
+        if client.user.id != owner || !state.is_current(&client).await {
+            return Err(anyhow::anyhow!("The sign-in state changed.").into());
+        }
+        let token = platform_session(&client)?;
+        if !refresh && let Some(snapshot) = state.ai.lock().expect("AI state").cached_catalog(&client) {
+            return Ok(snapshot.clone());
+        }
+        let quota = zibblu_core::AiQuota::load(token).await?;
+        if !state.is_current(&client).await {
             return Err(anyhow::anyhow!("The sign-in state changed.").into());
         }
         state.ai.lock().expect("AI state").remember_catalog(&client, &quota);
+        let _ = window.app_handle().emit("zibblu-ai-catalog-changed", window.label());
         Ok(quota)
     }).await
 }
@@ -189,7 +202,7 @@ pub(crate) async fn ai_remove_assistant(
 pub(crate) struct AiState {
     views: HashMap<Uuid, NormalView>,
     jobs: HashMap<Uuid, ActiveAiJob>,
-    catalog: Option<(std::sync::Weak<Client>, std::time::Instant, Vec<zibblu_core::PlatformModel>)>,
+    catalog: Option<(std::sync::Weak<Client>, std::time::Instant, zibblu_core::AiQuota)>,
 }
 
 struct NormalView {
@@ -229,8 +242,6 @@ struct Approval {
     files: Vec<LocalFile>,
     attachments: Vec<ApprovedAttachment>,
     task: AiTask,
-    effort: Option<String>,
-    mode: Option<String>,
     authorized_chats: Vec<agent::AuthorizedChat>,
 }
 
@@ -334,13 +345,17 @@ pub(crate) struct AiJobView {
 
 impl AiState {
     fn remember_catalog(&mut self, client: &Arc<Client>, quota:&zibblu_core::AiQuota) {
-        self.catalog = Some((Arc::downgrade(client),std::time::Instant::now(),quota.models.clone()));
+        self.catalog = Some((Arc::downgrade(client), std::time::Instant::now(), quota.clone()));
     }
 
-    fn cached_model(&self, client:&Arc<Client>, provider:AiProvider, id:&str) -> Option<zibblu_core::PlatformModel> {
-        let (owner,at,models) = self.catalog.as_ref()?;
-        if !owner.ptr_eq(&Arc::downgrade(client)) || at.elapsed().as_secs() >= 60 { return None; }
-        models.iter().find(|m| m.id == id && provider.family() == Some(m.family.as_str()) && m.max_output > 0).cloned()
+    fn cached_catalog(&self, client: &Arc<Client>) -> Option<&zibblu_core::AiQuota> {
+        let (owner, at, quota) = self.catalog.as_ref()?;
+        (owner.ptr_eq(&Arc::downgrade(client)) && at.elapsed().as_secs() < 60).then_some(quota)
+    }
+
+    fn cached_model(&self, client: &Arc<Client>, provider: AiProvider, id: &str) -> Option<zibblu_core::PlatformModel> {
+        self.cached_catalog(client)?.models.iter()
+            .find(|m| m.id == id && provider.family() == Some(m.family.as_str()) && m.max_output > 0).cloned()
     }
 
     fn suspend_conversation(&mut self, conversation: Uuid) -> Vec<Uuid> {
@@ -583,6 +598,8 @@ pub(crate) struct PickedFile {
 pub(crate) struct LocalFile {
     name: String,
     data: Arc<[u8]>,
+    sha256: String,
+    thumbnail: Option<Arc<str>>,
 }
 
 impl LocalFile {
@@ -595,7 +612,9 @@ impl LocalFile {
         source.take(MAX_AI_DOC_BYTES + 1).read_to_end(&mut data).context("Could not read the selected file")?;
         ensure!(!data.is_empty(), "The selected file is empty.");
         ensure!(data.len() as u64 <= MAX_AI_DOC_BYTES, "The document exceeds the processing limits.");
-        let file=Self {name,data:data.into()};
+        use sha2::{Digest, Sha256};
+        let sha256 = format!("{:x}", Sha256::digest(&data));
+        let file = Self { name, data: data.into(), sha256, thumbnail: None };
         check_supported_attachment(&file.description())?;
         Ok(file)
     }
@@ -632,14 +651,16 @@ impl LocalFile {
 
 async fn add_local_files(
     state: &Desktop, window: &WebviewWindow, client: &Arc<Client>, access: &AiAccess,
-    view: Uuid, draft: Uuid, files: Vec<LocalFile>
+    view: Uuid, draft: Uuid, mut files: Vec<LocalFile>
 ) -> Result<Vec<PickedFile>> {
     let mut picked = Vec::with_capacity(files.len());
-    for file in &files {
+    for file in &mut files {
         let preview = file.preview().text;
+        let thumbnail = file.thumbnail().await?;
+        file.thumbnail = thumbnail.as_deref().map(Arc::from);
         picked.push(PickedFile {
             id: Uuid::new_v4(), name: file.name.clone(), bytes: file.data.len(),
-            preview: (!preview.is_empty()).then_some(preview), thumbnail: file.thumbnail().await?,
+            preview: (!preview.is_empty()).then_some(preview), thumbnail,
         });
     }
     // Thumbnail decoding may finish after revocation, cancellation or a profile switch.
@@ -938,8 +959,6 @@ pub(crate) async fn ai_prepare(
             files,
             attachments: approved_attachments,
             task: AiTask::Selected,
-            effort: None,
-            mode: None,
             authorized_chats: Vec::new(),
         });
         Ok(prepared)
@@ -1022,13 +1041,16 @@ async fn start_ai_job(
             },
         );
     }
-    if let Err(error) = client.insert_ai_prompt(&AiLocalPrompt {
+    let uploads = approved.files.iter().map(|file| zibblu_core::AiPromptUpload {
+        name: &file.name, data: &file.data, sha256: &file.sha256, thumbnail: file.thumbnail.as_deref(),
+    }).collect::<Vec<_>>();
+    if let Err(error) = client.insert_ai_prompt_with_items(&AiLocalPrompt {
         id: prompt_id,
         conversation_id,
         provider,
         prompt_text: approved.prompt.clone(),
         created_at,
-    }).await {
+    }, &uploads, &approved.authorized_chats).await {
         state.ai.lock().expect("AI state").jobs.remove(&prompt_id);
         return Err(error.into());
     }
@@ -1054,11 +1076,39 @@ async fn start_ai_job(
 
 #[tauri::command]
 pub(crate) async fn ai_prompts(
-    state: State<'_, Desktop>,
-    conversation: Uuid,
-) -> CommandResult<Vec<AiLocalPrompt>> {
+    window: WebviewWindow, state: State<'_, Desktop>, conversation: Uuid,
+) -> CommandResult<Vec<zibblu_core::AiPromptEntry>> {
+    ensure_normal_chat_window(&window, conversation)?;
     let client = state.client().await?;
-    Ok(client.list_ai_prompts(conversation).await?)
+    let entries = client.ai_prompt_history(conversation).await?;
+    ensure_available(&state, &client, conversation, conversation).await?;
+    Ok(entries)
+}
+
+#[tauri::command]
+pub(crate) async fn ai_prompt_thumbnail(
+    window: WebviewWindow, state: State<'_, Desktop>, conversation: Uuid, prompt: Uuid, file: Uuid,
+) -> CommandResult<Option<String>> {
+    ensure_normal_chat_window(&window, conversation)?;
+    let client = state.client().await?;
+    let preview = client.ai_prompt_thumbnail(conversation, prompt, file).await?;
+    ensure_available(&state, &client, conversation, conversation).await?;
+    Ok(preview)
+}
+
+#[tauri::command]
+pub(crate) async fn clear_ai_prompt_items(
+    app: AppHandle, window: WebviewWindow, state: State<'_, Desktop>, owner: Uuid,
+) -> CommandResult<()> {
+    ensure_access_window(window.label())?;
+    let _history = state.ai_history.lock().await;
+    let client = state.client().await?;
+    if client.user.id != owner { return Err(anyhow::anyhow!("The sign-in state changed.").into()); }
+    let result = client.clear_ai_prompt_items().await;
+    state.close_prompt_views(None);
+    let _ = app.emit(AI_CHANGED_EVENT, ());
+    let _ = app.emit("zibblu-chat-changed", ());
+    Ok(result?)
 }
 
 #[tauri::command]
@@ -1157,7 +1207,11 @@ pub(crate) async fn ai_delete_local(
     let client = state.client().await?;
     ensure_available(&state, &client, conversation, conversation).await?;
     match kind {
-        LocalAiMessage::Prompt => client.delete_ai_prompt(conversation, id).await?,
+        LocalAiMessage::Prompt => {
+            let _history = state.ai_history.lock().await;
+            client.delete_ai_prompt(conversation, id).await?;
+            state.close_prompt_views(Some((conversation, id)));
+        }
         LocalAiMessage::Reply => {
             let reply = client.ai_reply(id).await?.filter(|reply| reply.conversation_id == conversation)
                 .context("This reply is unavailable.")?;
@@ -1251,7 +1305,7 @@ async fn execute_ai_job(
     let model = &approved.assistant.info.model;
     let base_ref = &base;
     let live = platform.context("This model is no longer available. Refresh the model list.")?;
-    let generation = live.generation(approved.effort.as_deref(),approved.mode.as_deref())?;
+    let generation = live.generation(None, None)?;
     let mut extract_cancel_rx = cancel_rx.clone();
     extract_and_send(
         platform,
@@ -1475,7 +1529,7 @@ async fn run_ai_job(
                 quota.available_model(provider, &approved.assistant.info.model)?
             }
         };
-        live.generation(approved.effort.as_deref(),approved.mode.as_deref())?;
+        live.generation(None, None)?;
         if approved.task==AiTask::WebSearch {
             ensure!(live.capabilities.iter().any(|cap|cap=="web_search"),"Web search is unavailable for this model.");
         }
@@ -1616,8 +1670,6 @@ mod tests {
             files: vec![],
             attachments: vec![],
             task: AiTask::Selected,
-            effort: None,
-            mode: None,
             authorized_chats: vec![],
         }
     }

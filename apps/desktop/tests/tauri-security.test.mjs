@@ -60,7 +60,7 @@ test("capabilities expose local events and bounded window controls", () => {
     for (const permission of rule.permissions) {
       const events = permission === "core:event:allow-listen" || permission === "core:event:allow-unlisten";
       assert.ok(events ||
-        (rule.identifier === "main" && permission === "core:app:allow-version") ||
+        (["main", "settings"].includes(rule.identifier) && permission === "core:app:allow-version") ||
         (rule.identifier !== "private-invitation" && windowControls.has(permission)),
       `${file}: unexpected permission ${permission}`);
     }

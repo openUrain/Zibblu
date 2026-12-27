@@ -186,6 +186,9 @@ impl Relay {
                 "The weekly AI limit has been reached."
             }
             "service_paused" => "openUrain AI is paused.",
+            "search_unavailable" => "Web search is unavailable for this model.",
+            "search_no_sources" => "No verifiable web sources were returned.",
+            "search_not_run" => "The provider did not run a web search.",
             "upstream_unconfirmed" => "AI reply was interrupted. Usage may be pending.",
             _ => match status {
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(reconnect()),

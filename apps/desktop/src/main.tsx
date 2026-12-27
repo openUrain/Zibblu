@@ -93,7 +93,7 @@ function App({ initialPreferences, settingsError }: { initialPreferences?: Prefe
       setPreferences(current => current && { ...current, server: result.server, saved_account: undefined, saved_accounts: undefined });
       setSession(result);
     }} />}
-    {label === "main" && preferences && !settingsError && <AiUseNotice />}
+    {label === "main" && session && preferences && !settingsError && <AiUseNotice />}
     {windows && <WindowClosePrompt save={setCloseAction} />}
   </CompactWindowBar.Provider>;
 }
@@ -263,14 +263,14 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
   const accountProvider = official && <div className="signin-account-provider">
     {accountAvailable === false ? <button className="button primary signin-submit" type="button" disabled={busy}
       onClick={() => { setFailure(""); setAccountCheck(check => check + 1); }}>{actions.retry}</button> :
-    <button className="button primary signin-submit" type="button" disabled={busy || !accountAvailable} onClick={() => void signInWithOpenUrain()}>
+    <button className="button primary signin-submit" type="button" aria-busy={browserSignIn || accountAvailable === undefined}
+      disabled={busy || !accountAvailable} onClick={() => void signInWithOpenUrain()}>
       {windows && <img className="signin-account-mark" src={openUrainMark} alt="" />}
       <span>{t("Continue with openUrain Account", "使用 openUrain 账号登录")}</span>
     </button>}
     {browserSignIn && !desktop && <button className="text-button" type="button" onClick={() => void api.cancelOpenUrainSignIn().catch(() => {})}>
       {t("Cancel", "取消")}
     </button>}
-    {browserSignIn && <p className="muted" role="status">{t("Continue in your browser, then return to Zibblu.", "请在浏览器完成登录，然后返回 Zibblu。")}</p>}
   </div>;
 
   return <main className="signin" onKeyDown={event => {
@@ -312,9 +312,6 @@ function SignIn({ initialServer, officialServer, initialAccounts, notice, signed
         {busy && <p className="muted" role="status">{t("Connecting…", "正在连接…")}</p>}
         {failure && <div className="inline-error" role="alert">{failure}</div>}
       </div> : official ? <div className="signin-unified">
-        <p className="muted">{accountAvailable === false
-          ? t("Account sign-in is temporarily unavailable on this device.", "此设备暂时无法使用 openUrain 账号登录。")
-          : t("Use your openUrain Account. You can sign up or reset your password in the browser.", "使用 openUrain 账号。注册和找回密码均在浏览器中完成。")}</p>
         {accountProvider}
         {failure && <div className="inline-error" role="alert">{failure}</div>}
       </div> : <>

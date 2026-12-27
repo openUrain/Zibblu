@@ -33,6 +33,7 @@ export type StorageStats = {
   app_bytes: number;
   conversation_media_bytes: number;
   database_bytes: number;
+  ai_prompt_bytes: number;
   public_cache_and_temp_bytes: number;
   outbox_bytes: number;
   total_bytes: number;
@@ -260,6 +261,7 @@ export const api = {
   openChatWindow: (conversation: string) => invoke<void>("open_chat_window", { conversation }),
   storageStats: () => invoke<StorageStats>("storage_stats"),
   clearCache: () => invoke<CacheCleanupReport>("clear_cache"),
+  clearAiPromptItems: (owner: string) => invoke<void>("clear_ai_prompt_items", { owner }),
   takeSendFailureNotices: () => invoke<number>("take_send_failure_notices"),
   quotedMessage: (conversation: string, seq: number) => invoke<Message | null>("quoted_message", { conversation, seq }),
   create: (request: ConversationRequest) => invoke<string>("create_conversation", { request }),

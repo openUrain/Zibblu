@@ -134,7 +134,7 @@
 }
 .mobile .composer-quote .icon-button { width: 44px; min-width: 44px; height: 44px; }
 .mobile .chat-heading .person-link { min-height: 44px; }
-.mobile .builtin-effort .builtin-effort-button, .mobile .builtin-attach-button,
+.mobile .builtin-attach-button,
 .mobile .builtin-model-trigger, .mobile .builtin-popover-item { min-width: 44px; min-height: 44px; }
 .mobile .builtin-popover-inline-actions .text-button { min-height: 44px; }
 .mobile .builtin-chat-chip { height: 46px; }

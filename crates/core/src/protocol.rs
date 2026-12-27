@@ -413,7 +413,7 @@ impl AiProvider {
 }
 
 /// Explicit public projection. No rates, account token, provider or budget fields.
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct AiQuota {
     #[serde(default)]
     pub relay_stream: bool,

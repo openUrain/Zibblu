@@ -77,6 +77,7 @@ impl Client {
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         delete_ai_prompts_in_tx(&mut tx, ZIBBLU_ASSISTANT).await?;
         tx.commit().await?;
+        let _ = self.reclaim_ai_prompt_files().await;
         self.history_changed();
         Ok(())
     }
@@ -135,9 +136,14 @@ impl Client {
         self.ensure_open()?;
         let mut tx = self.db.begin_with("BEGIN IMMEDIATE").await?;
         ensure_ai_history(&mut tx, self.user.id, conversation).await?;
-        sqlx::query("UPDATE ai_local_prompts SET prompt_text = '' WHERE conversation_id = ? AND id = ?")
+        let deleted = sqlx::query("UPDATE ai_local_prompts SET prompt_text = '' WHERE conversation_id = ? AND id = ?")
             .bind(conversation.to_string()).bind(id.to_string()).execute(&mut *tx).await?;
+        if deleted.rows_affected() > 0 {
+            sqlx::query("DELETE FROM ai_prompt_items WHERE prompt_id = ?")
+                .bind(id.to_string()).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
+        let _ = self.reclaim_ai_prompt_files().await;
         self.history_changed();
         Ok(())
     }
@@ -175,7 +181,7 @@ pub(super) async fn ensure_web_source_column(db: &mut SqliteConnection) -> Resul
     Ok(())
 }
 
-async fn ensure_ai_history(db: &mut SqliteConnection, user: Uuid, conversation: Uuid) -> Result<()> {
+pub(super) async fn ensure_ai_history(db: &mut SqliteConnection, user: Uuid, conversation: Uuid) -> Result<()> {
     if !cfg!(full_client) || conversation != ZIBBLU_ASSISTANT {
         super::ai_context::ensure_normal_chat(db, user, conversation).await?;
     }
@@ -240,7 +246,7 @@ async fn insert_ai_reply_in_tx(db: &mut SqliteConnection, reply: &AiLocalReply) 
     Ok(result.rows_affected() != 0)
 }
 
-async fn list_ai_prompts_in_tx(
+pub(super) async fn list_ai_prompts_in_tx(
     db: &mut SqliteConnection,
     conversation: Uuid,
 ) -> Result<Vec<AiLocalPrompt>> {
@@ -273,16 +279,16 @@ async fn list_ai_prompts_in_tx(
         .collect()
 }
 
-async fn insert_ai_prompt_in_tx(
+pub(super) async fn insert_ai_prompt_in_tx(
     db: &mut SqliteConnection,
     prompt: &AiLocalPrompt,
-) -> Result<()> {
+) -> Result<bool> {
     let trimmed = prompt.prompt_text.trim();
     ensure!(
         !trimmed.is_empty() && trimmed.len() <= MAX_AI_PROMPT_BYTES,
         "Enter a prompt of up to 8 KiB"
     );
-    sqlx::query(
+    let result = sqlx::query(
         "INSERT OR IGNORE INTO ai_local_prompts (id, conversation_id, provider, prompt_text, created_at)
          VALUES (?1, ?2, ?3, ?4, ?5)",
     )
@@ -293,7 +299,7 @@ async fn insert_ai_prompt_in_tx(
     .bind(prompt.created_at)
     .execute(db)
     .await?;
-    Ok(())
+    Ok(result.rows_affected() == 1)
 }
 
 pub(super) async fn delete_ai_prompts_in_tx(

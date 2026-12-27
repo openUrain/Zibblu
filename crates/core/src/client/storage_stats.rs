@@ -1,4 +1,4 @@
-use super::{Client, MediaVariant, media_store, staging};
+use super::{Client, MediaVariant, ai_prompt_items, media_store, staging};
 use crate::Attachment;
 use anyhow::Result;
 use serde::Serialize;
@@ -25,6 +25,7 @@ pub struct StorageStats {
     pub app_bytes: u64,
     pub conversation_media_bytes: u64,
     pub database_bytes: u64,
+    pub ai_prompt_bytes: u64,
     pub public_cache_and_temp_bytes: u64,
     pub outbox_bytes: u64,
     pub total_bytes: u64,
@@ -38,6 +39,7 @@ struct ConvDiskBytes {
 }
 
 struct FsScanResult {
+    prompt_copies: u64,
     app_bytes: u64,
     database_bytes: u64,
     conversation_media_bytes: u64,
@@ -198,16 +200,23 @@ impl Client {
 
         conversations.sort_by_key(|c| (std::cmp::Reverse(c.total_bytes), c.conversation_id));
 
+        // Copies are part of Media & files. Names and previews already count toward the database.
+        let labels: i64 = sqlx::query_scalar(
+            "SELECT coalesce(sum(length(CAST(name AS BLOB)) + coalesce(length(thumbnail), 0)), 0)
+             FROM ai_prompt_items",
+        ).fetch_one(&self.db).await?;
+        let media_bytes = scan.conversation_media_bytes.saturating_add(scan.prompt_copies);
         let total_bytes = scan
             .app_bytes
-            .saturating_add(scan.conversation_media_bytes)
+            .saturating_add(media_bytes)
             .saturating_add(scan.database_bytes)
             .saturating_add(scan.public_cache_and_temp_bytes)
             .saturating_add(scan.outbox_bytes);
 
         Ok(StorageStats {
             app_bytes: scan.app_bytes,
-            conversation_media_bytes: scan.conversation_media_bytes,
+            conversation_media_bytes: media_bytes,
+            ai_prompt_bytes: scan.prompt_copies.saturating_add(labels as u64),
             database_bytes: scan.database_bytes,
             public_cache_and_temp_bytes: scan.public_cache_and_temp_bytes,
             outbox_bytes: scan.outbox_bytes,
@@ -437,7 +446,21 @@ fn scan_filesystem(
         .saturating_add(orphan_staging_bytes)
         .saturating_add(orphan_managed_bytes);
 
+    // Count copies on disk, including a file locked by a viewer after its history row was cleared.
+    let mut prompt_copies = 0u64;
+    let copies_dir = media_store::fs_path(&profile_dir.join(ai_prompt_items::COPY_DIR));
+    if fs::symlink_metadata(&copies_dir).is_ok_and(|m| m.is_dir() && !staging::is_link(&m))
+        && let Ok(entries) = fs::read_dir(copies_dir)
+    {
+        for entry in entries.flatten() {
+            if ai_prompt_items::copy_id(&entry.file_name()).is_some() {
+                prompt_copies = prompt_copies.saturating_add(file_size_no_link(&entry.path()));
+            }
+        }
+    }
+
     FsScanResult {
+        prompt_copies,
         app_bytes,
         database_bytes,
         conversation_media_bytes,

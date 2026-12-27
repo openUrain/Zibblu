@@ -78,7 +78,10 @@ pub(crate) fn ai_terms(state: State<'_, Desktop>, language: Option<AppLanguage>)
 pub(crate) fn ai_record_use(
     window: tauri::WebviewWindow, state: State<'_, Desktop>, text: String,
 ) -> CommandResult<()> {
-    Ok(record_use(state.data_dir(), window.label(), &text).context("Could not record AI terms acceptance")?)
+    use tauri::Emitter;
+    record_use(state.data_dir(), window.label(), &text).context("Could not record AI terms acceptance")?;
+    let _ = window.emit("zibblu-ai-notice-ready", ());
+    Ok(())
 }
 
 fn record_use(data: &Path, window: &str, text: &str) -> Result<()> {
@@ -147,6 +150,8 @@ mod tests {
             assert!(!current.contains("your API key") && !current.contains("自配服务商"));
             assert!(current.contains("openUrain AI") && current.contains("WAV") && current.contains("MP3"));
         }
+        for en in [IOS_ENGLISH_TERMS, ENGLISH_TERMS] { assert!(en.contains("Settings → Storage → AI prompt attachments")); }
+        for zh in [IOS_CHINESE_TERMS, CHINESE_TERMS] { assert!(zh.contains("设置 → 存储空间 → AI 提问附件")); }
         assert!(matches_terms(IOS_ENGLISH_TERMS, IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS));
         assert!(matches_terms(IOS_CHINESE_TERMS, IOS_ENGLISH_TERMS, IOS_CHINESE_TERMS));
         for other in [ENGLISH_TERMS, CHINESE_TERMS, LEGACY_TERMS] {
@@ -157,10 +162,10 @@ mod tests {
     #[test]
     fn missing_and_old_terms_fail_closed() -> Result<()> {
         let profile = tempfile::tempdir()?;
-        assert!(ENGLISH_TERMS.contains("Version 7") && ENGLISH_TERMS.contains("web search"));
-        assert!(CHINESE_TERMS.contains("第 7 版") && CHINESE_TERMS.contains("联网搜索"));
-        assert!(!ENGLISH_TERMS.contains("第 7 版"));
-        assert!(!CHINESE_TERMS.contains("Version 7"));
+        assert!(ENGLISH_TERMS.contains("Version 8") && ENGLISH_TERMS.contains("web search"));
+        assert!(CHINESE_TERMS.contains("第 8 版") && CHINESE_TERMS.contains("联网搜索"));
+        assert!(!ENGLISH_TERMS.contains("第 8 版"));
+        assert!(!CHINESE_TERMS.contains("Version 8"));
         assert!(require_accepted(profile.path()).is_err());
         let accepted = profile.path().join(ACCEPTED_FILE);
         fs::write(&accepted, "Zibblu Windows AI Terms and Privacy Notice · Version 1\n")?;
@@ -170,7 +175,7 @@ mod tests {
             fs::write(&accepted, terms)?;
             require_accepted(profile.path())?;
         }
-        for previous in [LEGACY_TERMS, &english.replace("Version 7", "Version 6"), &chinese.replace("第 7 版", "第 6 版")] {
+        for previous in [LEGACY_TERMS, &english.replace("Version 8", "Version 7"), &chinese.replace("第 8 版", "第 7 版")] {
             fs::write(&accepted, previous)?;
             assert!(require_accepted(profile.path()).is_err());
         }

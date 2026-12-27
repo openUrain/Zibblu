@@ -4,6 +4,7 @@ mod ai_access;
 pub use ai_access::{AiAccess, AiData, AiDirectoryScope};
 mod ai_context;
 mod ai_prompts;
+mod ai_prompt_items;
 mod chat_prefs;
 mod device;
 mod local_sync;
@@ -17,6 +18,7 @@ mod storage_stats;
 mod transfer;
 
 pub use ai_context::{AiContextMessage, AiScope, AiSearch, AuthorizedAiAttachment};
+pub use ai_prompt_items::{AiPromptChat, AiPromptEntry, AiPromptFile, AiPromptUpload};
 pub use ai_prompts::{AiLocalPrompt, AiLocalReply, AiLocalSource, ZIBBLU_ASSISTANT};
 pub use chat_prefs::{ConversationPrefState, sort_conversations};
 pub use media_store::{
@@ -335,6 +337,8 @@ impl Client {
             .migrate_legacy_media_if_needed(previous_device_id)
             .await?;
         client.recover_media_reclaims().await?;
+        // Recover interrupted attachment writes without blocking sign-in on a locked file.
+        let _ = client.reclaim_ai_prompt_files().await;
         client.migrate_hidden_history().await?;
         client.restore_upload_times().await?;
         Ok(client)

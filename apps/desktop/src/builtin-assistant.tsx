@@ -8,6 +8,7 @@ import { AiFileChips, MAX_FILES, AiHistoryNotice, AiJobBubble, AiPromptBubble, A
 import { ai, aiProviders, builtinAssistantId, familyModels, hasCatalog, managed, managedProviders, providerLabel } from "./ai-api";
 import { PlatformQuotaView, limitMessage, modelLabel } from "./platform-quota";
 import type { AiProvider, PlatformQuota } from "./ai-api";
+import { useModelCatalog } from "./use-model-catalog";
 import { useAiTerms } from "./ai-terms";
 import type { AiReply, Assistant, BuiltinModel, BuiltinSelection } from "./ai-api";
 import type { ChatAiHistory } from "./chat-ai-history";
@@ -25,13 +26,6 @@ import { RichMessage } from "./rich-message";
 import { windows } from "./window-chrome";
 
 const MAX_ATTACHED_CHATS = 8;
-const catalogLifetime = 60_000;
-let recent: { key: string; quota: PlatformQuota; at: number } | undefined;
-
-export function modelEfforts(model?: PlatformQuota["models"][number]) {
-  const levels = [...new Set(model?.reasoning_efforts?.filter(value => value && value !== "auto"))];
-  return levels.length ? ["auto", ...levels] : [];
-}
 
 export function AssistantModelChoices({ quota, selection, disabled, select }: {
   quota: PlatformQuota; selection?: BuiltinSelection; disabled: boolean;
@@ -49,13 +43,8 @@ export function AssistantModelChoices({ quota, selection, disabled, select }: {
         const selected = selection?.provider === provider && selection.model === item.id;
         return <button key={item.id} type="button" className="builtin-popover-item"
           aria-pressed={selected} disabled={disabled || quota.ai_allowed === false}
-          onClick={() => select({ provider, model: item.id, effort: selected && selection.effort
-            && modelEfforts(item).includes(selection.effort) ? selection.effort : null,
-            mode: selected && selection.mode && item.reasoning_modes?.includes(selection.mode) ? selection.mode : null })}>
-          <span className="builtin-popover-model-id" title={item.name}>{modelLabel(item, quota.default_model)}
-            {selected && !modelEfforts(item).length &&
-              <small>{t("Uses the model’s default thinking effort", "使用模型默认思考强度")}</small>}
-          </span>
+          onClick={() => select({ provider, model: item.id })}>
+          <span className="builtin-popover-model-id" title={item.name}>{modelLabel(item, quota.default_model)}</span>
         </button>;
       })}
       {!choices.length && quota.ai_allowed !== false &&
@@ -141,8 +130,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
   const provider: Assistant | undefined = selection && managed(selection.provider)
     ? { provider: selection.provider, model: selection.model, name: "" } : undefined;
   const [pickerOpen, setPickerOpen] = useState(false);
-  const [quota, setQuota] = useState<PlatformQuota>();
-  const [discovering, setDiscovering] = useState(false);
+  const { quota, loading: discovering, failure: catalogError, refresh: discover } = useModelCatalog(server, own.id);
   const [attachedIds, setAttachedIds] = useState<string[]>([]);
   const [question, setQuestion] = useState("");
   const [searchTarget, setSearchTarget] = useState<string>();
@@ -170,9 +158,6 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
   const pickerRef = useRef<HTMLDivElement>(null);
   const pickerButton = useRef<HTMLButtonElement>(null);
   const atBottom = useRef(true);
-  const discoverOrder = useRef(0);
-  const activeTarget = useRef<{ provider: string } | undefined>(undefined);
-  activeTarget.current = provider ? { provider: provider.provider } : undefined;
   const pickerId = useId();
   const failed = (error: unknown) => setFailure(errorMessage(error));
   const local = useAssistantFiles(owner, !!pending || searchEnabled, failed);
@@ -189,22 +174,18 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
   const requestScope = useRef(0);
   useLayoutEffect(() => () => {
     requestScope.current += 1;
-  }, [own.id, server, selection?.provider, selection?.model, selection?.effort, selection?.mode,
+  }, [own.id, server, selection?.provider, selection?.model,
     destination, attachedIds, attachedChats.length, local.files]);
 
   useLayoutEffect(() => {
     currentOwner.current = owner;
     saved.current = null;
     setModel(null);
-    setQuota(undefined);
     setFailure("");
     setQuestion("");
     setAttachedIds([]);
     setPending(undefined);
     writing.current = false;
-    discoverOrder.current += 1;
-    setDiscovering(false);
-    if (recent?.key !== owner) recent = undefined;
     return () => { currentOwner.current = ""; version.current += 1; };
   }, [owner]);
 
@@ -240,29 +221,6 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
     });
     return () => { void unlisten.then(stop => stop()); };
   }, []);
-
-  function acceptCatalog(live: PlatformQuota) {
-    recent = { key: owner, quota: live, at: Date.now() };
-    setQuota(live);
-  }
-
-  // Reopening the picker and changing local controls never require a network roundtrip.
-  useEffect(() => {
-    if (!official) return;
-    const ticket = ++discoverOrder.current;
-    let active = true;
-    const current = () => active && discoverOrder.current === ticket && currentOwner.current === owner;
-    void ai.terms(language).then(async terms => {
-      if (!terms.accepted || !current()) return;
-      if (recent?.key === owner) {
-        setQuota(recent.quota);
-        if (Date.now() - recent.at < catalogLifetime) return;
-      }
-      const live = await ai.quota();
-      if (current()) acceptCatalog(live);
-    }).catch(error => { if (current()) failed(error); });
-    return () => { active = false; };
-  }, [official, owner, language]);
 
   useEffect(() => {
     const valid = new Set(chats.filter(chat => chat.id !== builtinAssistantId).map(chat => chat.id));
@@ -313,31 +271,6 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
     return action;
   }
 
-  async function discover() {
-    if (discovering || !official) return;
-    const targetProvider = provider?.provider;
-    const ticket = ++discoverOrder.current;
-    const scope = requestScope.current;
-    const isCurrent = () =>
-      requestScope.current === scope && discoverOrder.current === ticket
-      && activeTarget.current?.provider === targetProvider;
-    setDiscovering(true);
-    setFailure("");
-    try {
-      await requireAiNotice();
-      if (!isCurrent()) return;
-      const live = await ai.quota();
-      if (!isCurrent()) return;
-      acceptCatalog(live);
-    } catch (error) {
-      if (isCurrent()) {
-        failed(error);
-      }
-    } finally {
-      if (discoverOrder.current === ticket) setDiscovering(false);
-    }
-  }
-
   function toggleAttachedChat(id: string) {
     setSearchTarget(undefined);
     setAttachedIds(current => {
@@ -359,8 +292,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
       await Promise.all([requireAiNotice(), saveQueue.current]);
       const stored = saved.current?.selection;
       if (!isCurrent() || currentOwner.current !== owner || stored?.model !== selection.model
-        || stored.provider !== selection.provider || stored.effort !== selection.effort
-        || (stored.mode ?? null) !== (selection.mode ?? null)) return;
+        || stored.provider !== selection.provider) return;
       setSearchTarget(undefined);
       await ai.startBuiltin(selection, trimmed,
         searchEnabled ? [] : attachedChats.map(chat => chat.id), searchEnabled, own.id, local.selection);
@@ -399,12 +331,8 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
   const active = selection && managed(selection.provider)
     ? familyModels(quota, selection.provider).find(item => item.id === selection.model) : undefined;
   const currentQuota = selection && managed(selection.provider) ? quota : undefined;
-  const efforts = modelEfforts(active);
-  const modes = [...new Set(active?.reasoning_modes)];
-  const staleEffort = !!(active && ((selection?.effort && !efforts.includes(selection.effort))
-    || (selection?.mode && !modes.includes(selection.mode))));
   const unavailable = !!(selection && managed(selection.provider) &&
-    (!official || staleEffort || (currentQuota && (!active || currentQuota.ai_allowed === false || currentQuota.paused || currentQuota.exhausted))));
+    (!official || (currentQuota && (!active || currentQuota.ai_allowed === false || currentQuota.paused || currentQuota.exhausted))));
   const label = selection
     ? active?.name ?? providerLabel(assistants, selection.provider)
     : t("Select model", "选择模型");
@@ -413,11 +341,11 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
     if (!official) { settings(); return; }
     if (!pickerOpen) {
       setFailure("");
-      if (!quota || recent?.key !== owner || Date.now() - recent.at >= catalogLifetime) void discover();
+      if (!discovering) void discover();
     }
     setPickerOpen(open => !open);
   }
-  const feedback = failure && <p className="inline-error" role="alert">{failure}</p>;
+  const feedback = (failure || catalogError) && <p className="inline-error" role="alert">{failure || catalogError}</p>;
 
   return <section className="chat-view builtin-assistant" aria-label={name}>
     <header className="chat-header">
@@ -433,7 +361,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
             disabled={busy} title={label} onClick={togglePicker}>
             {selection && <ProviderLogo provider={selection.provider} />}
             <span className="builtin-model-label">{unavailable ? currentQuota?.exhausted || currentQuota?.paused || currentQuota?.ai_allowed === false
-              ? limitMessage(currentQuota) : staleEffort ? t("Reselect model", "请重选模型") : t("Model unavailable", "模型暂不可用") : label}</span>
+              ? limitMessage(currentQuota) : t("Model unavailable", "模型暂不可用") : label}</span>
             <ChevronDown size={14} aria-hidden="true" />
           </button>
           {pickerOpen && <div id={pickerId} className="builtin-model-popover" role="dialog" aria-label={t("Model selection", "模型选择")}>
@@ -442,7 +370,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
                 <span className="builtin-popover-title">{t("Available models", "可用模型")}</span>
                 <div className="builtin-popover-inline-actions">
                   <button type="button" className="text-button" disabled={busy || discovering}
-                    onClick={() => void discover()}>
+                    onClick={() => void discover(true)}>
                     <RefreshCw size={12} className={discovering ? "preview-spinner" : undefined} aria-hidden="true" />
                     {discovering ? t("Loading…", "加载中…") : t("Refresh models", "刷新模型")}
                   </button>
@@ -452,8 +380,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
                 select={choice => {
                   setPickerOpen(false);
                   pickerButton.current?.focus({ preventScroll: true });
-                  if (choice.provider !== selection?.provider || choice.model !== selection.model
-                    || choice.effort !== selection.effort || choice.mode !== selection.mode) void save(choice);
+                  if (choice.provider !== selection?.provider || choice.model !== selection.model) void save(choice);
                 }} />}
             </div>
             {feedback}
@@ -486,7 +413,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
                 previous = time;
                 return <Fragment key={type + item.id}>
                   {heading && <div className="day-divider"><ChatTime value={time} /></div>}
-                  {type === "prompt" ? <AiPromptBubble builtin prompt={item} sender={own} menu={menu(item.prompt_text, () => remove(item.id, type))} />
+                  {type === "prompt" ? <AiPromptBubble builtin prompt={item} sender={own} conversations={chats} menu={menu(item.prompt_text, () => remove(item.id, type))} />
                     : type === "job" ? <AiJobBubble job={item} onCancel={id => void ai.cancelJob(id).catch(failed)}
                         onDismiss={id => remove(id, "job")} menu={menu(undefined, () => remove(item.id, type))} />
                     : <div className={time >= openedAt ? "message-row message-arrival" : "message-row"} tabIndex={0} aria-haspopup="menu"
@@ -507,9 +434,6 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
         </div>
         <form className="composer" onSubmit={event => void submit(event)}>
           {!pickerOpen && feedback}
-          {staleEffort && !failure && <p role="alert" className="inline-error">
-            {t("This thinking setting is no longer available. Reselect the model to use its default.", "该思考设置已不可用。请重选模型以使用默认设置。")}
-          </p>}
           {oversized && <div className="inline-error" role="alert">{t("Question too long. Shorten it and try again.", "问题太长，请缩短后再发。")}</div>}
           <div className="composer-box">
             {attachedChats.length > 0 && <div className="builtin-attached-chats" role="list"
@@ -563,13 +487,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
               {provider && model && <WebSearchButton enabled={searchEnabled} supported={!!destination}
                 attached={!!attachedIds.length || !!local.files.length} busy={busy}
                 onToggle={() => setSearchTarget(searchEnabled ? undefined : destination)} />}
-              {(efforts.length > 0 || modes.length > 0) && selection && !searchEnabled && !unavailable &&
-                <ThinkingEffort key={selection.provider + "/" + selection.model + "/" + efforts.join(",")}
-                  efforts={efforts} effort={selection.effort ?? "auto"} busy={busy}
-                  mode={selection.mode} modes={modes} defaultMode={active?.default_reasoning_mode}
-                  defaultEffort={active?.default_reasoning_effort}
-                  saveMode={mode => save({ ...selection, mode, effort: mode === "disabled" ? null : selection.effort })}
-                  save={effort => save({ ...selection, effort: effort === "auto" ? null : effort })} />}
+              {selection && !unavailable && <ThinkingEffort />}
             </ComposerInput>
           </div>
         </form>

@@ -10,11 +10,7 @@ const MAX_CALLS: usize = 8;
 const MAX_ATTACHMENT_REQUESTS: usize = 8;
 const MAX_BUILTIN_CHATS: usize = 8;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) struct AuthorizedChat {
-    pub(super) id: Uuid,
-    pub(super) name: String,
-}
+pub(super) use zibblu_core::AiPromptChat as AuthorizedChat;
 
 struct Retrieved {
     source: Source,
@@ -57,8 +53,6 @@ pub(crate) async fn ai_start_agent(
             assistant,
             prompt,
             task: AiTask::Agent,
-            effort: None,
-            mode: None,
             authorized_chats: Vec::new(),
             message_seqs: Vec::new(),
             messages: Vec::new(),
@@ -73,8 +67,6 @@ pub(crate) async fn ai_start_agent(
 pub(crate) struct BuiltinSelection {
     provider: AiProvider,
     model: String,
-    effort: Option<String>,
-    mode: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -99,8 +91,6 @@ fn current_selection(profile: &Path, configured: &[StoredAssistant]) -> Result<O
     Ok(saved.or_else(|| configured.first().map(|entry| BuiltinSelection {
         provider: entry.info.provider,
         model: entry.info.model.clone(),
-        effort: None,
-        mode: None,
     })))
 }
 
@@ -134,14 +124,6 @@ pub(crate) async fn ai_builtin_model(
         next.provider.gateway_url()?;
         crate::ai_terms::require_accepted(state.data_dir())?;
         platform_session(&client)?;
-        for value in [next.effort.as_ref(),next.mode.as_ref()].into_iter().flatten() {
-            if value.is_empty() || value.len() > 32 || !value.bytes().all(|b|b.is_ascii_alphanumeric() || matches!(b,b'-'|b'_')) {
-                return Err(anyhow::anyhow!("Unsupported thinking mode.").into());
-            }
-        }
-        if let Some(model) = state.ai.lock().expect("AI state").cached_model(&client,next.provider,next.model.trim()) {
-            model.generation(next.effort.as_deref(),next.mode.as_deref())?;
-        }
         if !Arc::ptr_eq(&client, &state.client().await?) {
             return Err(anyhow::anyhow!("The sign-in state changed.").into());
         }
@@ -174,7 +156,7 @@ pub(crate) async fn ai_builtin_model(
 fn builtin_family_does_not_create_a_separate_mention_or_replace_a_key() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let saved = BuiltinSelection {
-        provider: AiProvider::ManagedGemini, model: "general".to_owned(), effort: None, mode: None,
+        provider: AiProvider::ManagedGemini, model: "general".to_owned(),
     };
     fs::write(dir.path().join(BUILTIN_SETTINGS), serde_json::to_vec(&saved)?)?;
     assert!(load_assistants(dir.path())?.is_empty());
@@ -301,8 +283,6 @@ pub(crate) async fn ai_start_builtin(
         assistant,
         prompt,
         task: if web_search { AiTask::WebSearch } else if !files.is_empty() && authorized_chats.is_empty() { AiTask::Selected } else { AiTask::Agent },
-        effort: if web_search { None } else { selection.effort },
-        mode: if web_search { None } else { selection.mode },
         authorized_chats,
         message_seqs: Vec::new(),
         messages: Vec::new(),
@@ -332,11 +312,10 @@ pub(super) fn validate_web_search(approved: &Approval) -> Result<()> {
 }
 
 fn ensure_builtin_destination(
-    profile: &Path, configured: &[StoredAssistant], provider: AiProvider, model: &str, task: AiTask, effort: Option<&str>, mode: Option<&str>,
+    profile: &Path, configured: &[StoredAssistant], provider: AiProvider, model: &str,
 ) -> Result<()> {
     ensure!(current_selection(profile, configured)?
-        .is_some_and(|selected| selected.provider == provider && selected.model == model
-            && (task == AiTask::WebSearch || selected.effort.as_deref() == effort && selected.mode.as_deref() == mode)),
+        .is_some_and(|selected| selected.provider == provider && selected.model == model),
         "The provider settings changed. Review the new destination.");
     Ok(())
 }
@@ -515,7 +494,7 @@ pub(super) fn ensure_assistant_unchanged(client: &Client, approved: &Approval) -
     assistant.provider.gateway_url()?;
     if builtin {
         return ensure_builtin_destination(client.profile_dir(), &configured, assistant.provider,
-            &assistant.model, approved.task, approved.effort.as_deref(), approved.mode.as_deref());
+            &assistant.model);
     }
     ensure!(configured.into_iter().any(|stored|
         stored.info.provider==assistant.provider && stored.info.model==assistant.model &&
@@ -809,7 +788,7 @@ pub(super) async fn execute(
     let model = &approved.assistant.info.model;
     let desktop = app.state::<Desktop>();
     let live = platform.context("This model is no longer available. Refresh the model list.")?;
-    let generation = live.generation(approved.effort.as_deref(),approved.mode.as_deref())?;
+    let generation = live.generation(None, None)?;
     let definitions = if live.require_tools().is_ok() {
         tools(builtin, !approved.authorized_chats.is_empty(), &approved.access, &approved.prompt)
     } else { Vec::new() };
@@ -1138,6 +1117,17 @@ mod time_tests {
     use chrono::FixedOffset;
 
     #[test]
+    fn builtin_legacy_thinking_overrides_are_ignored_without_losing_the_model() -> Result<()> {
+        let profile = tempfile::tempdir()?;
+        fs::write(profile.path().join(BUILTIN_SETTINGS),
+            br#"{"provider":"managed_openai","model":"gpt-5.4-mini","effort":"high","mode":"pro"}"#)?;
+        let selection = current_selection(profile.path(), &[])?.expect("saved selection");
+        assert_eq!(serde_json::to_value(selection)?,
+            serde_json::json!({"provider":"managed_openai","model":"gpt-5.4-mini"}));
+        Ok(())
+    }
+
+    #[test]
     fn web_search_does_not_follow_a_stale_model_or_another_configured_provider() -> Result<()> {
         let profile = tempfile::tempdir()?;
         let entry = |provider, model: &str| StoredAssistant {
@@ -1147,17 +1137,12 @@ mod time_tests {
             entry(AiProvider::ManagedOpenai, "gpt-5.4-mini"),
             entry(AiProvider::ManagedGrok, "grok-4.7"),
         ];
-        let check = |provider, model: &str| ensure_builtin_destination(profile.path(), &configured, provider, model, AiTask::WebSearch, None, None);
+        let check = |provider, model: &str| ensure_builtin_destination(profile.path(), &configured, provider, model);
         check(AiProvider::ManagedOpenai, "gpt-5.4-mini")?;
         assert!(check(AiProvider::ManagedGrok, "grok-4.7").is_err());
         assert!(check(AiProvider::ManagedOpenai, "gpt-5.5").is_err());
-        let selected = BuiltinSelection { provider: AiProvider::ManagedGrok, model: "grok-4.7".into(), effort: Some("high".into()), mode: None };
+        let selected = BuiltinSelection { provider: AiProvider::ManagedGrok, model: "grok-4.7".into() };
         fs::write(profile.path().join(BUILTIN_SETTINGS), serde_json::to_vec(&selected)?)?;
-        let verify = |level| ensure_builtin_destination(profile.path(), &configured,
-            AiProvider::ManagedGrok, "grok-4.7", AiTask::Agent, level, None);
-        verify(Some("high"))?;
-        assert!(verify(None).is_err());
-        assert!(verify(Some("low")).is_err());
         assert!(check(AiProvider::ManagedOpenai, "gpt-5.4-mini").is_err());
         check(AiProvider::ManagedGrok, "grok-4.7")?;
         Ok(())

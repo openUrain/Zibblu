@@ -56,7 +56,11 @@ export type AiPreview = {
     files: { name: string; text: string }[];
   };
 };
+export type AiPromptFile = { id: string; name: string; size: number; has_thumbnail: boolean };
+export type AiPromptChat = { id: string; name: string };
 export type AiPrompt = {
+  files?: AiPromptFile[];
+  chats?: AiPromptChat[];
   id: string;
   conversation_id: string;
   provider: AiProvider;
@@ -152,11 +156,11 @@ export const aiProviders = {
 
 export const builtinAssistantId = "00000000-0000-0000-0000-000000000000";
 
-export type BuiltinSelection = { provider: AiProvider; model: string; effort: string | null; mode?: string | null };
+export type BuiltinSelection = { provider: AiProvider; model: string };
 export type BuiltinModel = { selection: BuiltinSelection };
 
 export const ai = {
-  quota: () => invoke<PlatformQuota>("ai_platform_quota"),
+  quota: (owner: string, refresh = false) => invoke<PlatformQuota>("ai_platform_quota", { owner, refresh }),
   terms: (language: AppLanguage) => invoke<AiTerms>("ai_terms", { language }),
   recordUse: (text: string) => invoke<void>("ai_record_use", { text }),
   dataAccess: () => invoke<AiAccess>("ai_data_access"),
@@ -196,6 +200,10 @@ export const ai = {
   send: (view: string, draft: string, approval: string) =>
     invoke<{ id: string; created_at: number }>("ai_send", { view, draft, approval }),
   prompts: (conversation: string) => invoke<AiPrompt[]>("ai_prompts", { conversation }),
+  promptThumbnail: (conversation: string, prompt: string, file: string) =>
+    invoke<string | null>("ai_prompt_thumbnail", { conversation, prompt, file }),
+  openPromptFile: (conversation: string, prompt: string, file: string) =>
+    invoke<void>("open_ai_prompt_file", { conversation, prompt, file }),
   jobs: (conversation: string) => invoke<AiJob[]>("ai_jobs", { conversation }),
   replies: (conversation: string) => invoke<AiReply[]>("ai_replies", { conversation }),
   cancelJob: (jobId: string) => invoke<void>("ai_cancel_job", { jobId }),

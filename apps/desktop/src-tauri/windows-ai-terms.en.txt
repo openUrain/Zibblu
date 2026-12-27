@@ -1,10 +1,12 @@
-﻿Zibblu Windows AI Terms and Privacy Notice · Version 7
+﻿Zibblu Windows AI Terms and Privacy Notice · Version 8
 
-By using Zibblu you agree to these terms. This device records the current version on first use. You can read it again in About Zibblu. AI also requires a valid openUrain Account and platform authorization.
+By using Zibblu you agree to these terms. This device records the current version on first use. You can read it again in Settings → About. AI also requires a valid openUrain Account and platform authorization.
 
 On this device, AI has ongoing, read-only access by default to ordinary messages, chat attachments, public contact names and handles, and group names and member counts available to your account. Revoke or restore each category in AI data access in Settings. Choices survive restarts and signing in again to this account. Manage other devices separately.
 
 Zibblu sends your question and retrieves relevant data only when you ask. Assistants can search across your authorized ordinary chats as needed for this question. You do not need to name or attach each chat. For example, write chat "Project" to search another chat, or contact @Alice or group "Project" for public details. The file picker grants access only to the files you pick for this request.
+
+This device saves copies of the files you add to a question, including names, sizes and available previews, in your local account history. It also saves references to chats you attach. These copies do not authorize later AI requests. Clear them under Settings → Storage → AI prompt attachments. Your questions, answers, original files and chats stay intact.
 
 If you attach chats in Zibblu Assistant, message and chat attachment searches are limited to those chats for this question.
 

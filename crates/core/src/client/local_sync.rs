@@ -80,6 +80,15 @@ impl Client {
              );
              CREATE INDEX IF NOT EXISTS ai_local_prompts_chat
                 ON ai_local_prompts (conversation_id, created_at, id);
+             CREATE TABLE IF NOT EXISTS ai_prompt_items (
+                prompt_id TEXT NOT NULL REFERENCES ai_local_prompts(id) ON DELETE CASCADE,
+                position INTEGER NOT NULL, id TEXT NOT NULL, name TEXT NOT NULL,
+                size INTEGER, sha256 TEXT, thumbnail TEXT,
+                PRIMARY KEY (prompt_id, position),
+                CHECK ((size IS NULL AND sha256 IS NULL AND thumbnail IS NULL)
+                    OR (size IS NOT NULL AND size > 0 AND sha256 IS NOT NULL))
+             );
+             CREATE UNIQUE INDEX IF NOT EXISTS ai_prompt_files ON ai_prompt_items (id) WHERE size IS NOT NULL;
              CREATE TABLE IF NOT EXISTS ai_local_replies (
                 id TEXT PRIMARY KEY,
                 prompt_id TEXT NOT NULL UNIQUE REFERENCES ai_local_prompts(id) ON DELETE CASCADE,

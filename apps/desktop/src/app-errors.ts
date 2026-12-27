@@ -100,6 +100,7 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["Pause this transfer before choosing another filename", "请先暂停传输，再更改文件名。"],
   ["Choose a folder outside Zibblu's app data.", "请保存在 Zibblu 数据文件夹之外。", "Save outside Zibblu’s data folder."],
   ["Could not prepare a read-only copy. Try Save As.", "无法打开，请试试“另存为”。", "Can’t open this file. Try Save as."],
+  ["Some AI attachment copies could not be cleared. Close open files and try again.", "部分 AI 附件副本未能清理，请关闭打开的文件后重试。"],
   ["This attachment is unavailable", "此附件不可用。"],
   ["The saved attachment is unavailable.", "本地文件不可用。"],
   ["The saved file no longer matches this attachment.", "本地文件与原附件不一致。"],

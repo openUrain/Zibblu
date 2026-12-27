@@ -1,5 +1,6 @@
 import { ModelCapabilities, PlatformQuotaView, modelLabel } from "./platform-quota";
 import type { PlatformQuota } from "./ai-api";
+import { PromptItems } from "./ai-prompt-items";
 import { FloatingField } from "./floating-field";
 import { Selector } from "./selector";
 import {
@@ -12,6 +13,7 @@ import type { FormEvent } from "react";
 import {
   ai, aiProviders, builtinAssistantId, familyModel, familyModels, hasCatalog, managedProviders, providerBrand, providerLabel,
 } from "./ai-api";
+import { useModelCatalog } from "./use-model-catalog";
 import { useAiTerms } from "./ai-terms";
 import type {
   AiAccess, AiData, AiFile, AiJob, AiPreview, AiPrompt, AiProvider, AiReply, AiScope, AiSource, Assistant,
@@ -123,7 +125,7 @@ export function useAssistantDirectory() {
   return { assistants, loading, failure, changed, retry: () => { setLoading(true); refresh(); } };
 }
 
-type EditOperation = "test" | "save" | "remove";
+type EditOperation = "save" | "remove";
 
 function AiDataAccess({ official }: { official: boolean }) {
   const requireAiNotice = useAiTerms();
@@ -206,7 +208,7 @@ function AiDataAccess({ official }: { official: boolean }) {
 }
 
 type AssistantSettingsProps = ReturnType<typeof useAssistantDirectory> & {
-  server: string; onNotice?: (text: string) => void;
+  owner: string; server: string; onNotice?: (text: string) => void;
 };
 
 export function AssistantSettings(props: AssistantSettingsProps) {
@@ -216,24 +218,26 @@ export function AssistantSettings(props: AssistantSettingsProps) {
   </>;
 }
 
-function AssistantConfiguration({ server, assistants, loading, failure, retry, changed, onNotice }: AssistantSettingsProps) {
+function AssistantConfiguration({ server, owner, assistants, loading, failure, retry, changed, onNotice }: AssistantSettingsProps) {
   const [selected, setSelected] = useState<AiProvider>();
   const [busy, setBusy] = useState<EditOperation>();
-  const [quota, setQuota] = useState<PlatformQuota>();
+  const catalog = useModelCatalog(server, owner);
+  const { quota } = catalog;
   const official = hasCatalog(server);
   const preferred = managedProviders.find(id => familyModels(quota, id).some(m => m.id === quota?.default_model));
-  const provider = selected ?? assistants[0]?.provider ?? preferred ?? managedProviders[0];
+  const provider = selected ?? assistants[0]?.provider ?? preferred
+    ?? managedProviders.find(id => familyModels(quota, id).length) ?? managedProviders[0];
   if (!official) return <p className="muted">{t("Sign in to Zibblu Online with openUrain Account to use AI.", "使用 openUrain 账号登录 Zibblu 在线服务后即可查看 AI 模型。")}</p>;
   const assistant = assistants.find(entry => entry.provider === provider);
   return (
     <section className="settings-group ai-settings">
-      {loading ? <p className="muted" role="status">{t("Loading…", "正在读取…")}</p>
+      {loading || catalog.initializing ? <p className="muted" role="status">{t("Loading…", "正在读取…")}</p>
         : failure ? <div className="settings-feedback">
           <p className="inline-error" role="alert">{failure}</p>
           <button type="button" className="button subtle small" onClick={retry}>{actions.retry}</button>
         </div> : <>
         <ProviderTabs provider={provider} quota={quota} disabled={!!busy} onChange={setSelected} assistants={assistants} />
-        <AssistantEditor key={provider} provider={provider} quota={quota} setQuota={setQuota} assistant={assistant} busy={busy} setBusy={setBusy}
+        <AssistantEditor key={provider} provider={provider} catalog={catalog} assistant={assistant} busy={busy} setBusy={setBusy}
           saved={(next, removed) => {
             changed(next);
             onNotice?.(removed ? t("Assistant removed", "已移除助理") : actions.saved);
@@ -243,33 +247,21 @@ function AssistantConfiguration({ server, assistants, loading, failure, retry, c
   );
 }
 
-function AssistantEditor({ provider, assistant, saved, busy, setBusy, quota, setQuota }: {
-  quota?: PlatformQuota; setQuota: (quota?: PlatformQuota) => void;
+function AssistantEditor({ provider, assistant, saved, busy, setBusy, catalog }: {
+  catalog: ReturnType<typeof useModelCatalog>;
   provider: AiProvider; assistant?: Assistant; saved: (assistants: Assistant[], removed?: boolean) => void;
   busy?: EditOperation; setBusy: (operation?: EditOperation) => void;
 }) {
+  const { quota } = catalog;
   const options = familyModels(quota, provider);
   const requireAiNotice = useAiTerms();
   const [name, setName] = useState(assistant?.name ?? aiProviders[provider].name);
-  const [model, setModel] = useState(assistant?.model ?? familyModel(quota, provider)?.id ?? aiProviders[provider].model);
+  const [choice, setModel] = useState(assistant?.model);
+  const model = choice ?? familyModel(quota, provider)?.id ?? "";
   const offered = !!familyModel(quota, provider, model) && !!model;
   const [failure, setFailure] = useState("");
   const [confirmRemove, setConfirmRemove] = useState(false);
   const cancelRemove = () => { setConfirmRemove(false); setFailure(""); };
-
-  async function test() {
-    setBusy("test");
-    setFailure("");
-    try {
-      await requireAiNotice();
-      const live = await ai.quota();
-      setQuota(live);
-      setModel(previous => previous || familyModel(live, provider)?.id || "");
-    } catch (error) {
-      setQuota(undefined);
-      setFailure(errorMessage(error));
-    } finally { setBusy(undefined); }
-  }
 
   async function save(event: FormEvent) {
     event.preventDefault();
@@ -290,7 +282,7 @@ function AssistantEditor({ provider, assistant, saved, busy, setBusy, quota, set
     try {
       saved(await ai.removeAssistant(provider), true);
       setName(aiProviders[provider].name);
-      setModel(familyModel(quota, provider)?.id ?? aiProviders[provider].model);
+      setModel(undefined);
       setConfirmRemove(false);
     }
     catch (error) { setFailure(errorMessage(error)); }
@@ -303,7 +295,7 @@ function AssistantEditor({ provider, assistant, saved, busy, setBusy, quota, set
     <div className="ai-settings-fields">
       <FloatingField label={t("Provider nickname", "厂商别名")} prefixIcon={<AtSign size={16} />} value={name} onChange={event => setName(event.target.value)} maxLength={32} required />
       <Selector value={quota && !offered ? "" : model} aria-label={t("Model", "模型")} disabled={!options.length} required
-        onChange={event => setModel(event.target.value)}>
+        onFocus={() => { if (!catalog.loading) void catalog.refresh(); }} onChange={event => setModel(event.target.value)}>
         {!quota && <option value={model}>{assistant?.model_name || t("Select a model", "选择模型")}</option>}
         {quota && !offered && <option disabled value="">{options.length
           ? t("Choose a model again", "请重新选择模型") : t("No models available", "暂无可用模型")}</option>}
@@ -312,13 +304,14 @@ function AssistantEditor({ provider, assistant, saved, busy, setBusy, quota, set
     </div>
     <ModelCapabilities model={options.find(entry => entry.id === model)} />
     </fieldset>
-    {!confirmRemove && failure && <p className="inline-error" role="alert">{failure}</p>}
+    {!confirmRemove && (failure || catalog.failure) && <p className="inline-error" role="alert">{failure || catalog.failure}</p>}
     <div className="ai-settings-actions">
       {assistant && <button className="icon-button ai-remove danger" type="button" disabled={!!busy}
         aria-label={t("Remove assistant", "移除助理")} title={t("Remove assistant", "移除助理")}
         onClick={() => { setFailure(""); setConfirmRemove(true); }}><Trash2 size={18} /></button>}
-      <button className="button subtle" type="button" disabled={!!busy} onClick={() => void test()}>
-        {busy === "test" ? t("Loading…", "读取中…") : quota ? t("Refresh", "刷新") : t("View models", "查看模型")}
+      <button className="button subtle" type="button" disabled={!!busy || catalog.loading}
+        onClick={() => { setFailure(""); void catalog.refresh(true); }}>
+        {catalog.loading ? t("Loading…", "加载中…") : t("Refresh models", "刷新模型")}
       </button>
       <button className="button primary" type="submit" disabled={!!busy || !offered}>{busy === "save" ? actions.saving : actions.save}</button>
     </div>
@@ -624,12 +617,13 @@ export function AiSources({ sources, hidden, recalled, open, failed }: {
   </ul>;
 }
 
-export function AiPromptBubble({ prompt, assistantName, sender, menu, builtin = false }: {
-  prompt: AiPrompt; assistantName?: string; sender: User; builtin?: boolean; menu?: React.HTMLAttributes<HTMLDivElement>;
+export function AiPromptBubble({ prompt, assistantName, sender, menu, builtin = false, conversations }: {
+  prompt: AiPrompt; conversations?: Conversation[]; assistantName?: string; sender: User; builtin?: boolean; menu?: React.HTMLAttributes<HTMLDivElement>;
 }) {
   const target = `@${assistantName || providerBrand(prompt.provider).label}`;
   return <div className="message-row mine ai-prompt-row" tabIndex={menu ? 0 : -1} aria-haspopup={menu ? "menu" : undefined} {...menu}>
     <div className="message-body">
+      <PromptItems prompt={prompt} conversations={conversations} own={sender.id} />
       <div className="message-content">
         <div className="bubble ai-prompt-bubble">
           {!builtin && <><bdi className="ai-prompt-target" title={target}>{target}</bdi>{" "}</>}

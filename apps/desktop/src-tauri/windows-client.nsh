@@ -1,6 +1,6 @@
 LangString ZibbluWelcomeTitle 1033 "Welcome to Zibblu Windows Client Setup"
 LangString ZibbluWelcomeTitle 2052 "欢迎安装 Zibblu Windows 客户端"
-LangString ZibbluWelcomeText 1033 "Install the Zibblu desktop client, then sign in with your openUrain Account or choose your own server.$\r$\n$\r$\nBy using Zibblu you agree to the AI terms. Review them on first use or in About. You can revoke AI data access in Settings."
-LangString ZibbluWelcomeText 2052 "安装 Zibblu 桌面客户端后，即可使用 openUrain 账号登录，也可以选择自己的服务器。$\r$\n$\r$\n使用 Zibblu 即同意 AI 条款。首次使用时或在「关于」中可查看全文。你可在设置中撤销 AI 数据权限。"
+LangString ZibbluWelcomeText 1033 "Install the Zibblu desktop client, then sign in with your openUrain Account or choose your own server.$\r$\n$\r$\nBy using Zibblu you agree to the AI terms. Read them in Settings → About. You can revoke AI data access in Settings."
+LangString ZibbluWelcomeText 2052 "安装 Zibblu 桌面客户端后，即可使用 openUrain 账号登录，也可以选择自己的服务器。$\r$\n$\r$\n使用 Zibblu 即同意 AI 条款。请在「设置 → 关于」中查看全文。你可在设置中撤销 AI 数据权限。"
 !define MUI_WELCOMEPAGE_TITLE "$(ZibbluWelcomeTitle)"
 !define MUI_WELCOMEPAGE_TEXT "$(ZibbluWelcomeText)"
