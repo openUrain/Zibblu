@@ -782,6 +782,21 @@ struct RequestArgument {
     name: String,
 }
 
+// Optional fields may arrive as null. Normalize before checking the target so
+// an omitted chat and a null chat have the same scope and duplicate key.
+fn tool_arguments(name: &str, mut args: Value) -> Result<Value, Value> {
+    if let Some(fields) = args.as_object_mut() {
+        fields.retain(|_, v| !v.is_null());
+    }
+    if matches!(name, "search_files" | "search_messages")
+        && args.get("chat").is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
+    {
+        return Err(json!({"status":"unresolved_chat"}));
+    }
+    args.sort_all_objects();
+    Ok(args)
+}
+
 // A named search that failed to resolve cannot fall back to searching unrelated
 // chats on a later call. A request for nearby messages is also scope checked.
 fn search_targets(
@@ -979,18 +994,14 @@ pub(super) async fn execute(
                 _ => bail!("Invalid model tool call."),
             };
             let name = call.name().as_str();
-            let mut args = call.arguments();
-            if matches!(name, "search_files" | "search_messages")
-                && args.get("chat").is_some_and(|v| v.as_str().is_none_or(|s| s.trim().is_empty()))
-            {
-                unresolved = true;
-                runtime::answer(&mut run, call, json!({"status":"unresolved_chat"}))?;
-                continue;
-            }
-            if let Some(fields) = args.as_object_mut() {
-                fields.retain(|_, v| !v.is_null());
-            }
-            args.sort_all_objects();
+            let args = match tool_arguments(name, call.arguments()) {
+                Ok(args) => args,
+                Err(status) => {
+                    unresolved = true;
+                    runtime::answer(&mut run, call, status)?;
+                    continue;
+                }
+            };
             let definition = definitions.iter().find(|item| item["name"] == name)
                 .context("The model requested an unsupported tool.")?;
             if let Err(status) = budget.admit(calls.len(), name, &args, &definition["parameters"]) {
@@ -1318,6 +1329,29 @@ mod time_tests {
         access.contacts = false;
         let defs = tools(true, false, &access, "latest messages");
         assert!(defs[0]["parameters"]["properties"].get("sender").is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn null_chat_means_omitted_without_clearing_a_previous_scope_failure() -> Result<()> {
+        let current = Uuid::new_v4();
+        let selected = [AuthorizedChat { id: current, name: "Project".into() }];
+        for name in ["search_messages", "search_files"] {
+            let args = tool_arguments(name, json!({"chat":null,"sender":null,"query":"关键词"})).unwrap();
+            assert_eq!(args, tool_arguments(name, json!({"query":"关键词"})).unwrap());
+            let request: SearchArgument = decode_args(&args)?;
+            let granted = HashMap::new();
+            let resolve = |origin, attached: &[AuthorizedChat], failed| {
+                search_targets(origin, attached, &granted, request.chat.as_deref(), request.scope, failed)
+            };
+            assert_eq!(resolve(current, &[], false), Ok(Some(vec![current])));
+            assert_eq!(resolve(ZIBBLU_ASSISTANT, &selected, false), Ok(Some(vec![current])));
+            assert_eq!(resolve(ZIBBLU_ASSISTANT, &[], false), Ok(None));
+            assert!(resolve(ZIBBLU_ASSISTANT, &[], true).is_err());
+            for wrong in [json!("   "), json!(false), json!([])] {
+                assert!(tool_arguments(name, json!({"chat":wrong})).is_err());
+            }
+        }
         Ok(())
     }
 
