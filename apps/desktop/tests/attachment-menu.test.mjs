@@ -17,7 +17,8 @@ const vite = await createServer({
   configFile: false, server: { watch: null, ws: false }, appType: "custom",
 });
 after(() => vite.close());
-const { attachmentChoices, AttachedChat, threadPromptIds } = await vite.ssrLoadModule("/src/builtin-assistant.tsx");
+const { attachmentChoices, AttachedChat, BuiltinAssistant, threadPromptIds } = await vite.ssrLoadModule("/src/builtin-assistant.tsx");
+const { People } = await vite.ssrLoadModule("/src/common.tsx");
 const { captureMenuTarget, menuItemName, MenuItems, moveMenuFocus } = await vite.ssrLoadModule("/src/context-menu.tsx");
 const { builtinAssistantId } = await vite.ssrLoadModule("/src/ai-api.ts");
 const { applyAppLanguage } = await vite.ssrLoadModule("/src/locale.ts");
@@ -142,6 +143,23 @@ test("right-click then keyboard has independent focus, danger and high-contrast 
   assert.match(code, /^\.app-menu\[data-navigation="keyboard"\] button:enabled:focus::before\s*\{[^}]*outline:\s*2px solid currentColor/m);
   assert.match(code, /^\.app-menu\[data-navigation="keyboard"\] button\.danger:enabled:focus,[^{]*\{[^}]*--menu-row-highlight:\s*var\(--danger-bg\)/m);
   assert.match(code, /@media \(forced-colors: active\)\s*\{\s*\.app-menu\[data-navigation="keyboard"\] button:enabled:focus::before,[^{]*\{[^}]*outline:\s*2px solid Highlight/);
+});
+
+test("the assistant heading uses the account remark or the localized assistant name", () => {
+  function render(remark) {
+    const props = { server: "", own: { id: "me" }, assistants: [], chats: [], prompts: [],
+      replies: [], jobs: [], ready: true, hidden: new Set(), recalled: new Set() };
+    return renderToStaticMarkup(h(People.Provider, { value: { remarks: { [builtinAssistantId]: remark } } },
+      h(BuiltinAssistant, props)));
+  }
+  applyAppLanguage("zh-CN");
+  try {
+    assert.match(render("我的助手"), /class="chat-title" title="我的助手">我的助手<\/span>/);
+    assert.match(render("  "), /class="chat-title" title="Zibblu 助手">Zibblu 助手<\/span>/);
+  } finally {
+    applyAppLanguage("en");
+  }
+  assert.match(render(), /class="chat-title" title="Zibblu Assistant">Zibblu Assistant<\/span>/);
 });
 
 test("assistant history keeps earlier, saved and temporary prompts separate", () => {

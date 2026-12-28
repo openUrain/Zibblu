@@ -194,8 +194,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
   ]) : new Set<string>();
   const visibleJobs = jobs.filter(job => ids.has(job.prompt_id));
   const running = visibleJobs.some(job => job.phase !== "failed");
-  const confirmation = visibleJobs.find(job => job.phase === "confirm_image" || job.phase === "confirm_query");
-  const reverse = confirmation?.phase === "confirm_image";
+  const confirmation = visibleJobs.find(job => job.phase === "confirm_image");
   const decide = (allow: boolean) => {
     if (confirmation) void ai.confirmLookup(own.id, confirmation.id, allow).catch(failed);
   };
@@ -402,8 +401,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
     if (log.current && atBottom.current) log.current.scrollTop = log.current.scrollHeight;
   }, [prompts, replies, jobs, thread, listing]);
 
-  const name = temporary ? t("Temporary chat", "临时对话") : legacy ? t("Earlier messages", "旧版记录")
-    : current?.title || builtinAssistantName(remarks[builtinAssistantId]);
+  const name = builtinAssistantName(remarks[builtinAssistantId]);
   const oversized = new TextEncoder().encode(question.trim()).length > 8192;
   const needsSetup = !retryHistory && !selection && timeline.length === 0;
   const active = selection && managed(selection.provider)
@@ -591,15 +589,14 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
         </form>
       </div>
     </div>
-    {confirmation && <Dialog title={reverse ? t("Find matching images?", "查找这张图的出处？") : t("Search the web?", "联网查询？")} close={() => decide(false)}>
-      <p>{reverse ? t("Send a re-encoded copy to Google Cloud Vision for this search only. No filename, question or history is sent to Google.",
-        "仅本次向 Google Cloud Vision 发送重新编码的图片，不附带文件名、问题或聊天记录。")
-        : t("Only these keywords will go to web search.", "本次只将以下关键词交给联网搜索。")}</p>
+    {confirmation && <Dialog title={t("Find matching images?", "查找这张图的出处？")} close={() => decide(false)}>
+      <p>{t("Send a re-encoded copy to Google Cloud Vision for this search only. No filename, question or history is sent to Google.",
+        "仅本次向 Google Cloud Vision 发送重新编码的图片，不附带文件名、问题或聊天记录。")}</p>
       <p className="lookup-detail" dir="auto">{confirmation.status_text}</p>
       <small className="muted">{t("Counts toward your weekly quota.", "本次查询计入周额度。")}</small>
       <div className="dialog-actions">
         <button className="button subtle" onClick={() => decide(false)}>{t("Answer without searching", "仅根据现有内容回答")}</button>
-        <button className="button primary" onClick={() => decide(true)}>{reverse ? t("Send image once", "同意本次搜图") : t("Search", "搜索")}</button>
+        <button className="button primary" onClick={() => decide(true)}>{t("Send image once", "同意本次搜图")}</button>
       </div>
     </Dialog>}
     {edit && <Dialog title={edit === "rename" ? t("Rename", "重命名") : t("Delete conversation", "删除对话")} close={() => setEdit(undefined)}>

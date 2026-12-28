@@ -72,7 +72,7 @@ export type AiJob = {
   prompt_id: string;
   conversation_id: string;
   provider: AiProvider;
-  phase: "confirm_query" | "confirm_image" | "downloading" | "preparing" | "searching" | "web_searching" | "generating" | "streaming" | "saving" | "failed";
+  phase: "confirm_image" | "downloading" | "preparing" | "searching" | "web_searching" | "generating" | "streaming" | "saving" | "failed";
   status_text: string;
   progress?: [number, number] | null;
   error?: string | null;
