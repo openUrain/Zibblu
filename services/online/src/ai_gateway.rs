@@ -190,6 +190,9 @@ impl Relay {
             "search_unavailable" => "Web search is unavailable for this model.",
             "search_no_sources" => "No verifiable web sources were returned.",
             "search_not_run" => "The provider did not run a web search.",
+            "vision_access_denied" => "Image search access was denied. Usage may be pending.",
+            "vision_quota_exhausted" => "Image search provider quota reached. Usage may be pending.",
+            "vision_network_error" => "Image search connection failed. Usage may be pending.",
             "upstream_unconfirmed" => "AI reply was interrupted. Usage may be pending.",
             _ => match status {
                 StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => return Err(reconnect()),
@@ -761,6 +764,34 @@ mod tests {
         }
         payload["max_tokens"] = json!(0);
         assert!(prepare(payload.to_string().as_bytes(), &quota.models).is_err());
+    }
+
+    #[tokio::test]
+    async fn image_search_errors_are_distinct_and_sanitized() {
+        use axum::{Router, routing::get};
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("gateway.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let server = Router::new().route("/v1/{code}", get(
+            |axum::extract::Path(code): axum::extract::Path<String>| async move {
+                (StatusCode::BAD_GATEWAY, Json(json!({"error": code, "detail": "private"})))
+            },
+        ));
+        let task = tokio::spawn(async move { axum::serve(listener, server).await.unwrap() });
+        let relay = Relay::new("project", path).unwrap();
+        let grant = Access::new("synthetic-session".into(), 60, "mine".into(), Uuid::new_v4()).unwrap();
+        for (code, expected) in [
+            ("vision_access_denied", "access was denied"),
+            ("vision_quota_exhausted", "provider quota reached"),
+            ("vision_network_error", "connection failed"),
+            ("search_no_sources", "No verifiable web sources"),
+            ("upstream_unconfirmed", "AI reply was interrupted"),
+        ] {
+            let result = relay.send(&grant, relay.http.get(format!("{BASE}/{code}"))).await;
+            let Err(Error(StatusCode::BAD_GATEWAY, message)) = result else { panic!("{code}") };
+            assert!(message.contains(expected) && !message.contains("private"));
+        }
+        task.abort();
     }
 
     #[tokio::test]
