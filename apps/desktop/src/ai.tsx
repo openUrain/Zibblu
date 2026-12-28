@@ -546,7 +546,7 @@ export function AiRequest({ view, draft, assistant, prompt, messages, hasMore, l
   </Dialog>;
 }
 
-export const builtinAssistantName = (remark?: string) => remark || t("Zibblu Assistant", "Zibblu 助手");
+export const builtinAssistantName = (remark?: string) => remark?.trim() || t("Zibblu Assistant", "Zibblu 助手");
 
 export function useBuiltinRemark(server?: string, account?: string) {
   const key = server && account ? "zibblu-assistant-remark/" + JSON.stringify([server, account]) : undefined;

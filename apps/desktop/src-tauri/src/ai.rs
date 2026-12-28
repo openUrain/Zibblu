@@ -1787,6 +1787,14 @@ mod tests {
         let proposal=lookup::Lookup::prepare(&approved,&model,&mut tools).await?;
         assert_eq!(tools.len(),1);
         assert_eq!(tools[0]["name"],"search_web");
+        approved.prompt = "搜一下这张图".into();
+        let keywords = serde_json::json!({"query":"Mercedes F1 Monza"});
+        assert_eq!(proposal.request(&approved, "search_web", &keywords)?,
+            lookup::Search::Web("Mercedes F1 Monza"));
+        assert!(proposal.request(&approved, "reverse_image", &serde_json::json!({})).is_err());
+        for invalid in ["", "  ", "a\nb", &"x".repeat(513)] {
+            assert!(proposal.request(&approved, "search_web", &serde_json::json!({"query":invalid})).is_err());
+        }
         let mut input=[serde_json::json!({"role":"user","content":"这是什么车"})];
         proposal.attach(&mut input)?;
         assert_eq!(input[0]["content"][0]["text"],"这是什么车");
@@ -1794,11 +1802,17 @@ mod tests {
         let payload=base64::engine::general_purpose::STANDARD.decode(proposal.jpeg.unwrap())?;
         assert!(!payload.ends_with(b"never-forward-this-metadata"));
         model.capabilities.push("image_search".into());
-        lookup::Lookup::prepare(&approved,&model,&mut tools).await?;
+        approved.session.web = true;
+        let explicit = lookup::Lookup::prepare(&approved,&model,&mut tools).await?;
+        assert_eq!(explicit.request(&approved, "search_web", &keywords)?,
+            lookup::Search::Web("Mercedes F1 Monza"));
+        assert_eq!(explicit.request(&approved, "reverse_image", &serde_json::json!({}))?,
+            lookup::Search::ConfirmImage("local.jpg"));
         assert_eq!(tools.len(),2);
         assert_eq!(tools[0]["name"],"reverse_image");
         assert_eq!(tools[0]["parameters"]["additionalProperties"],false);
         approved.access.attachments=false;
+        assert!(explicit.request(&approved, "reverse_image", &serde_json::json!({})).is_err());
         assert!(lookup::Lookup::prepare(&approved,&model,&mut tools).await.is_err());
         approved.authorized_chats.push(agent::AuthorizedChat{id:Uuid::new_v4(),name:"Dell".into()});
         assert!(!lookup::Lookup::prepare(&approved,&model,&mut tools).await?.active());
