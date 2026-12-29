@@ -85,6 +85,7 @@ pub(crate) fn allows(label: &str, command: &str) -> bool {
                 | "set_read_receipts"
                 | "devices"
                 | "retire_device"
+                | "open_account_center"
                 | "recovery_email"
                 | "send_binding_code"
                 | "verify_recovery_email"
@@ -580,6 +581,9 @@ mod tests {
         assert!(allows(SERVER, "submit_server"));
         assert!(!allows(SERVER, "preferences"));
         assert!(!allows(SERVER, "settings_data"));
+        assert!(allows(SETTINGS, "open_account_center"));
+        assert!(!allows(SERVER, "open_account_center"));
+        assert!(!allows(SETTINGS, "open_message_link"));
         assert!(allows(SETTINGS, "ai_data_access"));
         assert!(allows(SETTINGS, "ai_change_data_access"));
         assert!(!allows(SETTINGS, "ai_record_use"));

@@ -26,6 +26,7 @@ const messages: [native: string, chinese: string, english?: string][] = [
   ["Use a shorter server label.", "备注限 40 个字符，请去掉换行。"],
   ["First forget the saved accounts for this server.", "先忘记这台服务器上的已存账号。"],
   ["Could not open the window. Please try again.", "无法打开窗口，请重试。"],
+  ["Could not open the openUrain account center.", "无法打开 openUrain 账号中心。"],
   ["The sign-in state changed.", "登录状态已变化，请重新打开窗口。", "Your sign-in changed. Reopen the window."],
   ["Sign in to continue", "请先登录。"],
   ["Sign in first", "请先登录。"],

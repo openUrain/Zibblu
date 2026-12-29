@@ -108,6 +108,8 @@ Open a video and choose the scissors. Right-click a clip and choose **Unlink** t
 
 This table lists released builds. Windows 0.1.18 and the other platforms at 0.1.16 may differ from this source. Verify each download using the checksum in its row. In this source version, choose **openUrain Account** for Zibblu Online. Saved accounts show display names. Existing sessions and QR sign-in still work. Add a compatible self-hosted server with **+** to use its password sign-in.
 
+On Zibblu Online, go to **Settings → Account & devices → Open account center** to edit your openUrain account profile on the website. Use **Your profile** to edit your Zibblu chat name, avatar and public ID separately.
+
 - **Windows**: The setup executable is unsigned and installs Microsoft WebView2 on demand if missing.
 - **Linux**: Install on Debian / Ubuntu amd64 with `sudo apt install ./Zibblu_0.1.16_linux-amd64.deb`.
 - **Android**: The temporary test signature may prevent an in-place update. Back up important chats before uninstalling, as this removes local history.

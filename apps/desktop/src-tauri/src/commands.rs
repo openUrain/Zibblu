@@ -851,6 +851,22 @@ pub(crate) async fn account_sign_in_available(server: String) -> bool {
 }
 
 #[tauri::command]
+pub(crate) async fn open_account_center(window: WebviewWindow, state: State<'_, Desktop>) -> Result<()> {
+    use tauri_plugin_opener::OpenerExt;
+    const ERROR: &str = "Could not open the openUrain account center.";
+    let allowed = window.label() == "main";
+    #[cfg(desktop)]
+    let allowed = allowed || window.label() == crate::utility_window::SETTINGS;
+    let client = state.client().await?;
+    if !allowed || client.server().trim_end_matches('/') != OFFICIAL_SERVER || !state.is_current(&client).await {
+        return Err(anyhow!(ERROR).into());
+    }
+    // The system browser authenticates separately. Never forward a Zibblu session.
+    window.opener().open_url("https://openurain.com/account", None::<&str>).context(ERROR)?;
+    Ok(())
+}
+
+#[tauri::command]
 pub(crate) async fn login_with_openurain(
     app: AppHandle,
     state: State<'_, Desktop>,

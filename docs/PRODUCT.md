@@ -41,6 +41,8 @@ On Windows, the standalone client defaults to **Zibblu Online** on a fresh profi
 
 On the official server, Windows offers openUrain Account first. Existing password accounts have a separate sign-in option. Use Account for password recovery. Self-hosted servers retain their own sign-in flow. The account picker always verifies a saved identity against its original server. A network failure allows retry. A revoked session requires a new sign-in.
 
+On Zibblu Online, **Settings → Account & devices → Open account center** opens the openUrain website in the system browser. Only the website can edit the openUrain account profile. The Zibblu chat name, avatar and public ID remain independently editable in **Your profile**. Self-hosted servers keep their existing recovery email settings.
+
 **Switch account** keeps quick sign-in on this computer. **Sign out** removes the current credential and requests revocation. **Forget account** removes one local sign-in without clearing chat history. Settings lists the account’s active devices and can retire another installation.
 
 In **Settings → Account and devices → Recovery email**, enter your current password and verify the code sent to the address. The current password is also required to change or remove that address. If you forget your password, select **Forgot password?** on the sign-in page for your account’s server and enter your username or verified email. After verifying the code, set a new password and sign in again on your devices.

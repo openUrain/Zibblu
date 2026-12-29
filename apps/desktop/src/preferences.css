@@ -127,6 +127,10 @@
 .identity-text strong { font-size: 19px; font-weight: 660; line-height: 1.35; }
 .identity-text span, .identity-text bdi { font-size: 13px; line-height: 1.5; }
 .identity-text bdi { user-select: text; }
+.settings-account-center {
+  display: grid; justify-items: start; gap: 8px; margin-top: 14px;
+  color: var(--body); font-size: 13px; line-height: 1.6;
+}
 .settings-detail .settings-device-row, .settings-detail .recovery-email-row {
   padding: 12px 10px; min-height: 66px; border: none; border-radius: 13px; color: var(--ink);
   display: flex; align-items: center; gap: 12px; font-size: 14px;
@@ -215,6 +219,7 @@
 }
 .mobile .settings-detail { padding-bottom: calc(24px + env(safe-area-inset-bottom)); }
 .mobile .settings-language .segmented-item { min-height: 44px; }
+.mobile .settings-account-center .button { min-height: 44px; }
 .mobile .settings-detail .settings-group-head > h2 { font-size: 16px; }
 .mobile .settings-compact .settings-nav .drawer-action { border: 0; border-radius: 10px; }
 

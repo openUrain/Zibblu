@@ -227,6 +227,7 @@ export const api = {
   pasteText: () => invoke<string | null>("paste_text"),
   scanIosQr: () => invoke<string | null>("ios_scan_qr"),
   accountSignInAvailable: (server: string) => invoke<boolean>("account_sign_in_available", { server }),
+  openAccountCenter: () => invoke<void>("open_account_center"),
   loginWithOpenUrain: () => invoke<Session>("login_with_openurain"),
   cancelOpenUrainSignIn: () => invoke<void>("cancel_openurain_sign_in"),
   startQrSignIn: (server: string) => invoke<{ id: string; value: string; server: string; expires_in: number }>("qr_sign_in_start", { server }),
