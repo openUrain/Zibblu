@@ -158,12 +158,12 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
         .text()
         .await?;
     assert!(me.contains("13.5") && !me.contains("hidden") && !me.contains("input_rate"));
-    let quota = serde_json::from_str::<Value>(&me)?;
-    assert_eq!(quota["remaining_percent"], 86);
-    assert_eq!(quota["reservation_pending"], true);
-    assert_eq!(quota["product_remaining_percent"], 1);
-    assert_eq!(quota["product_reservation_pending"], false);
-    assert_eq!(quota["models"][0]["reasoning_efforts"],
+    let quota_view = serde_json::from_str::<Value>(&me)?;
+    assert_eq!(quota_view["remaining_percent"], 86);
+    assert_eq!(quota_view["reservation_pending"], true);
+    assert_eq!(quota_view["product_remaining_percent"], 1);
+    assert_eq!(quota_view["product_reservation_pending"], false);
+    assert_eq!(quota_view["models"][0]["reasoning_efforts"],
         json!(["low", "medium", "high"]));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let read = || http.post(format!("{origin}/v2/ai/documents/pdf/general"))
