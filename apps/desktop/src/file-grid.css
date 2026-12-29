@@ -2,11 +2,11 @@
 .files-view > .shared-list.file-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, min(320px, 100%));
-  gap: 12px 16px;
+  gap: var(--space-3) var(--space-4);
   align-content: start;
   max-width: none;
   flex: none;
-  padding-block: 8px;
+  padding-block: var(--space-2);
 }
 .file-grid > :is(.more, .settings-feedback) { grid-column: 1 / -1; }
 .files-view .shared-list.file-grid > article.library-file {
@@ -22,7 +22,7 @@
 }
 .file-grid .library-file > .file-main {
   height: 100%;
-  padding: 10px var(--tile-inset);
+  padding: var(--space-2-half) var(--tile-inset);
   gap: var(--tile-gap);
 }
 .file-grid .library-file .file-main .file-icon {
@@ -34,17 +34,17 @@
 .file-grid .library-file .file-info {
   height: 100%;
   grid-template-rows: 21px 18px 1fr;
-  gap: 6px;
+  gap: var(--space-1-half);
   align-items: center;
 }
-.file-grid .file-name { font-size: 15px; line-height: 21px; }
-.file-grid .library-file .library-meta { flex-wrap: nowrap; gap: 6px; }
+.file-grid .file-name { font-size: var(--ou-type-reading); line-height: 21px; }
+.file-grid .library-file .library-meta { flex-wrap: nowrap; gap: var(--space-1-half); }
 .file-grid .library-file .library-sender { max-width: none; }
 .file-grid-state {
   display: flex;
   align-items: center;
-  gap: 4px;
-  font-size: 12px;
+  gap: var(--space-1);
+  font-size: var(--ou-type-caption);
   color: var(--muted);
 }
 .file-grid-state svg { color: var(--green); }
@@ -53,7 +53,7 @@
 .file-grid .library-file .library-actions {
   position: absolute;
   inset: 0;
-  padding: 60px var(--tile-inset) 6px calc(var(--tile-inset) + var(--tile-icon) + var(--tile-gap));
+  padding: 60px var(--tile-inset) var(--space-1-half) calc(var(--tile-inset) + var(--tile-icon) + var(--tile-gap));
   pointer-events: none;
   flex-wrap: nowrap;
   justify-content: flex-start;
@@ -73,13 +73,13 @@
   grid-auto-columns: max-content;
   grid-auto-flow: column;
   padding: 0;
-  gap: 0 4px;
+  gap: 0 var(--space-1);
 }
 .file-grid .library-transfer > button { grid-row: 1 / -1; }
 .file-grid .library-progress {
   grid-area: 1 / 1;
-  gap: 4px;
-  margin-inline-end: 4px;
+  gap: var(--space-1);
+  margin-inline-end: var(--space-1);
   line-height: 16px;
 }
 .file-grid .library-progress progress { height: 4px; }
@@ -110,7 +110,7 @@
   z-index: 1;
   grid-area: auto;
   overflow: auto;
-  padding: 6px var(--tile-inset);
+  padding: var(--space-1-half) var(--tile-inset);
   background: var(--panel);
   color: var(--danger);
   border-radius: var(--control-radius);

@@ -22,3 +22,7 @@
 使用 [中央 PR 模板](https://github.com/openUrain/.github/blob/main/.github/PULL_REQUEST_TEMPLATE.md)。完整模块做针对性验证。在当前 PR 修复 Codex Review 的实质发现并复审。明确无发现后可结束 Agent 交付，如实记录仍在运行或未执行的检查。
 
 **合并始终由 Owner 执行。** 合并前核对 [主 CI](.github/workflows/ci.yml)、适用的 [iOS 归档](.github/workflows/ios.yml)、当前 HEAD 审查和 Issue 验收缺口。真机、GUI、安装包及双设备 LAN 验收按实际证据单列。最终汇报沿用中央 DELIVERY 的五段结构，依次编号 1–5；证据分为已检查、推断或建议、未验证或受阻。
+
+## 前端设计系统
+
+开发或审查前端页面、组件、样式、主题、布局、交互和可见状态前，先读根目录 [DESIGN.md](DESIGN.md)，并读取和执行 [frontend-design-system](.agents/skills/frontend-design-system/SKILL.md)。原有产品、安全和平台契约继续适用。每轮前端修改完成后在 `apps/desktop` 运行 `npm run test:design`，查看手机、平板和桌面截图，补测受影响页面的实际交互，发现问题修复后重跑。
