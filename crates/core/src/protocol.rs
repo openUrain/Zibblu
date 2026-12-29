@@ -419,6 +419,16 @@ pub struct AiQuota {
     pub relay_stream: bool,
     #[serde(default,skip_serializing_if="Option::is_none")]
     pub ai_allowed: Option<bool>,
+    // The Gateway computes available percentages before rounding any usage fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub remaining_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reservation_pending: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_remaining_percent: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_reservation_pending: Option<bool>,
+    // Kept for older clients of /v2/ai/me.
     pub used_percent: f64,
     pub reserved_percent: f64,
     pub product_percent: Option<f64>,

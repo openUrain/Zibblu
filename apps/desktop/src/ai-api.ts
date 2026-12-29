@@ -96,6 +96,8 @@ export type AiAccess = { revision: [string, string] } & Record<AiData, boolean>;
 
 export type PlatformQuota = {
   ai_allowed?: boolean;
+  remaining_percent?: number; reservation_pending?: boolean;
+  product_remaining_percent?: number; product_reservation_pending?: boolean;
   used_percent: number; reserved_percent: number; product_percent?: number | null;
   reset_at: string; paused: boolean; exhausted: boolean; default_model: string | null;
   models: { id: string; name: string; family: string; created?: number | null; capabilities: string[]; max_output: number; reasoning_efforts?: string[]; reasoning_modes?: string[]; default_reasoning_effort?: string | null; default_reasoning_mode?: string | null }[];

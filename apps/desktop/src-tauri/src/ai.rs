@@ -1590,6 +1590,17 @@ where
     Ok(answers)
 }
 
+// A previous catalog read may still be in flight. Wait for it off the reply
+// path, then wake all open views without publishing anything from the job.
+async fn invalidate_quota(app: AppHandle, owner: std::sync::Weak<Client>) {
+    let desktop = app.state::<Desktop>();
+    let _loading = desktop.ai_catalog.lock().await;
+    if let Some(client) = owner.upgrade() && desktop.is_current(&client).await {
+        desktop.ai.lock().expect("AI state").catalog = None;
+        let _ = app.emit("zibblu-ai-catalog-changed", ());
+    }
+}
+
 async fn run_ai_job(
     app: AppHandle,
     client: Arc<Client>,
@@ -1602,6 +1613,7 @@ async fn run_ai_job(
 ) {
     let conversation_id = approved.conversation_id;
     let provider = approved.assistant.info.provider;
+    let mut may_have_usage = false;
     let outcome: Result<_> = async {
         ensure_available(&app.state::<Desktop>(), &client, conversation_id, conversation_id).await?;
         crate::ai_terms::require_accepted(app.state::<Desktop>().data_dir())?;
@@ -1610,8 +1622,9 @@ async fn run_ai_job(
         let live = match cached {
             Some(model) => model,
             None => {
+                // Send-time preflight can overlap settlement in another chat. Only
+                // the serialized catalog command may publish a quota snapshot.
                 let quota = run_with_cancel(&mut cancel_rx, &cancelled, zibblu_core::AiQuota::load(&key)).await?;
-                app.state::<Desktop>().ai.lock().expect("AI state").remember_catalog(&client,&quota);
                 quota.available_model(provider, &approved.assistant.info.model)?
             }
         };
@@ -1624,6 +1637,8 @@ async fn run_ai_job(
             ensure!(live.capabilities.iter().any(|cap|cap=="web_search"),"Web search is unavailable for this model.");
         }
         let state=app.state::<Desktop>();
+        // History compaction itself can make the first billable request.
+        may_have_usage = true;
         run_with_cancel(&mut cancel_rx,&cancelled, threads::compact(&mut approved,&state,&client,&live,&key)).await?;
         let platform=Some(live);
         match approved.task {
@@ -1656,6 +1671,11 @@ async fn run_ai_job(
     let desktop = app.state::<Desktop>();
     if !desktop.is_current(&client).await {
         return;
+    }
+    // Timeout and cancellation can leave a reservation even when the job
+    // was already removed locally. Never infer its cost from the reply.
+    if may_have_usage {
+        tauri::async_runtime::spawn(invalidate_quota(app.clone(), Arc::downgrade(&client)));
     }
 
     let outcome = match outcome {
@@ -1703,7 +1723,7 @@ async fn run_ai_job(
             if outcome.is::<AiCancelledError>() || outcome.to_string() == "Cancelled" {
                 ai.jobs.remove(&job_id);
             } else {
-                ai.catalog = None;
+                if !may_have_usage { ai.catalog = None; }
                 let job = ai.jobs.get_mut(&job_id).expect("active job");
                 job.status_text.clear();
                 job.phase = "failed".into();

@@ -139,7 +139,8 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
   const provider: Assistant | undefined = selection && managed(selection.provider)
     ? { provider: selection.provider, model: selection.model, name: "" } : undefined;
   const [pickerOpen, setPickerOpen] = useState(false);
-  const { quota, loading: discovering, failure: catalogError, refresh: discover } = useModelCatalog(server, own.id);
+  const pickerPanel = useRef<HTMLDivElement>(null);
+  const { quota, loading: discovering, failure: catalogError, refresh: discover } = useModelCatalog(server, own.id, pickerPanel);
   const [attachedIds, setAttachedIds] = useState<string[]>([]);
   const [question, setQuestion] = useState("");
   const [searchTarget, setSearchTarget] = useState<string>();
@@ -453,7 +454,7 @@ export function BuiltinAssistant({ server, own, hidden, recalled, assistants, ch
               ? limitMessage(currentQuota) : t("Model unavailable", "模型暂不可用") : label}</span>
             <ChevronDown size={14} aria-hidden="true" />
           </button>
-          {pickerOpen && <div id={pickerId} className="builtin-model-popover" role="dialog" aria-label={t("Model selection", "模型选择")}>
+          {pickerOpen && <div ref={pickerPanel} id={pickerId} className="builtin-model-popover" role="dialog" aria-label={t("Model selection", "模型选择")}>
             <div className="builtin-popover-section">
               <div className="builtin-popover-header">
                 <span className="builtin-popover-title">{t("Available models", "可用模型")}</span>
