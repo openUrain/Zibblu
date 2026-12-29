@@ -1,7 +1,7 @@
 .profile-popup[open] { --profile-popup-width: 320px; }
 .profile-popup[open]:has(.profile-image-editor) { --profile-popup-width: 420px; }
 .profile-page:has(.profile-pictures) { background: var(--panel); }
-.windows .profile-page > .profile-content:has(> .profile-pictures) { padding-top: clamp(20px, 4vh, 40px); }
+.windows .profile-page > .profile-content:has(> .profile-pictures) { padding-top: clamp(var(--space-5), 4vh, var(--space-10)); }
 .profile-popup[open] .profile-page > .profile-content:has(> .profile-pictures) { padding: var(--profile-popup-padding); }
 .profile-pictures {
   --portrait-size: 84px;
@@ -23,7 +23,7 @@
 }
 .profile-banner { width: 100%; aspect-ratio: 3; border-radius: var(--surface-radius); overflow: hidden; }
 .profile-banner img, .profile-swatch img { display: block; width: 100%; height: 100%; object-fit: cover; }
-.profile-pictures .profile-person { align-items: flex-start; padding: 0 10px 16px; gap: 12px; }
+.profile-pictures .profile-person { align-items: flex-start; padding: 0 var(--space-2-half) var(--space-4); gap: var(--space-3); }
 .profile-portrait {
   flex: none; width: var(--portrait-size); height: var(--portrait-size); margin-block-start: var(--portrait-offset);
   border: 3px solid var(--panel); border-radius: var(--portrait-radius); background: var(--panel);
@@ -37,26 +37,26 @@
   -webkit-backdrop-filter: var(--glass-filter); backdrop-filter: var(--glass-filter);
 }
 .profile-portrait .profile-camera { right: -6px; bottom: -4px; width: 26px; height: 26px; }
-.profile-identity { flex: 1; padding-top: 8px; min-width: 0; }
-.profile-identity h2 { display: flex; align-items: center; gap: 4px; line-height: 1.3; }
+.profile-identity { flex: 1; padding-top: var(--space-2); min-width: 0; }
+.profile-identity h2 { display: flex; align-items: center; gap: var(--space-1); line-height: 1.3; }
 .profile-identity bdi { min-width: 0; overflow-wrap: anywhere; }
-.profile-identity small { display: block; margin-top: 2px; font-size: 13px; line-height: 1.4; }
+.profile-identity small { display: block; margin-top: var(--space-half); font-size: var(--ou-type-secondary); line-height: 1.4; }
 .profile-identity .profile-name-edit { flex: none; margin-block: -5px; width: 30px; height: 30px; border-radius: 50%; }
-.profile-content .profile-bio { color: var(--body); line-height: 1.6; padding: 0 10px; }
+.profile-content .profile-bio { color: var(--body); line-height: 1.6; padding: 0 var(--space-2-half); }
 .profile-content .profile-bio-edit {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%;
-  padding-block: 6px; min-height: 36px; text-align: start; border: 0; border-radius: var(--control-radius);
+  display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); width: 100%;
+  padding-block: var(--space-1-half); min-height: 36px; text-align: start; border: 0; border-radius: var(--control-radius);
   background: transparent;
 }
 .profile-bio-edit > span { min-width: 0; }
 .profile-bio-edit > svg { flex: none; color: var(--muted); }
 .profile-bio-edit:hover:enabled { background: var(--soft); }
 .profile-bio-edit:hover:enabled > svg { color: var(--accent); }
-:is(.profile-popup, .add-friend) .profile-pictures .profile-person { padding: 0 6px 12px; }
+:is(.profile-popup, .add-friend) .profile-pictures .profile-person { padding: 0 var(--space-1-half) var(--space-3); }
 :is(.profile-popup, .add-friend) .profile-identity h2 { font-size: 17px; }
-.profile-popup .profile-content .profile-bio { margin: 0; padding-inline: 6px; font-size: 14px; }
-.mobile .profile-identity .profile-name-edit { width: 44px; height: 44px; margin-block: -8px; }
-.mobile .profile-content .profile-bio-edit { width: calc(100% - 32px); min-height: 44px; }
+.profile-popup .profile-content .profile-bio { margin: 0; padding-inline: var(--space-1-half); font-size: var(--ou-type-body); }
+.mobile .profile-identity .profile-name-edit { width: var(--ou-hit-touch); height: var(--ou-hit-touch); margin-block: -8px; }
+.mobile .profile-content .profile-bio-edit { width: calc(100% - 32px); min-height: var(--ou-hit-touch); }
 .mobile .profile-portrait .profile-camera { right: -4px; bottom: -3px; }
 .profile-pictures button:focus-visible { outline-offset: 2px; }
 .profile-pictures button:hover:enabled .profile-camera { background: var(--panel); color: var(--accent); }
@@ -71,16 +71,16 @@
 .profile-crop .profile-current-image img {
   display: block; width: 100%; height: 100%; position: static; transform: none; object-fit: cover; border-radius: inherit;
 }
-.profile-library-heading, .profile-library-heading .text-button { display: flex; align-items: center; gap: 6px; }
+.profile-library-heading, .profile-library-heading .text-button { display: flex; align-items: center; gap: var(--space-1-half); }
 .profile-library-heading { justify-content: space-between; flex-wrap: wrap; }
-.profile-library-heading h2 { font-size: 15px; font-weight: 600; }
+.profile-library-heading h2 { font-size: var(--ou-type-reading); font-weight: var(--ou-weight-strong); }
 .profile-image-editor .profile-library-heading .segmented { width: auto; }
-.profile-library-heading .segmented .segmented-item { min-width: 44px; flex: 1 0 auto; padding-inline: 8px; }
-.profile-library-heading .text-button { min-height: 32px; font-size: 14px; }
-.mobile .profile-library-heading .text-button { min-height: 44px; }
+.profile-library-heading .segmented .segmented-item { min-width: var(--ou-hit-touch); flex: 1 0 auto; padding-inline: var(--space-2); }
+.profile-library-heading .text-button { min-height: 32px; font-size: var(--ou-type-body); }
+.mobile .profile-library-heading .text-button { min-height: var(--ou-hit-touch); }
 .profile-library {
   display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); align-content: start;
-  gap: 10px; margin: -4px; padding: 4px; overflow: auto; overscroll-behavior: contain;
+  gap: var(--space-2-half); margin: -4px; padding: var(--space-1); overflow: auto; overscroll-behavior: contain;
   max-height: clamp(108px, 100dvh - 380px, 360px);
 }
 @container (min-width: 308px) {
@@ -110,7 +110,7 @@
 @media (forced-colors: active) {
   .profile-swatch:has(input:checked) { outline: 3px solid Highlight; outline-offset: 1px; }
 }
-.profile-image-editor .dialog-actions { margin-top: 4px; }
+.profile-image-editor .dialog-actions { margin-top: var(--space-1); }
 @media (prefers-reduced-motion: no-preference) {
   .profile-swatch, .profile-camera { transition: transform 180ms var(--ease-out), background-color var(--feedback); }
   .profile-swatch:active:has(input:enabled), .profile-pictures button:active:enabled .profile-camera { transform: scale(.95); }

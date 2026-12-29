@@ -11,14 +11,14 @@
 }
 
 .app-menu, .signin-suggestions, .media-split-options, .builtin-model-popover, .ai-mention-menu {
-  padding: 6px;
+  padding: var(--space-1-half);
   scroll-padding-block: 6px;
 }
 
 .app-menu button, .signin-suggestions [role=option], .media-split-options button,
 .builtin-popover-item, .ai-mention-option {
-  padding: 9px 12px;
-  gap: 6px;
+  padding: 9px var(--space-3);
+  gap: var(--space-1-half);
   border-radius: 7px;
   color: var(--menu-text);
   font: 13px/18px "Microsoft YaHei UI", "Segoe UI", sans-serif;
@@ -57,5 +57,5 @@
 
 @media (pointer: coarse) {
   .app-menu button, .signin-suggestions [role=option], .media-split-options button,
-  .builtin-popover-item, .ai-mention-option { min-height: 44px; }
+  .builtin-popover-item, .ai-mention-option { min-height: var(--ou-hit-touch); }
 }

@@ -1,0 +1,50 @@
+/* openUrain • Fluent 2 foundations v1. Shared by Console, Zibblu and Stratide.
+   Colors, density, type roles and elevation are bound in the product's tokens.css. */
+:root {
+  --space-0: 0;
+  --space-half: 2px;
+  --space-1: 4px;
+  --space-1-half: 6px;
+  --space-2: 8px;
+  --space-2-half: 10px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-7: 28px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-14: 56px;
+  --space-16: 64px;
+
+  --ou-type-caption: 12px;
+  --ou-type-secondary: 13px;
+  --ou-type-body: 14px;
+  --ou-type-reading: 15px;
+  --ou-type-section: 16px;
+  --ou-type-heading: 18px;
+  --ou-type-title: 20px;
+  --ou-type-page: 24px;
+  --ou-line-snug: 1.35;
+  --ou-line-body: 1.55;
+  --ou-weight-medium: 500;
+  --ou-weight-strong: 600;
+
+  --ou-radius-small: 4px;
+  --ou-radius-control: 8px;
+  --ou-radius-panel: 12px;
+  --ou-radius-dialog: 16px;
+  --ou-radius-pill: 999px;
+  --ou-hit-touch: 44px;
+  --ou-focus-width: 2px;
+  --ou-feedback: 140ms;
+  --ou-enter: 200ms;
+  --ou-ease-out: cubic-bezier(0.22, 1, 0.36, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --ou-feedback: 0.01ms;
+    --ou-enter: 0.01ms;
+  }
+}

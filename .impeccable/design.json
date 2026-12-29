@@ -1,0 +1,54 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-29T12:05:08Z",
+  "title": "openUrain · Zibblu",
+  "extensions": {
+    "shadows": [
+      {
+        "name": "popover-shadow",
+        "value": "0 8px 28px rgb(28 33 42 / .14), 0 1px 4px rgb(28 33 42 / .06)",
+        "purpose": "浮层和菜单"
+      }
+    ],
+    "motion": [
+      {
+        "name": "ou-feedback",
+        "value": "140ms",
+        "purpose": "状态反馈"
+      },
+      {
+        "name": "ou-enter",
+        "value": "200ms",
+        "purpose": "进入和导航"
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "桌面窄窗上限",
+        "value": "740px"
+      },
+      {
+        "name": "平板分栏下限",
+        "value": "700px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "主操作",
+      "kind": "button",
+      "description": "带键盘焦点的主操作预览",
+      "html": "<button class=\"ds-primary\" type=\"button\">发送</button>",
+      "css": ".ds-primary {font:600 var(--ou-type-body,14px) var(--font-sans,system-ui);background:var(--primary,#076ede);color:#fff;padding:var(--space-2,8px) var(--space-3,12px);border:0;border-radius:8px}.ds-primary:hover{background:var(--primary-hover,color-mix(in srgb,#076ede 90%,black))}.ds-primary:active{transform:translateY(1px)}.ds-primary:focus-visible{outline:2px solid var(--ink,#191c22);outline-offset:2px}"
+    }
+  ],
+  "narrative": {
+    "overview": "优先识别会话对象、最新消息和未读标记。进入对话后，消息正文和输入位置是最重要的两条线索。保留头像、双气泡品牌、平台原生行为与普通/私密会话边界。",
+    "dos": [
+      "用 `FloatingField`、`WorkspaceSearchField`、`PersonAvatar` 和原有 `ComposerInput`。保留输入法、草稿、单行起步与六行内滚动。选中、置顶、静音和未读分别表达。按压反馈 `--feedback`，窗口进入 `--ou-enter`。`data-tab-focus` 控制键盘轮廓。"
+    ],
+    "donts": [
+      "私密消息仅限加密 LAN 直连，测试只用虚构普通会话。保留 AI 授权提示、传输状态、撤销与失败反馈。"
+    ]
+  }
+}
