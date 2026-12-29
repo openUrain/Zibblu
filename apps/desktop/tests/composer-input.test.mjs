@@ -79,9 +79,9 @@ test("the assistant composer keeps web search beside send without a reasoning co
   }
 });
 
-test("assistant model chooser lists one vendor's live choices above the shared weekly usage", () => {
+test("assistant model chooser lists one vendor's live choices above the remaining weekly quota", () => {
   applyAppLanguage("en");
-  const quota = { used_percent: 27, reset_at: "2026-12-28T00:00:00+08:00", default_model: "b", models: [
+  const quota = { used_percent: 27, remaining_percent: 73, reset_at: "2026-12-28T00:00:00+08:00", default_model: "b", models: [
     { family: "openai", name: "Active model", id: "a" }, { family: "gemini", name: "Other vendor", id: "b" },
   ] };
   const render = (selection, data = quota) => renderToStaticMarkup(h(AssistantModelChoices, {
@@ -89,12 +89,33 @@ test("assistant model chooser lists one vendor's live choices above the shared w
   }));
   const html = render({ provider: "managed_openai", model: "a" });
   assert.equal(html.match(/type="radio"/g)?.length, 4);
-  assert.match(html, /ai-provider-tabs.*OpenAI.*aria-pressed="true".*Active model.*Weekly usage.*27%/);
+  assert.match(html, /ai-provider-tabs.*OpenAI.*aria-pressed="true".*Active model.*Shared weekly quota remaining.*73%/);
   assert.doesNotMatch(html, /role="slider"|effort-button/);
   assert.doesNotMatch(html, /Other vendor/);
   assert.match(render(undefined), /Other vendor · Default/);
   assert.match(render(undefined, { ...quota, models: [] }), /No models available/);
   assert.match(render(undefined, { ...quota, ai_allowed: false }), /not authorized/);
+});
+
+test("weekly quota bars use Gateway integers even when rounded usage hides charges or a small balance", () => {
+  applyAppLanguage("zh-CN");
+  const render = fields => renderToStaticMarkup(h(AssistantModelChoices, {
+    quota: { reset_at: "2027-01-04T00:00:00+08:00", models: [], ...fields }, disabled: false, select() {},
+  }));
+  for (const [used_percent, remaining_percent] of [[0, 100], [0, 99], [100, 1], [100, 0]]) {
+    const html = render({ used_percent, remaining_percent, exhausted: remaining_percent === 0 });
+    assert.ok(html.includes(`<strong>${remaining_percent}%</strong>`));
+    assert.ok(html.includes(`value="${remaining_percent}" aria-label="共享周额度剩余" aria-valuetext="${remaining_percent}%"`));
+    assert.equal(html.includes("本周共享额度已用完"), remaining_percent === 0);
+    assert.doesNotMatch(html, /Zibblu 周额度/);
+  }
+  const held = render({ remaining_percent: 1, reservation_pending: true,
+    product_remaining_percent: 0, product_reservation_pending: true, exhausted: true });
+  assert.match(held, /共享周额度剩余.*1%.*Zibblu 周额度剩余.*0%.*待结算/);
+  assert.doesNotMatch(held, /已用完/);
+  const legacy = render({ used_percent: 100, product_percent: 0, exhausted: true });
+  assert.match(legacy, /共享周额度剩余.*未知.*Zibblu 周额度剩余.*未知/);
+  assert.doesNotMatch(legacy, /<progress|\d+%|已用完/);
 });
 
 test("a web search stays unavailable when a chat is attached or the provider is busy or unsupported", () => {

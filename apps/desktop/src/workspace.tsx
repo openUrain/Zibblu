@@ -3,7 +3,7 @@ import { getVersion } from "@tauri-apps/api/app";
 import { listen } from "@tauri-apps/api/event";
 import {
   AddressBook, ArrowRight, Bot, CircleUserRound, FolderOpen, HardDrive, Info, LogOut, Menu, MessageCircle, MessageSquare,
-  Devices, Monitor, RefreshCw, Settings, UserRoundPlus, UsersRound, X,
+  Devices, ExternalLink, Monitor, RefreshCw, Settings, UserRoundPlus, UsersRound, X,
   ChevronLeft, ChevronRight, UserRound,
 } from "./icons";
 import { useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
@@ -1280,7 +1280,7 @@ export function SettingsView({ standalone = false, session, cover, privateQuiet,
     { id: "about", label: t("About", "关于"), Icon: Info },
   ] as const;
   type Section = typeof sections[number]["id"];
-  type Operation = "preferences" | "retire";
+  type Operation = "preferences" | "retire" | "account";
   const split = useMobileSplit();
   const narrow = useSyncExternalStore(subscribeWindowWidth, () => narrowWindow.matches);
   const compact = mobile ? !split : narrow && !standalone;
@@ -1412,9 +1412,16 @@ export function SettingsView({ standalone = false, session, cover, privateQuiet,
               <bdi dir="ltr">{session.server}</bdi>
             </div>
           </div>
-          {hasCatalog(session.server)
-            ? <p className="muted">{t("For openUrain Account, manage passwords and recovery on the Account sign-in page.", "openUrain 账号的密码管理和找回请使用 openUrain 账号登录页。")}</p>
-            : <RecoveryEmailSettings />}
+          {hasCatalog(session.server) ? <div className="settings-account-center">
+            <p>{t("You can only edit your openUrain account profile on the website. Use the sign-in page to change or recover your password.",
+              "openUrain 账号资料只能在官网修改。管理或找回密码请前往官网登录页。")}</p>
+            <p>{t("Edit your Zibblu chat name, avatar and public ID separately in Your profile.",
+              "聊天昵称、头像和公开 ID 可在 Zibblu「我的资料」中单独编辑。")}</p>
+            <button type="button" className="button subtle" disabled={!!pending} onClick={() => void run("account", api.openAccountCenter)}>
+              {t("Open account center", "前往官网账号中心")} <ExternalLink size={15} aria-hidden="true" />
+            </button>
+            {retryError("account")}
+          </div> : <RecoveryEmailSettings />}
         </section>
         <section className="settings-group">
           <div className="settings-group-head">

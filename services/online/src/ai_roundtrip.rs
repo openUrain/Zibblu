@@ -53,6 +53,8 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
         .route("/v1/session",get(fake_identity))
         .route("/v1/me",get(||async {Json(json!({
             "used_percent":13.5,"reserved_percent":0,"reset_at":"2026-12-21T00:00:00+08:00",
+            "remaining_percent":86,"reservation_pending":true,
+            "product_remaining_percent":1,"product_reservation_pending":false,
             "default_model":"general","models":[{"id":"general","name":"gemini-3-flash-preview","family":"gemini","capabilities":["stream","tools"],"max_output":512,"reasoning_efforts":["low","medium","high"]}],
             "paused":false,"exhausted":false,"input_rate":123,"providers":["hidden"]
         }))}))
@@ -156,7 +158,12 @@ async fn redeemed_account_session_calls_only_its_gateway_until_logout() -> anyho
         .text()
         .await?;
     assert!(me.contains("13.5") && !me.contains("hidden") && !me.contains("input_rate"));
-    assert_eq!(serde_json::from_str::<Value>(&me)?["models"][0]["reasoning_efforts"],
+    let quota_view = serde_json::from_str::<Value>(&me)?;
+    assert_eq!(quota_view["remaining_percent"], 86);
+    assert_eq!(quota_view["reservation_pending"], true);
+    assert_eq!(quota_view["product_remaining_percent"], 1);
+    assert_eq!(quota_view["product_reservation_pending"], false);
+    assert_eq!(quota_view["models"][0]["reasoning_efforts"],
         json!(["low", "medium", "high"]));
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     let read = || http.post(format!("{origin}/v2/ai/documents/pdf/general"))

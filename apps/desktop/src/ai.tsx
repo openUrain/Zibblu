@@ -221,7 +221,8 @@ export function AssistantSettings(props: AssistantSettingsProps) {
 function AssistantConfiguration({ server, owner, assistants, loading, failure, retry, changed, onNotice }: AssistantSettingsProps) {
   const [selected, setSelected] = useState<AiProvider>();
   const [busy, setBusy] = useState<EditOperation>();
-  const catalog = useModelCatalog(server, owner);
+  const panel = useRef<HTMLElement>(null);
+  const catalog = useModelCatalog(server, owner, panel);
   const { quota } = catalog;
   const official = hasCatalog(server);
   const preferred = managedProviders.find(id => familyModels(quota, id).some(m => m.id === quota?.default_model));
@@ -230,7 +231,7 @@ function AssistantConfiguration({ server, owner, assistants, loading, failure, r
   if (!official) return <p className="muted">{t("Sign in to Zibblu Online with openUrain Account to use AI.", "使用 openUrain 账号登录 Zibblu 在线服务后即可查看 AI 模型。")}</p>;
   const assistant = assistants.find(entry => entry.provider === provider);
   return (
-    <section className="settings-group ai-settings">
+    <section ref={panel} className="settings-group ai-settings">
       {loading || catalog.initializing ? <p className="muted" role="status">{t("Loading…", "正在读取…")}</p>
         : failure ? <div className="settings-feedback">
           <p className="inline-error" role="alert">{failure}</p>

@@ -253,6 +253,7 @@ pub fn run() {
             commands::set_app_language,
             commands::login,
             commands::account_sign_in_available,
+            commands::open_account_center,
             commands::login_with_openurain,
             #[cfg(mobile)]
             commands::cancel_openurain_sign_in,
