@@ -141,7 +141,6 @@
 使用 Docker Compose 在自有基础设施部署 **Zibblu Online + PostgreSQL**，让团队成员连接你托管的 HTTPS 服务完成日常消息与文件投递，不经由官方 Zibblu 服务器中转。
 
 - [**企业自建部署指南**](docs/ONLINE_DEPLOYMENT.md#enterprise-self-hosting)
-- [技术架构](docs/ARCHITECTURE.md) · [产品规格](docs/PRODUCT.md) · [设计规范](docs/DESIGN_SYSTEM.md)
 
 <br>
 
@@ -162,7 +161,7 @@ npm ci
 npm run tauri dev
 ```
 
-构建 Tauri 客户端需要安装 Rust 1.97.1 或更高版本、Node.js 及 [Tauri 开发环境](https://v2.tauri.app/start/prerequisites/)。构建步骤、局域网配置与协作约定请参阅 [部署文档](docs/ONLINE_DEPLOYMENT.md)、[开发路线图](docs/ROADMAP.md)、[工作流](.github/workflows) 与 [AGENTS.md](AGENTS.md)。
+构建 Tauri 客户端需要安装 Rust 1.97.1 或更高版本、Node.js 及 [Tauri 开发环境](https://v2.tauri.app/start/prerequisites/)。构建步骤、局域网配置与协作约定请参阅 [部署文档](docs/ONLINE_DEPLOYMENT.md)、[工作流](.github/workflows) 与 [openUrain CORE](https://github.com/openUrain/.github/blob/main/governance/CORE.md)。
 
 **Debian 13 桌面客户端**
 
@@ -204,5 +203,5 @@ Android 安装包优先使用仓库的 `ANDROID_RELEASE_KEYSTORE_BASE64`、`ANDR
 ---
 
 <div align="center">
-  <sub>由 <a href="https://openurain.com/">openUrain</a> 打造 &nbsp;·&nbsp; <a href="https://zibblu.openurain.com/">zibblu.openurain.com</a> &nbsp;·&nbsp; <a href="docs/SECURITY.md">安全说明</a> &nbsp;·&nbsp; <a href="docs/DESIGN_SYSTEM.md">设计规范</a></sub>
+  <sub>由 <a href="https://openurain.com/">openUrain</a> 打造 &nbsp;·&nbsp; <a href="https://zibblu.openurain.com/">zibblu.openurain.com</a> &nbsp;·&nbsp; <a href="docs/SECURITY.md">安全说明</a></sub>
 </div>

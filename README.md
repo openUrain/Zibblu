@@ -141,7 +141,6 @@ On Zibblu Online, go to **Settings → Account & devices → Open account center
 Deploy **Zibblu Online + PostgreSQL** with Docker Compose on infrastructure your organization manages. Clients signed in to your HTTPS server keep ordinary message and file delivery on that infrastructure without routing through the official Zibblu service.
 
 - [**Enterprise Self-Hosting Guide**](docs/ONLINE_DEPLOYMENT.md#enterprise-self-hosting)
-- [System Architecture](docs/ARCHITECTURE.md) · [Product Specification](docs/PRODUCT.md) · [Design System](docs/DESIGN_SYSTEM.md)
 
 <br>
 
@@ -162,7 +161,7 @@ npm ci
 npm run tauri dev
 ```
 
-The Tauri client requires Rust 1.97.1 or newer, Node.js, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). For builds, local-network setup, and contribution rules, see the [deployment guide](docs/ONLINE_DEPLOYMENT.md), [roadmap](docs/ROADMAP.md), [workflows](.github/workflows), and [AGENTS.md](AGENTS.md).
+The Tauri client requires Rust 1.97.1 or newer, Node.js, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). For builds, local-network setup, and contribution rules, see the [deployment guide](docs/ONLINE_DEPLOYMENT.md), [workflows](.github/workflows), and [openUrain CORE](https://github.com/openUrain/.github/blob/main/governance/CORE.md).
 
 **Debian 13 desktop client**
 
@@ -193,5 +192,5 @@ The [client release workflow](.github/workflows/release.yml) builds a draft GitH
 ---
 
 <div align="center">
-  <sub>Built by <a href="https://openurain.com/">openUrain</a> &nbsp;·&nbsp; <a href="https://zibblu.openurain.com/">zibblu.openurain.com</a> &nbsp;·&nbsp; <a href="docs/SECURITY.md">Security</a> &nbsp;·&nbsp; <a href="docs/DESIGN_SYSTEM.md">Design System</a></sub>
+  <sub>Built by <a href="https://openurain.com/">openUrain</a> &nbsp;·&nbsp; <a href="https://zibblu.openurain.com/">zibblu.openurain.com</a> &nbsp;·&nbsp; <a href="docs/SECURITY.md">Security</a></sub>
 </div>
